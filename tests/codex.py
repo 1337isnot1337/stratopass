@@ -130,15 +130,15 @@ if mode == "transport-error":
 '''
 
 
-def compact_receipt(job, code, stdout, stderr):
-    row = dict(job=job, exit=code, o=b64encode(stdout).decode("ascii"), od=0,
-               e=b64encode(stderr).decode("ascii"), ed=0)
+def compact_receipt(job, code, stdout, stderr, od=0, ed=0):
+    row = dict(job=job, exit=code, o=b64encode(stdout).decode("ascii"), od=od,
+               e=b64encode(stderr).decode("ascii"), ed=ed)
     payload = "\n".join(str(row[key]) for key in ("job", "exit", "o", "od", "e", "ed"))
     row["h"] = b64encode(sha256(payload.encode("ascii")).digest()).decode("ascii")
     return row
 
 
-def check(mode, args, state, code, *, script=None, stdin_script=None, stdout=b"", stderr=b""):
+def check(mode, args, state, code, *, script=None, stdin_script=None, stdout=b"", stderr=b"", tail=None):
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
         store = root / "state"
@@ -166,6 +166,11 @@ def check(mode, args, state, code, *, script=None, stdin_script=None, stdout=b""
                                   input=data, stdin=subprocess.DEVNULL if data is None else None,
                                   timeout=10)
 
+        od = ed = 0
+        if tail is not None:
+            options.extend(["--tail", str(tail)])
+            od, ed = max(0, len(stdout) - tail), max(0, len(stderr) - tail)
+            stdout, stderr = stdout[od:], stderr[ed:]
         if mode == "timeout":
             options.extend(["--timeout","1"])
         if mode == "environment":
@@ -207,7 +212,7 @@ def check(mode, args, state, code, *, script=None, stdin_script=None, stdout=b""
         [job] = json.loads(listing.stdout)
         expected_thread = None if mode in ("no-ack", "no-thread") else thread
         assert job["state"] == state and job.get("remote_id") == expected_thread, (mode, job, result)
-        expected = compact_receipt(job["id"], code, stdout, stderr)
+        expected = compact_receipt(job["id"], code, stdout, stderr, od, ed)
         assert json.loads((root / "packet.json").read_text()) == expected, mode
         if mode == "no-receipt":
             wrong = root / "wrong.json"
@@ -239,6 +244,9 @@ def check(mode, args, state, code, *, script=None, stdin_script=None, stdout=b""
         assert job["usage"] == usage, job
         [out] = store.rglob("stdout")
         assert out.read_bytes() == stdout and out.with_name("stderr").read_bytes() == stderr
+        assert json.loads(out.with_name("receipt.json").read_text()) == {
+            "stdout_dropped": od, "stderr_dropped": ed
+        }
 
 
 for mode in ("ambiguous", "no-ack", "no-thread", "commentary-only", "no-receipt", "corrupt",
@@ -251,6 +259,11 @@ for mode in ("ambiguous", "no-ack", "no-thread", "commentary-only", "no-receipt"
 check("timeout", ["/bin/sleep", "5"], "failed", 124)
 check("fenced", ["/bin/echo", "ok"], "done", 0, stdout=b"ok\n")
 check("legacy-receipt", ["/bin/echo", "old"], "done", 0, stdout=b"old\n")
+# Validate both the current wire format and imports of pre-compact replies.
+for tail in (0, 3):
+    for mode in ("compact", "legacy-receipt"):
+        check(mode, ["/bin/sh", "-c", "printf abcdef; printf xyz12 >&2; exit 23"],
+              "failed", 23, stdout=b"abcdef", stderr=b"xyz12", tail=tail)
 check("environment", ["/bin/echo", "--env", "literal"], "done", 0, stdout=b"--env literal\n")
 piped = br'''# private-script
 printf 'piped <%s>\n' "$1"

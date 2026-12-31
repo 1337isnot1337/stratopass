@@ -355,11 +355,12 @@ Capture execute(const Proc& p, std::string_view stdin_bytes) {
     error.child.close();
     auto remaining = stdin_bytes;
 
-    // Read one chunk per ready descriptor. After stopping, drain only the queued
-    // bytes so a descendant that escaped the process group cannot hold us open.
+    // Take one read of up to 64 KiB per ready pipe to amortize polling and
+    // cancellation checks during bursts. After stopping, drain only queued
+    // bytes so an escaped descendant cannot hold us open.
     const auto receive = [&](Fd& fd, Output& sink, bool drain = false) {
         if (fd.value < 0) return;
-        char buffer[16384];
+        char buffer[64 * 1024];
         int pending = sizeof buffer;
         if (drain) {
             while (::ioctl(fd.value, FIONREAD, &pending) < 0)

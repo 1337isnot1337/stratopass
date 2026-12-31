@@ -146,7 +146,8 @@ time.sleep(30)
     if not ready:
         raise ctypes.WinError()
     try:
-        pending = metadata("submit", "--json", "--timeout", "25", *local, hold, root.name)
+        pending = metadata("submit", "--json", "--timeout", "25", "--stdin", "-", *local,
+                           hold, root.name, data=b"unread" * 16384)
         active_id = pending["id"]
         try:
             if kernel.WaitForSingleObject(ready, 8000) != 0:
@@ -174,6 +175,7 @@ time.sleep(30)
                 assert json.load(reader)["state"] == "running"
             cancelled = metadata("wait", active_id, "--json", code=130)
         assert request["cancel_requested"] is True, request
+        assert not (job_dir / "stdin").exists() and not (job_dir / "request").exists()
         assert (cancelled["id"], cancelled["state"], cancelled["exit"]) == (
             active_id, "cancelled", 130), cancelled
         out, err = invoke("result", active_id, "--require-complete", code=125)
@@ -191,8 +193,8 @@ time.sleep(30)
         ("failed", 9), ("done", 0), ("failed", 3)], jobs
     assert invoke("result", jobs[1]["id"]) == (expected, b"")
 
-    timed = metadata("run", "--json", "--timeout", "1", *local,
-                     "import time;time.sleep(8)", code=124)
+    timed = metadata("run", "--json", "--timeout", "1", "--stdin", "-", *local,
+                     "import time;time.sleep(8)", code=124, data=b"unread" * 16384)
     assert (timed["state"], timed["exit"]) == ("failed", 124), timed
 
     # Use the Python installation selected by CTest without relying on sh.exe.
@@ -262,3 +264,18 @@ sys.stderr.buffer.write(sys.stdin.buffer.read())
         assert invoke("run", *command, data=data) == expected
         queued = metadata("submit", "--json", *command, data=data)
         assert invoke("wait", queued["id"]) == expected
+
+    # An abandoned worker can leave private input locked by an ordinary reader.
+    orphan = store / "jobs" / "deaddeaddeaddead"
+    orphan.mkdir()
+    (orphan / "worker.lock").touch()
+    record = dict(id=orphan.name, state="queued", provider="local", exit=None)
+    (orphan / "meta.json").write_text(json.dumps(record), encoding="utf-8")
+    for name in ("script", "request", "stdin"):
+        (orphan / name).write_bytes(payload)
+    with (orphan / "stdin").open("rb"):  # No FILE_SHARE_DELETE
+        pending = metadata("status", orphan.name, "--json")
+        assert pending["state"] == "unknown" and pending.pop("input_cleanup_pending") is True
+        assert not (orphan / "script").exists() and not (orphan / "request").exists()
+    assert metadata("status", orphan.name, "--json") == pending
+    assert not (orphan / "stdin").exists()

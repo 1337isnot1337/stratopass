@@ -51,7 +51,7 @@ const std::map<std::string, Provider> providers{{"ssh", {"ssh", "direct", true, 
                                                 {"claude", {"claude", "agent", false, run_claude}},
                                                 {"local", {"", "local", false, run_local}}};
 
-constexpr auto usage = R"(StratoPass 0.3.5  |  Run programs on cloud workspaces in your subscription
+constexpr auto usage = R"(StratoPass 0.3.6  |  Run programs on cloud workspaces in your subscription
 
   stratopass run     [options] -- PROGRAM [ARG ...]
   stratopass submit  [options] -- PROGRAM [ARG ...]
@@ -411,6 +411,21 @@ void persist(const fs::path &dir, const json &m) {
     atomic_write(dir / "meta.json", m.dump() + "\n");
 }
 
+// A reader can temporarily prevent deletion on Windows. Try every staged
+// file and preserve the job outcome while cleanup is pending.
+bool remove_staged_inputs(const fs::path &dir) {
+    std::error_code ec;
+    fs::remove(dir / "script", ec);
+    bool clean = !ec;
+#ifdef _WIN32
+    for (const auto *name : {"request", "stdin"}) {
+        fs::remove(dir / name, ec);
+        if (ec) clean = false;
+    }
+#endif
+    return clean;
+}
+
 void finish(const fs::path &dir, json &m, const Outcome &o) {
     m["state"] = o.state;
     m["exit"] = o.code ? json(*o.code) : json(nullptr);
@@ -419,9 +434,9 @@ void finish(const fs::path &dir, json &m, const Outcome &o) {
         m["message"] = o.message;
     else
         m.erase("message");
-    std::error_code ignored;
-    fs::remove(dir / "script", ignored);
+    if (!remove_staged_inputs(dir)) m["input_cleanup_pending"] = true;
     if (m.at("provider") == "claude") {
+        std::error_code ignored;
         // A killed worker misses the workspace destructor. Only remove a
         // workspace we created exclusively, under this job's worker lock.
         const auto marker = dir / "claude.owner";
@@ -436,10 +451,6 @@ void finish(const fs::path &dir, json &m, const Outcome &o) {
             }
         }
     }
-#ifdef _WIN32
-    fs::remove(dir / "request", ignored);
-    fs::remove(dir / "stdin", ignored);
-#endif
     if (o.code && m.at("provider") != "local" && fs::exists(dir / "receipt.json")) {
         auto counts = json::parse(read_file(dir / "receipt.json", 4096));
         for (const auto *field : {"stdout_dropped", "stderr_dropped"})
@@ -459,7 +470,7 @@ json inspect(const fs::path &dir, [[maybe_unused]] bool wait = false,
     // Health counts an otherwise readable record with no state as unknown.
     // Do not repair the record or treat it as an abandoned worker.
     if (view == HistoryView::health && !m.contains("state")) return m;
-    if (active(m)) {
+    if (active(m) || m.value("input_cleanup_pending", false)) {
         Lock lock(dir / "worker.lock");
 #ifndef _WIN32
         // The worker holds this lock through its final atomic metadata update.
@@ -468,7 +479,12 @@ json inspect(const fs::path &dir, [[maybe_unused]] bool wait = false,
 #endif
         if (lock.held) {
             m = metadata(dir);
-            if (active(m)) finish(dir, m, {"unknown", {}, "worker stopped; verify before retrying"});
+            if (active(m)) {
+                finish(dir, m, {"unknown", {}, "worker stopped; verify before retrying"});
+            } else if (m.value("input_cleanup_pending", false) && remove_staged_inputs(dir)) {
+                m.erase("input_cleanup_pending");
+                persist(dir, m);
+            }
         }
     }
     return m;
@@ -944,7 +960,7 @@ int command(const std::string &action, Args args) {
         return 0;
     }
     if (action == "--version") {
-        std::cout << "stratopass 0.3.5\n";
+        std::cout << "stratopass 0.3.6\n";
         return 0;
     }
     if (action == "run" || action == "submit") return start(parse(args), action == "submit");

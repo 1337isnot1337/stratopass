@@ -188,14 +188,32 @@ def check(mode, screens, actions, code=None, workspace=conversation):
         elif mode == "python-stdin":
             command = ["--python", "-", "--", *args]
             script_input = probe.encode()
+        elif mode == "binary-stdin":
+            payload = b"private-gemini-input\r\n\0\x1a" + bytes(range(256))
+            command = ["--python", "argv probe", "--stdin", "-", "--", *args]
+            script_input = payload
+        elif mode == "empty-stdin":
+            empty = root / "private-gemini-empty"
+            empty.touch()
+            command = ["--python", "-", "--stdin", empty.name, "--", *args]
+            script_input = b"# private-gemini-source\n" + probe.encode()
         elif mode == "compressed-script":
             # The script alone exceeds the Gemini paste limit. Check every byte after decoding.
             payload = b"$HOME * $(echo hi) %s\n" * 8192
             script = root / "large script.sh"
             script.write_bytes(b"printf '%s' '" + payload + b"' | 'argv probe' \"$@\"\n")
             command = ["--script", script, "--", *args]
+        run = [cli, "run", "--provider", "gemini", "-w", workspace]
+        explicit_stdin = mode in ("binary-stdin", "empty-stdin")
+        if explicit_stdin:
+            command = ["--tail", "7", *command]
+            plan = subprocess.run([*run, "--dry-run", "--json", *command], cwd=root, env=env,
+                                  input=script_input, capture_output=True, check=True, timeout=5)
+            assert json.loads(plan.stdout)["state"] == "planned" and not plan.stderr
+            assert not (root / "version-checked").exists() and not (root / "trace").read_bytes()
+            assert not any(state.rglob("meta.json"))
         result = subprocess.run(
-            [cli, "run", "--provider", "gemini", "-w", workspace, *command],
+            [*run, *command],
             # A single simulated handshake starts many short-lived Python
             # processes. Intel macOS runners can exceed 8s during startup.
             cwd=root, env=env, input=script_input, capture_output=True,
@@ -267,20 +285,27 @@ def check(mode, screens, actions, code=None, workspace=conversation):
             assert result.returncode == code, result
             assert job["state"] == ("failed" if code else "done"), job
             assert (root / "runs").read_bytes() == b"ran\n" + payload
-            if mode == "python-stdin":
+            if mode == "python-stdin" or explicit_stdin:
                 assert job["python_script"] is True, job
             elif mode == "compressed-script":
                 assert (root / "buffer").stat().st_size < 128 * 1024 < len(payload)
+            if explicit_stdin:
+                assert job["mode"] == "direct" and "usage" not in job
+                for marker in (b"private-gemini-", base64.b64encode(script_input)):
+                    assert marker not in plan.stdout + listing.stdout + listing.stderr
+                    assert all(marker not in p.read_bytes() for p in state.rglob("*") if p.is_file())
             [out] = state.rglob("stdout")
             diagnostic = b"diagnostic\n\x00\xff\x1b[2m\r"
             if mode == "small-script":
                 wire = (root / "buffer").read_bytes()
                 assert wire.count(base64.b64encode(script_input)) == 1
+            if mode == "small-script" or explicit_stdin:
                 expected = (json.dumps(args) + "\n").encode()
                 assert out.read_bytes() == result.stdout == expected[-7:]
                 assert job["stdout_dropped"] == len(expected) - 7
                 assert job["stderr_dropped"] == len(diagnostic) - 7
                 diagnostic = diagnostic[-7:]
+                assert result.stderr == diagnostic
             elif scrollback:
                 assert out.read_bytes() == result.stdout == bytes(range(256)) * 1024
                 assert job["stdout_dropped"] == job["stderr_dropped"] == 0, job
@@ -329,6 +354,8 @@ check("stale-before-receipt", [remote, bash, collapsed, "● ! $COMMAND old" + e
 check("success", ["Loading conversation", remote, bash, bash, collapsed], submit, 0)
 check("small-script", [remote, bash, "! $COMMAND\n" + bash], submit, 23)
 check("python-stdin", [remote, bash, "! $COMMAND\n" + bash], submit, 23, workspace=conversation.upper())
+check("binary-stdin", [remote, bash, collapsed], submit, 23)
+check("empty-stdin", [remote, bash, collapsed], submit, 0)
 check("compressed-script", [remote, bash, collapsed], submit, 37)
 check("expand", [remote, bash, collapsed], [*submit, ["send-keys", "C-o"]], 0)
 

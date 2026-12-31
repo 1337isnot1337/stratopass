@@ -1,10 +1,13 @@
 """Exercise benchmark JSON accounting without invoking a CLI or a provider."""
 from contextlib import redirect_stdout
+from hashlib import sha256
 from io import StringIO
 import json
 from pathlib import Path
 import runpy
 from subprocess import CompletedProcess
+import tempfile
+from unittest import TestCase
 from unittest.mock import patch
 
 
@@ -192,3 +195,65 @@ for stream, data in tails.items():
     check_both_streams(tails, missing, [stream])
     for wrong in (count + 1, -1, None, True, str(count), float(count)):
         check_both_streams(tails, {**drops, key: wrong}, [stream])
+
+
+# Exercise the paired SSH benchmark without spawning a CLI or generating 10 MiB.
+def check_paired_captures():
+    fixture = runpy.run_path(str(benchmark.with_name("bounded.py")))
+    check_logs, compare = fixture["check_logs"], fixture["compare"]
+    error = fixture["BenchmarkError"]
+    checks = TestCase()
+    hashes = {}
+    with tempfile.TemporaryDirectory() as tmp:
+        state = Path(tmp)
+        folder = state / "jobs" / "0123456789abcdef"
+        folder.mkdir(parents=True)
+        for limit in (0, 512, 8192):
+            row = dict(id=folder.name, stdout_dropped=8 * 1024**2 - limit,
+                       stderr_dropped=2 * 1024**2 - limit)
+            # Last 64 KiB blocks have different markers but identical final 256 bytes.
+            tails = {}
+            for name, marker in (("stdout", 127), ("stderr", 159)):
+                block = bytes([marker]) * 65280 + bytes(range(256))
+                tails[name] = block[65536 - limit:]
+                (folder / name).write_bytes(tails[name])
+            hashes[limit] = {key: sha256(data).hexdigest() for key, data in tails.items()}
+            assert check_logs(state, row, limit) == (2 * limit, hashes[limit])
+
+            for name, data in tails.items():
+                key = name + "_dropped"
+                for wrong in (row[key] + 1, float(row[key])):
+                    with checks.assertRaisesRegex(error, key):
+                        check_logs(state, {**row, key: wrong}, limit)
+                path = folder / name
+                path.write_bytes(data + b"x")
+                with checks.assertRaisesRegex(error, name):
+                    check_logs(state, row, limit)
+                if limit:
+                    path.write_bytes(b"x" + data[1:])
+                    with checks.assertRaisesRegex(error, name):
+                        check_logs(state, row, limit)
+                path.write_bytes(data)
+
+    # A candidate can be internally consistent and still disagree with the baseline.
+    def paired(mismatch=False):
+        def sample(binary, limit):
+            digest = hashes[limit].copy()
+            if mismatch and binary == "private-new" and limit == 8192:
+                digest["stderr"] = digest["stdout"]
+            return 2, 1, 64, {"log_bytes": 2 * limit}, digest
+
+        with patch.dict(compare.__globals__, sample=sample):
+            return compare("private-old", "private-new", paired=True)
+
+    summary = paired()
+    assert "private-" not in json.dumps(summary)
+    for limit, expected in hashes.items():
+        for role in ("baseline", "candidate"):
+            row = summary[f"{role}_capture_{limit}"]
+            assert row["log_bytes"] == 2 * limit and row["log_sha256"] == expected
+    with checks.assertRaisesRegex(error, "candidate_capture_8192 retained different output"):
+        paired(mismatch=True)
+
+
+check_paired_captures()

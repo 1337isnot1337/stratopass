@@ -63,15 +63,17 @@ std::string python_source(const Job& j) {
     // A JSON string is also a quoted Python string here. Its escaped line
     // breaks keep even nested shell heredocs inside the outer PY delimiter.
     const bool readable = j.provider == "codex-agent";
-    // Splitting empty bytes yields one empty argument. A script can also have none.
-    if (j.argv.empty()) {
+    // Codex can pass a visible list directly to Popen. Omit the empty
+    // argument list for scripts without positional parameters.
+    std::string args = "a";
+    if (readable) {
+        args = j.argv.empty() ? "" : json(j.argv).dump();
+        // Force UTF-8 for non-ASCII arguments even on a VM with an ASCII locale.
+        if (!std::all_of(args.begin(), args.end(), [](unsigned char c) { return c < 128; }))
+            args = "list(map(str.encode," + args + "))";
+    } else if (j.argv.empty()) {
+        // Splitting empty bytes would yield one empty argument.
         source += "a=[]\n";
-    } else if (readable) {
-        // ASCII strings already pass through exec unchanged. Non-ASCII
-        // arguments need explicit UTF-8 even on a VM with an ASCII locale.
-        const auto args = json(j.argv).dump();
-        const bool ascii = std::all_of(args.begin(), args.end(), [](unsigned char c) { return c < 128; });
-        source += ascii ? "a=" + args + "\n" : "a=list(map(str.encode," + args + "))\n";
     } else {
         std::string packed;
         for (size_t i = 0; i < j.argv.size(); ++i) {
@@ -92,13 +94,14 @@ std::string python_source(const Job& j) {
         if (!j.script_body) staged = read_file(j.script, 1024 * 1024);
         const auto& body = j.script_body ? *j.script_body : staged;
         const auto script = readable ? json(body).dump() + ".encode()" : decoded_bytes(body);
+        std::string prefix;
         // The VM may have no writable temporary directory. Small scripts fit
         // in one exec argument. Python supplies '-c' as argv[0] itself.
         if (body.size() <= 96 * 1024 && (!j.python_script || inline_python(body, readable))) {
             if (j.python_script)
-                source += "a[:0]=['python3','-X','utf8','-c'," + script + "]\n";
+                prefix = "['python3','-X','utf8','-c'," + script + "]";
             else
-                source += "a[:0]=['/bin/sh','-c','--'," + script + ",'stratopass']\n";
+                prefix = "['/bin/sh','-c','--'," + script + ",'stratopass']";
         } else {
             // Avoid Linux's per-argument size limit for larger scripts.
             source += "body=" + script + R"py(
@@ -120,8 +123,14 @@ except (AttributeError,OSError):
  path=script.name
 del body
 )py";
-            source += j.python_script ? "a[:0]=['python3','-X','utf8',path]\n" : "a[:0]=['/bin/sh',path]\n";
+            prefix = j.python_script ? "['python3','-X','utf8',path]" : "['/bin/sh',path]";
             pass = ",pass_fds=fds";
+        }
+        if (readable) {
+            if (!args.empty()) prefix += "+" + args;
+            args.swap(prefix);
+        } else {
+            source += "a[:0]=" + prefix + "\n";
         }
     }
     const bool feed = j.stdin_body && !j.stdin_body->empty();
@@ -132,9 +141,10 @@ del body
     // The process group stays addressable if we hit the deadline first.
     const auto tail = std::to_string(j.tail);
     const bool agent = readable || j.provider == "claude";
+    const bool counts_only = readable && !j.tail;
     source += "s=[0,0]\n";
     if (j.tail <= 4096) {
-        source += "buf=[b'']*2\n";
+        if (!counts_only) source += "buf=[b'']*2\n";
         if (!j.tail) {
             // Count both pipes with one reusable buffer, retaining no data.
             source += "block=bytearray(65536)\n";
@@ -150,7 +160,9 @@ del body
         source += "buf=[bytearray(),bytearray()]\ndef keep(i,x):\n s[i]+=len(x)\n"
                   " buf[i]+=x\n del buf[i][:-" + tail + "]\n";
     }
-    source += "try: p=sp.Popen(a,stdin=";
+    source += "try: p=sp.Popen(";
+    source += args;
+    source += ",stdin=";
     source += feed ? "-1" : "sp.DEVNULL";
     source += ",stdout=-1,stderr=-1,start_new_session=True" + cwd + pass + R"py()
 except OSError as e:
@@ -188,15 +200,19 @@ else:
    try: os.killpg(p.pid,9)
    except ProcessLookupError: p.kill()
    p.wait()
-r=dict(job=)py" + json(j.id).dump() + R"py(,exit=rc if rc>=0 else 128-rc)
-)py";
+r=dict(job=)py" + json(j.id).dump() + ",exit=rc if rc>=0 else 128-rc";
+    source += counts_only ? ",o='',od=s[0],e='',ed=s[1])\n" : ")\n";
     // Compact receipts bind both streams, counts, job and exit together.
     // Dict insertion order here is also the digest order in receipt.cpp.
     if (agent) {
-        source += R"py(B=lambda x:b.b64encode(x).decode()
+        const std::string digest = R"py(hashlib.sha256('\n'.join(map(str,r.values())).encode()).digest())py";
+        if (counts_only) {
+            source += "r['h']=b.b64encode(" + digest + ").decode()\n";
+        } else {
+            source += R"py(B=lambda x:b.b64encode(x).decode()
 for k,x,n in zip('oe',buf,s):r[k],r[k+'d']=B(x),n-len(x)
-r['h']=B(hashlib.sha256('\n'.join(map(str,r.values())).encode()).digest())
-)py";
+r['h']=B()py" + digest + ")\n";
+        }
     } else {
         source += R"py(for k,x,total in zip(['stdout','stderr'],buf,s):
  r[k]=b.b64encode(x).decode()

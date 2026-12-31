@@ -191,7 +191,7 @@ def main():
     parser.add_argument("--case", action="append", dest="names", metavar="NAME",
                         help="run only this case, repeat for multiple names "
                              "(stdin-script, stdin-python, binary-stdin and both-streams-2300 are opt-in). "
-                             "The binary-stdin case requires --stdin support. For SSH use --capture N.")
+                             "The binary-stdin case requires --stdin support.")
     parser.add_argument("--capture", type=int, metavar="N",
                         help="check the last N bytes and exact dropped counts on a remote provider")
     parser.add_argument("--limit", type=int, help="maximum cases per repeat")

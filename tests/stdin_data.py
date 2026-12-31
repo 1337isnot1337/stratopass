@@ -78,12 +78,54 @@ with tempfile.TemporaryDirectory(prefix="stratopass stdin ") as tmp:
     if os.name != "nt":  # Native Windows need not have sh.exe.
         assert invoke("run", *sh, data=short) == short
 
+    # A failed launch must leave no detached handoff or private input in history.
+    private = b"detached-input-canary"
+    queued = json.loads(invoke("submit", "--json", *local, "--stdin", "-", "--",
+                               root / "missing.exe", data=private))
+    assert private not in invoke("wait", queued["id"], code=127)
+    directory = state / "jobs" / queued["id"]
+    assert not (directory / "stdin").exists() and not (directory / "request").exists()
+    assert private not in (directory / "meta.json").read_bytes()
+
     # Each stream has its own 1 MiB limit. Neither may consume the other's budget.
     source.write_bytes((echo.encode() + b"\n#").ljust(limit, b" "))
     assert invoke("run", *local, "--python", source.name, "--stdin", "-", data=full) == full
     queued = json.loads(invoke("submit", "--json", *local, "--stdin", "-", "--python", source.name,
                                data=short))
     assert invoke("wait", queued["id"]) == short
+
+    # Write 128 KiB per stream before the full reader starts draining stdin.
+    # Distinct pages and an odd final length expose repeated or skipped writes.
+    pending = b"".join(bytes([i]) * 4096 for i in range(256))[:-1]
+    burst = bytes(range(256)) * 512
+    pump = """
+import os, sys
+mode = sys.argv[1]
+if mode == "close":
+    prefix = sys.stdin.buffer.read(8191)
+    os.close(0)
+burst = bytes(range(256)) * 512
+for stream, data in ((sys.stdout.buffer, burst), (sys.stderr.buffer, burst[::-1])):
+    stream.write(data)
+    stream.flush()
+if mode == "echo":
+    for block in iter(lambda: sys.stdin.buffer.read(8191), b""):
+        sys.stdout.buffer.write(block)
+elif mode == "close":
+    sys.stdout.buffer.write(prefix)
+raise SystemExit(37)
+"""
+    for mode, echoed in (("echo", pending), ("close", pending[:8191]), ("ignore", b"")):
+        queued = json.loads(invoke("submit", "--json", *local, "--stdin", "-", *python, pump, mode,
+                                   data=pending))
+        result = subprocess.run([cli, "wait", queued["id"], "--tail", "513"], cwd=root, env=env,
+                                stdin=subprocess.DEVNULL, capture_output=True, timeout=15)
+        out, err = burst + echoed, burst[::-1]
+        assert result.returncode == 37, (mode, result.returncode, result.stderr[:512])
+        assert (result.stdout, result.stderr) == (out[-513:], err[-513:]), mode
+        folder = state / "jobs" / queued["id"]
+        assert (folder / "stdout").read_bytes() == out, mode
+        assert (folder / "stderr").read_bytes() == err, mode
 
     # Hold the reader until after submit returns and the original file changes in place.
     binary.write_bytes(full)

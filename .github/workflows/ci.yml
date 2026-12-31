@@ -191,12 +191,14 @@ jobs:
           python3 benchmarks/idle.py "$RUNNER_TEMP/previous/bin/stratopass" "$PWD/stage/bin/stratopass"
           python3 benchmarks/brief.py "$PWD/stage/bin/stratopass"
           python3 benchmarks/receipt_size.py
-      - name: Check release upgrade and account inventory against v0.3.4
+      - name: Check release upgrade and account inventory against v0.3.5
         run: |
-          curl --proto '=https' --proto-redir '=https' -fsSL --retry 2 https://github.com/1337isnot1337/stratopass/releases/download/v0.3.4/stratopass-linux-x86_64.tar.gz -o "$RUNNER_TEMP/last.tar.gz"
-          echo "7f887d26ce6440e5f670f823ec0eea8606a77099c4c46188c85db0e5cae4cd95  $RUNNER_TEMP/last.tar.gz" | sha256sum -c -
+          curl --proto '=https' --proto-redir '=https' -fsSL --retry 2 https://github.com/1337isnot1337/stratopass/releases/download/v0.3.5/stratopass-linux-x86_64.tar.gz -o "$RUNNER_TEMP/last.tar.gz"
+          echo "bd4911f9b6ddd0849e2f743caf4b13e88c572a65e1546073fedaba2a27ce6f17  $RUNNER_TEMP/last.tar.gz" | sha256sum -c -
           mkdir -p "$RUNNER_TEMP/last"
           tar -xzf "$RUNNER_TEMP/last.tar.gz" -C "$RUNNER_TEMP/last" bin/stratopass
+          python3 benchmarks/bounded.py "$RUNNER_TEMP/last/bin/stratopass" "$PWD/stage/bin/stratopass" --compare-captures
+          python3 benchmarks/terminal_cost.py "$RUNNER_TEMP/last/bin/stratopass" "$PWD/stage/bin/stratopass"
           python3 benchmarks/accounts.py --pinned-fixture "$RUNNER_TEMP/last/bin/stratopass" "$PWD/stage/bin/stratopass"
           bash scripts/install.sh --from "$PWD/dist" --prefix "$RUNNER_TEMP/last"
           cmp "$RUNNER_TEMP/last/bin/stratopass" "$PWD/stage/bin/stratopass"

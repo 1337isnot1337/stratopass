@@ -186,10 +186,17 @@ int main() try {
     hello.stdin_body = std::make_shared<const std::string>();
     if (sf::make_prompt(hello) != no_input)
         throw std::runtime_error("empty stdin added packet overhead");
-    const auto bytes = no_input.size();
-    if (bytes > 1120)
-        throw std::runtime_error("Codex shell-hello prompt exceeds 1120 bytes (" +
-                                 std::to_string(bytes) + " bytes)");
+    const auto check_size = [&](int limit, std::size_t budget) {
+        hello.tail = limit;
+        const auto bytes = sf::make_prompt(hello).size();
+        if (bytes > budget)
+            throw std::runtime_error("Codex shell-hello prompt at tail " + std::to_string(limit) +
+                                     " exceeds " + std::to_string(budget) + " bytes (" +
+                                     std::to_string(bytes) + " bytes)");
+    };
+    check_size(0, 1029);
+    check_size(64, 1115);
+    check_size(512, 1116);
 
     TempDir temp;
     sf::Job j;

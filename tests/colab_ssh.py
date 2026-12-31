@@ -58,6 +58,22 @@ if sys.argv[1:] != ["", "$HOME *", "--rm", "it's\nliteral"] or sys.stdin.buffer.
     sys.exit(91)
 sys.stdout.write(sys.argv[2])
 """
+        elif mode == "binary-stdin":
+            data = bytes(range(256)) + b"\r\n\0private-colab-input"
+            (root / "private-colab-file").write_bytes(data)
+            args += ["--stdin", "private-colab-file", "--python", "-"]
+            source = br"""import sys
+data = sys.stdin.buffer.read()
+if data != bytes(range(256)) + b"\r\n\0private-colab-input":
+    sys.exit(91)
+sys.stdout.buffer.write(data[:256])
+sys.stderr.buffer.write(data[:256][::-1])
+sys.exit(23)
+"""
+            plan = subprocess.run([*args, "--dry-run", "--json"], cwd=root, env=env, input=source,
+                                  capture_output=True, check=True, timeout=5)
+            assert json.loads(plan.stdout)["state"] == "planned" and not plan.stderr
+            assert b"private-colab-" not in plan.stdout and not (root / "calls").exists()
         else:
             args += ["--", "python3", "-c", r"""
 import os, sys
@@ -83,7 +99,14 @@ sys.exit(255)
         assert result.returncode == code, (mode, result)
         [receipt] = store.rglob("receipt.json")
         out, err = receipt.with_name("stdout"), receipt.with_name("stderr")
-        if mode in ("script", "python"):
+        if mode == "binary-stdin":
+            assert job["mode"] == "direct" and "usage" not in job
+            assert result.stdout == out.read_bytes() == data[248:256]
+            assert result.stderr == err.read_bytes() == data[:8][::-1]
+            assert job["stdout_dropped"] == job["stderr_dropped"] == 248
+            assert b"private-colab-" not in listing.stdout + listing.stderr
+            assert all(b"private-colab-" not in p.read_bytes() for p in store.rglob("*") if p.is_file())
+        elif mode in ("script", "python"):
             assert out.read_bytes() == b"$HOME *" and not err.read_bytes()
         else:
             assert out.read_bytes() == b"1234567\x00" and err.read_bytes() == b"err\xff"
@@ -99,3 +122,4 @@ check("normal", "failed", 255)
 check("late-failure", "failed", 255)
 check("script", "done", 0)
 check("python", "done", 0)
+check("binary-stdin", "failed", 23)

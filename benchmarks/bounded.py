@@ -1,5 +1,9 @@
 """Synthetic SSH capture benchmark for Linux. No SSH daemon or network is used.
 
+With --compare-captures use two builds supporting --capture (e.g. v0.3.4
+and a candidate). Compare the retained suffixes of 8 MiB stdout and 2 MiB
+stderr at each limit. SHA-256 covers saved bytes and runs outside timing.
+
 The stand-in executes the actual remote command and relays both pipes. Wire bytes
 count application payload only, excluding SSH framing, encryption and compression.
 Wall time and wait4 CPU include the local stand-in and workload. Peak RSS is the
@@ -8,6 +12,7 @@ State size counts file contents, not allocated blocks, after the command exits.
 """
 
 import argparse
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -20,6 +25,7 @@ import time
 
 SAMPLES = 3
 CAPTURE = 512
+PAIRED_LIMITS = (0, CAPTURE, 8192)
 EXIT = 23
 SIZES = {"stdout": 8 * 1024 * 1024, "stderr": 2 * 1024 * 1024}
 
@@ -72,6 +78,7 @@ def check_logs(state, job, capture):
         raise BenchmarkError("invalid SSH job ID")
     folder = state / "jobs" / job["id"]
     stored = 0
+    hashes = {}
     for name, size in SIZES.items():
         keep = size if capture is None else capture
         field = name + "_dropped"
@@ -82,14 +89,18 @@ def check_logs(state, job, capture):
         path = folder / name
         if path.stat().st_size != keep:
             raise BenchmarkError(f"expected {keep} retained {name} bytes")
+        digest = hashlib.sha256()
         with path.open("rb") as log:
             for index in range(dropped // 65536, size // 65536):
                 marker = index + (128 if name == "stderr" else 0)
                 expected = bytes([marker]) * (min(keep, 65536) - 256) + bytes(range(256))
-                if log.read(65536) != expected:
+                block = log.read(65536)
+                if block != expected:
                     raise BenchmarkError(f"incorrect saved {name} block {index}")
+                digest.update(block)
+        hashes[name] = digest.hexdigest()
         stored += keep
-    return stored
+    return stored, hashes
 
 
 def sample(binary, capture):
@@ -124,7 +135,7 @@ def sample(binary, capture):
                 job.get("capture", False) is not bounded or
                 (bounded and (type(job["tail"]) is not int or job["tail"] != capture))):
             raise BenchmarkError("incorrect SSH job status")
-        stored = check_logs(state, job, capture)
+        stored, hashes = check_logs(state, job, capture)
         wire = json.loads((root / "wire.json").read_bytes())
         if (not isinstance(wire, dict) or
                 wire.keys() != {"command_bytes", "stdin_bytes", "stdout_bytes", "stderr_bytes"} or
@@ -147,12 +158,19 @@ def sample(binary, capture):
         counts = dict(wire, request_bytes=request, response_bytes=response, wire_bytes=request + response,
                       log_bytes=stored, state_bytes=state_bytes,
                       stdout_dropped=job.get("stdout_dropped", 0), stderr_dropped=job.get("stderr_dropped", 0))
-        return wall, (usage.ru_utime + usage.ru_stime) * 1000, usage.ru_maxrss, counts
+        return wall, (usage.ru_utime + usage.ru_stime) * 1000, usage.ru_maxrss, counts, hashes
 
 
-def compare(baseline, candidate):
-    cases = {"baseline_default": (baseline, None), "candidate_default": (candidate, None),
-             "candidate_capture_512": (candidate, CAPTURE), "candidate_capture_0": (candidate, 0)}
+def compare(baseline, candidate, paired=False):
+    if paired:
+        # Keep each pair adjacent. The order reverses on alternate trials.
+        builds = (("baseline", baseline), ("candidate", candidate))
+        cases = {f"{role}_capture_{limit}": (binary, limit)
+                 for limit in PAIRED_LIMITS for role, binary in builds}
+    else:
+        # The original CI baseline (v0.2.0) predates --capture.
+        cases = {"baseline_default": (baseline, None), "candidate_default": (candidate, None),
+                 "candidate_capture_512": (candidate, CAPTURE), "candidate_capture_0": (candidate, 0)}
     runs = {name: [] for name in cases}
     for trial in range(SAMPLES + 1):
         for name in reversed(cases) if trial % 2 else cases:
@@ -166,15 +184,25 @@ def compare(baseline, candidate):
             if trial:
                 runs[name].append(result)
     report = dict(synthetic=True, samples=SAMPLES, exit=EXIT, generated_bytes=SIZES,
-                  capture_bytes_per_stream=CAPTURE,
+                  capture_bytes_per_stream=PAIRED_LIMITS if paired else CAPTURE,
                   scope="Local simulation including workload and relay. Wire bytes are uncompressed "
                         "payload only. State bytes are logical file sizes. Peak RSS is per process.")
+    hashes_by_limit = {}
     for name, rows in runs.items():
-        wall, cpu, rss, counts = zip(*rows)
+        wall, cpu, rss, counts, hashes = zip(*rows)
         report[name] = dict(binary=name.partition("_")[0], capture_bytes_per_stream=cases[name][1],
                             median_wall_ms=round(median(wall), 3),
                             median_cpu_ms=round(median(cpu), 3), peak_rss_kib=max(rss),
                             **{k: median(row[k] for row in counts) for k in counts[0]})
+        if paired:
+            limit = cases[name][1]
+            expected = hashes_by_limit.setdefault(limit, hashes[0])
+            if any(h != expected for h in hashes):
+                raise BenchmarkError(f"{name} retained different output across builds or samples")
+            report[name]["log_sha256"] = hashes[0]
+    if paired:
+        return report
+
     bounded = report["candidate_capture_512"]
     for name in ("baseline_default", "candidate_default"):
         full = report[name]
@@ -190,16 +218,20 @@ def compare(baseline, candidate):
 
 class BenchmarkParser(argparse.ArgumentParser):
     def error(self, message):
-        self.exit(2, "Expected bounded.py BASELINE CANDIDATE\n")
+        self.exit(2, "Expected bounded.py BASELINE CANDIDATE [--compare-captures]\n")
 
 
 def main():
     parser = BenchmarkParser(prog="bounded.py", description=__doc__)
     parser.add_argument("baseline")
     parser.add_argument("candidate")
+    parser.add_argument("--compare-captures", action="store_true",
+                        help="measure both builds with per-stream limits of 0, 512 and 8192 bytes")
     args = parser.parse_args()
-    print(json.dumps(compare(os.path.abspath(args.baseline), os.path.abspath(args.candidate)),
-                     separators=(",", ":")))
+    if args.compare_captures and sys.platform != "linux":
+        parser.exit(2, "Paired captures require Linux for peak RSS in KiB\n")
+    report = compare(os.path.abspath(args.baseline), os.path.abspath(args.candidate), args.compare_captures)
+    print(json.dumps(report, separators=(",", ":")))
 
 
 if __name__ == "__main__":

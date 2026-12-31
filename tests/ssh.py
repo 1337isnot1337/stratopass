@@ -190,7 +190,45 @@ if [ "$1" = slow ]; then exec sleep 5; fi
             assert (folder / "stderr").read_bytes() == f"{literal[0]}\0{label}\0".encode(), job
 
 
+def check_large_status():
+    # Give the idle cancellation watch a chance to arm, then alternate 64 KiB
+    # bursts on both pipes. The real trailer crosses the 1 MiB file boundary.
+    writer = """
+import sys, time
+time.sleep(0.08)
+marker = b"stratopass-status=254"
+for i in range(16):
+    sys.stdout.buffer.write(bytes([i]) * 65536)
+    size = 65536 if i < 15 else 65536 - len(marker) - 7
+    sys.stderr.buffer.write(bytes([128 + i]) * size)
+sys.stderr.buffer.write(marker)
+raise SystemExit(255)
+"""
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        env = ssh_env(root)
+        result = subprocess.run([cli, "run", "--provider", "ssh", "-w", "build", "--json", "--",
+                                 sys.executable, "-I", "-S", "-c", writer], cwd=root, env=env,
+                                stdin=subprocess.DEVNULL, capture_output=True, timeout=10)
+        assert result.returncode == 255 and not result.stderr, result
+        job = json.loads(result.stdout)
+        assert (job["state"], job["exit"]) == ("failed", 255), job
+
+        # Strip only the wrapper's trailer. The user's lookalike must survive.
+        folder = root / "state" / "jobs" / job["id"]
+        out = b"".join(bytes([i]) * 65536 for i in range(16))
+        err = b"".join(bytes([i]) * 65536 for i in range(128, 144))
+        marker = b"stratopass-status=254"
+        err = err[:-len(marker) - 7] + marker
+        assert (folder / "stdout").read_bytes() == out
+        assert (folder / "stderr").read_bytes() == err
+        tail = subprocess.run([cli, "result", job["id"], "--tail", "512"], cwd=root, env=env,
+                              stdin=subprocess.DEVNULL, capture_output=True, timeout=5)
+        assert (tail.returncode, tail.stdout, tail.stderr) == (255, out[-512:], err[-512:]), tail
+
+
 check_batch()
+check_large_status()
 check(["true"], host="-oProxyCommand=touch injected")
 args = ["", "two words", "a'b", "a\nb", r"two\\slashes", "$HOME", "*", "--provider",
         "$(touch injected)", "'; touch injected; #"]
