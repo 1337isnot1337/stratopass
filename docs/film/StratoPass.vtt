@@ -1,0 +1,31 @@
+WEBVTT
+
+00:00:00.000 --> 00:00:03.950
+[Electronic music]
+Give your laptop a break. Run your builds in the cloud.
+
+00:00:04.000 --> 00:00:07.950
+Use the compute in your AI subscription.
+Requires a supported Codex, Claude or Gemini workspace.
+
+00:00:08.000 --> 00:00:11.050
+Your agent runs a shell script with StratoPass.
+
+00:00:11.100 --> 00:00:14.950
+A Gemini workspace compiles C++20.
+4,096 checks passed. Playback shortened.
+
+00:00:15.000 --> 00:00:18.950
+Your agent gets stdout, empty stderr and exit code 0.
+
+00:00:19.000 --> 00:00:23.950
+Run commands over SSH in your Codex workspace
+without an extra model call.
+
+00:00:24.000 --> 00:00:27.950
+Ask your agent to set up StratoPass.
+Linux, macOS and Windows.
+
+00:00:28.000 --> 00:00:32.000
+StratoPass
+https://github.com/1337isnot1337/stratopass

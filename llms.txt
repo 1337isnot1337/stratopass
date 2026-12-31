@@ -11,23 +11,30 @@ Check PATH and the default location for a trusted binary. If `stratopass --versi
 
 ## Install if needed
 
-Download one installer (x64 or ARM64) in a fresh private temporary directory. No clone, admin rights or shell edits needed.
+Use a fresh private temporary directory. If you trust this repository, run the matching block. Stop on any error or digest mismatch. No clone, admin rights or shell edits needed.
 
 Linux or macOS (Bash)
 
 ```bash
+set -euo pipefail
 curl -q -fsSL --proto '=https' --proto-redir '=https' -o install.sh https://raw.githubusercontent.com/1337isnot1337/stratopass/v0.3.1/scripts/install.sh
-cat install.sh
+expected=4ed19b61f18b4f579195ab790bd50e73bdcd972bcf596471940e091b4ae418ca
+if command -v sha256sum >/dev/null; then actual=$(sha256sum < install.sh); else actual=$(shasum -a 256 < install.sh); fi
+[[ ${actual%% *} == "$expected" ]] || exit 1
+bash install.sh
 ```
 
 Windows (check for PowerShell 7 with `Get-Command pwsh` first)
 
 ```powershell
+$ErrorActionPreference = 'Stop'
 Invoke-WebRequest -Uri 'https://raw.githubusercontent.com/1337isnot1337/stratopass/v0.3.1/scripts/install.ps1' -OutFile install.ps1
-Get-Content -LiteralPath install.ps1
+$expected = 'f86454715ae1f90a3ade879a1c4ef9e466aa656d69650d5175a30c81c930efaa'
+if ((Get-FileHash -Algorithm SHA256 .\install.ps1).Hash -ne $expected) { throw 'Installer checksum mismatch' }
+& .\install.ps1
 ```
 
-After review, run `bash install.sh` or `pwsh -NoProfile -File .\install.ps1`. Both verify the archive against v0.3.1 SHA256SUMS and check the binary version. Stop on errors. Remove your temporary files and verify `stratopass --version`.
+The installer verifies the archive and version. Remove your temporary files. Use the installed path even if PATH points elsewhere.
 
 ## Verify access
 

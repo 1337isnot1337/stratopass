@@ -3,6 +3,11 @@ on:
   push:
     branches: ['**']
     tags: ['v*']
+    paths-ignore:
+      - 'README.md'
+      - 'benchmarks/*.md'
+      - 'docs/film/**'
+      - '.github/workflows/film.yml'
   pull_request:
 permissions:
   contents: read
@@ -143,7 +148,14 @@ jobs:
           if [[ "$GITHUB_REF_TYPE" == tag ]]; then tag=$GITHUB_REF_NAME; fi
           python3 scripts/publish.py artifacts dist "$tag"
           bash scripts/install.sh --from "$PWD/dist" --prefix "$PWD/stage"
-      - name: Compare with the previous release
+      - name: Check the agent setup instructions against both installers
+        run: |
+          for ext in sh ps1; do
+            file=scripts/install.$ext
+            grep -Fq "$(sha256sum < "$file" | cut -d' ' -f1)" llms.txt
+            grep -Fq "/v$(sed -n 's/^version=//p' scripts/install.sh)/$file" llms.txt
+          done
+      - name: Compare with v0.2.0
         run: |
           mkdir -p "$RUNNER_TEMP/baseline"
           curl --proto '=https' --proto-redir '=https' -fsSL --retry 2 https://github.com/1337isnot1337/stratopass/releases/download/v0.2.0/stratopass-linux-x86_64.tar.gz -o "$RUNNER_TEMP/old.tar.gz"
