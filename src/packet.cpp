@@ -2,91 +2,68 @@
 
 namespace sf {
 
+// These bytes are sent to a VM on every request. Encode inputs separately
+// from code and keep just the requested suffix of each pipe in memory.
 std::string python_source(const Job& j) {
     if (j.script.empty() && (j.argv.empty() || j.argv.front().empty()))
         throw std::invalid_argument("Expected a command or script");
     if (j.timeout <= 0 || j.tail < 0)
         throw std::invalid_argument("Invalid timeout or tail size");
 
-    // Keep arbitrary argument bytes out of the Python and shell syntax.
     json args = json::array();
-    for (const auto& arg : j.argv)
-        args.push_back(b64_encode(arg));
-    std::string script = "None";
-    if (!j.script.empty())
-        script = "'" + b64_encode(read_file(j.script, 1024 * 1024)) + "'";
-
-    // A Claude launcher must refuse to run a payload in a local session.
-    const std::string guard = j.provider == "claude"
-        ? "import os\nif os.environ.get('CLAUDE_CODE_REMOTE') != 'true': raise SystemExit(125)\n"
-        : "";
-    return guard + "from base64 import b64decode, b64encode\n"
-           "job = b64decode('" + b64_encode(j.id) + "').decode()\n"
-           "argv = [b64decode(a) for a in " + args.dump() + "]\n"
-           "cwd = b64decode('" + b64_encode(j.cwd) + "') or None\n"
-           "script = " + script + "\n"
-           "timeout = " + std::to_string(j.timeout) + "\n"
-           "limit = " + std::to_string(j.tail) + R"py(
-import contextlib, hashlib, json, os, selectors, signal, subprocess, tempfile, time
-
-tails = {"stdout": bytearray(), "stderr": bytearray()}
-counts = {"stdout": 0, "stderr": 0}
-
-def record(name, data):
-    counts[name] += len(data)
-    buf = tails[name]
-    buf.extend(data)
-    if len(buf) > limit:
-        del buf[:len(buf) - limit]
-
-def run():
-    with contextlib.ExitStack() as stack:
-        if script is not None:
-            f = stack.enter_context(tempfile.NamedTemporaryFile())
-            f.write(b64decode(script))
-            f.flush()
-            argv[:0] = [b"/bin/sh", os.fsencode(f.name)]
-
-        sel = stack.enter_context(selectors.DefaultSelector())
-        deadline = time.monotonic() + timeout
-        p = stack.enter_context(subprocess.Popen(
-            argv, cwd=cwd, start_new_session=True, stdin=subprocess.DEVNULL,
-            stdout=subprocess.PIPE, stderr=subprocess.PIPE))
-        try:
-            for name in tails:
-                sel.register(getattr(p, name), selectors.EVENT_READ, name)
-            # Descendants can keep pipes open after the leader exits.
-            while sel.get_map():
-                left = deadline - time.monotonic()
-                if left <= 0:
-                    return 124
-                for key, _ in sel.select(left):
-                    data = os.read(key.fd, 65536)
-                    if data:
-                        record(key.data, data)
-                    else:
-                        sel.unregister(key.fd)
-            code = p.wait(timeout=max(0, deadline - time.monotonic()))
-            return code if code >= 0 else 128 - code
-        except subprocess.TimeoutExpired:
-            return 124
-        finally:
-            if p.returncode is None:
-                with contextlib.suppress(ProcessLookupError):
-                    os.killpg(p.pid, signal.SIGKILL)
-
+    for (const auto& arg : j.argv) args.push_back(b64_encode(arg));
+    std::string source;
+    if (j.provider == "claude")
+        source = "import os\nif os.environ.get('CLAUDE_CODE_REMOTE') != 'true': raise SystemExit(125)\n";
+    source += "import os,json,hashlib,subprocess as sp,time,select\n"
+              "from base64 import b64decode as d,b64encode as b\n"
+              "a=list(map(d," + args.dump() + "))\n";
+    if (!j.script.empty()) {
+        source += "import tempfile\nf=tempfile.NamedTemporaryFile()\n"
+                  "f.write(d('" + b64_encode(read_file(j.script,1024*1024)) + "'))\n"
+                  "f.flush()\na[:0]=['/bin/sh',f.name]\n";
+    }
+    source += "r={'job':" + json(j.id).dump() + "}\n"
+              "n=" + std::to_string(j.tail) + "\n"
+              "end=time.monotonic()+" + std::to_string(j.timeout) + "\n";
+    const auto cwd = j.cwd.empty() ? std::string{} : ",cwd=d('" + b64_encode(j.cwd) + "')";
+    // Don't reap the leader while a descendant can still hold either pipe.
+    // The process group stays addressable if we hit the deadline first.
+    return source + R"py(buf=[b'',b'']
+size=[0,0]
+def keep(i,x):
+    size[i]+=len(x)
+    if n: buf[i]=(buf[i]+x)[-n:]
 try:
-    code = run()
-except (OSError, ValueError) as e:
-    record("stderr", (str(e) + "\n").encode("utf-8", "replace"))
-    code = 127 if isinstance(e, FileNotFoundError) else 126
-
-receipt = {"job": job, "exit": code}
-for name, buf in tails.items():
-    receipt[name] = b64encode(buf).decode("ascii")
-    receipt[name + "_sha256"] = hashlib.sha256(buf).hexdigest()
-    receipt[name + "_dropped"] = counts[name] - len(buf)
-print(json.dumps(receipt, separators=(",", ":")))
+    p=sp.Popen(a,stdin=sp.DEVNULL,stdout=-1,stderr=-1,start_new_session=True)py" + cwd + R"py()
+except OSError as e:
+    keep(1,(e.strerror+'\n').encode())
+    rc=127 if e.errno==2 else 126
+else:
+    q={p.stdout:0,p.stderr:1}
+    try:
+        while q:
+            t=end-time.monotonic()
+            if t<=0: raise TimeoutError
+            for f in select.select(list(q),[],[],t)[0]:
+                x=os.read(f.fileno(),65536)
+                if x: keep(q[f],x)
+                else: del q[f]
+        rc=p.wait(max(0,end-time.monotonic()))
+    except (TimeoutError,sp.TimeoutExpired):
+        rc=124
+    finally:
+        if p.returncode is None:
+            try: os.killpg(p.pid,9)
+            except ProcessLookupError: pass
+            p.kill()
+            p.wait()
+r['exit']=rc if rc>=0 else 128-rc
+for i,k in enumerate(['stdout','stderr']):
+    r[k]=b(buf[i]).decode()
+    r[k+'_dropped']=size[i]-len(buf[i])
+    r[k+'_sha256']=hashlib.sha256(buf[i]).hexdigest()
+print(json.dumps(r,separators=(',',':')))
 )py";
 }
 
@@ -96,14 +73,10 @@ std::string remote_command(const Job& j) {
 }
 
 std::string make_prompt(const Job& j) {
-    // The isolated Claude repository carries the wrapper, even for large jobs.
     if (j.provider == "claude")
         return "Run `python3 -I -B stratopass_job.py` once in the cloud VM. "
-               "Do nothing else. Return only the exact JSON line from stdout.";
-    return "Code task. Run this shell command exactly once in the cloud VM. "
-           "Take no other action. Return only the JSON line from stdout verbatim, "
-           "without Markdown.\n"
-           "python3 - <<'PY'\n" + python_source(j) + "PY\n";
+               "Return only its exact JSON output.";
+    return "Run once in the cloud VM. Return only the exact JSON output.\n"
+           "python3 -I - <<'PY'\n" + python_source(j) + "PY\n";
 }
-
 } // namespace sf

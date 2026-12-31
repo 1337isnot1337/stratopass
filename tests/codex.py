@@ -25,7 +25,7 @@ assert not {"GIT_DIR", "GIT_WORK_TREE", "OLDPWD", "OPENAI_API_KEY", "CODEX_API_K
 
 prompt = sys.stdin.read()
 assert "caller-private" not in prompt and str(root) not in prompt
-_, marker, packet = prompt.partition("python3 - <<'PY'\n")
+_, marker, packet = prompt.partition("python3 -I - <<'PY'\n")
 packet, end, rest = packet.partition("\nPY\n")
 assert marker and end and not rest
 receipt = subprocess.check_output([sys.executable, "-I", "-"], input=packet,
