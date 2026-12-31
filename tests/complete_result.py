@@ -22,15 +22,20 @@ with tempfile.TemporaryDirectory(prefix="stratopass complete ") as tmp:
         return result
 
     out, err = b"output\x00\xff\n", b"diagnostic\x80\x00\n"
-    child = f"import os; os.write(1, {out!r}); os.write(2, {err!r}); raise SystemExit(23)"
-    run = cli("run", "--provider", "local", "--json", "--", sys.executable, "-I", "-S", "-c",
-              child, expected=23)
-    job = json.loads(run.stdout)
-    assert (job["state"], job["exit"]) == ("failed", 23), job
+
+    def run_job(code):
+        child = f"import os; os.write(1, {out!r}); os.write(2, {err!r}); raise SystemExit({code})"
+        run = cli("run", "--provider", "local", "--json", "--", sys.executable, "-I", "-S", "-c",
+                  child, expected=code)
+        saved = json.loads(run.stdout)
+        assert (saved["state"], saved["exit"]) == ("failed", code), saved
+        return saved
+
+    job = run_job(23)
     meta = store / "jobs" / job["id"] / "meta.json"
 
-    def replay(*options, streams=(out, err)):
-        result = cli("result", job["id"], *options, expected=23)
+    def replay(*options, streams=(out, err), saved=job):
+        result = cli("result", saved["id"], *options, expected=saved["exit"])
         assert (result.stdout, result.stderr) == streams, result
 
     def reject(*options):
@@ -39,6 +44,9 @@ with tempfile.TemporaryDirectory(prefix="stratopass complete ") as tmp:
 
     # Local jobs omit both counts. A receipt can record explicit zeros instead.
     replay("--require-complete")
+    # Programs can deliberately return the timeout or incomplete-result status.
+    for code in (124, 125):
+        replay("--require-complete", saved=run_job(code))
     reject("--json")
     reject("--tail", "1")
 

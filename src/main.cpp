@@ -4,6 +4,7 @@
 #include <array>
 #include <charconv>
 #include <chrono>
+#include <climits>
 #include <cstdlib>
 #include <fcntl.h>
 #include <iostream>
@@ -504,9 +505,21 @@ struct LogStream {
 };
 
 #endif
+bool valid_program_exit(const json &m) {
+    const auto &code = m.at("exit");
+#ifdef _WIN32
+    // Local Windows jobs save the full process status as a signed int.
+    if (m.at("provider") == "local") {
+        if (code.is_number_unsigned()) return code.get<std::uint64_t>() <= INT_MAX;
+        return code.is_number_integer() && code.get<std::int64_t>() >= INT_MIN;
+    }
+#endif
+    return code.is_number_unsigned() && code.get<std::uint64_t>() <= 255;
+}
+
 int report(const fs::path &dir, const json &m, bool machine, bool logs = false, bool previous = false,
            int tail = -1, bool strict = false) {
-    if (strict && (!m.at("exit").is_number_unsigned() || m.at("exit") > 255 ||
+    if (strict && (!valid_program_exit(m) ||
                    (m.at("state") != "done" && m.at("state") != "failed") ||
                    (m.at("state") == "done") != (m.at("exit") == 0)))
         throw Error("complete job output unavailable");
@@ -841,7 +854,7 @@ int command(const std::string &action, Args args) {
     if (action == "list" && args.size() == 2 && args.front() == "--limit") {
         auto rows = latest(scan_history, number(args.back(), 1, 100000));
         if (machine)
-            std::cout << rows.dump() << '\n';
+            std::cout << rows << '\n';
         else
             for (const auto &row : rows)
                 summarize(row);
@@ -856,7 +869,7 @@ int command(const std::string &action, Args args) {
         if (action == "stats") return stats(scan_history, machine);
         auto rows = history();
         if (machine)
-            std::cout << rows.dump() << '\n';
+            std::cout << rows << '\n';
         else
             for (const auto &row : rows)
                 summarize(row);

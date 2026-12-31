@@ -65,19 +65,14 @@ int main(int argc, char **argv) {
         } else if (count) {
             return 93;
         }
-        if (push) return emit(STD_OUTPUT_HANDLE, digest) ? 0 : 94;
+        if (push) return emit(STD_OUTPUT_HANDLE, "OK " + std::string(digest)) ? 0 : 94;
 
-        // Split the large header, then send its last byte with the first payload block.
-        auto header = digest;
-        if (large) {
-            if (!emit(STD_OUTPUT_HANDLE, header.substr(0, 1)) ||
-                !emit(STD_OUTPUT_HANDLE, header.substr(1, 62)))
-                return 94;
-            header.remove_prefix(63);
-        }
-        if (!emit(STD_OUTPUT_HANDLE, std::string(header) + block)) return 94;
-        for (int i = 1; i < blocks; ++i)
+        // Join the short payload and digest in one write. Fragment the 16 MiB transfer's trailer.
+        if (!large) return emit(STD_OUTPUT_HANDLE, block.append(digest)) ? 0 : 94;
+        for (int i = 0; i < blocks; ++i)
             if (!emit(STD_OUTPUT_HANDLE, block)) return 94;
+        for (auto part : {digest.substr(0, 1), digest.substr(1, 62), digest.substr(63)})
+            if (!emit(STD_OUTPUT_HANDLE, part)) return 94;
         return 0;
     }
     if (host == "script.invalid") {

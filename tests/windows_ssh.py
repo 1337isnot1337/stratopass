@@ -78,6 +78,14 @@ with tempfile.TemporaryDirectory(prefix="stratopass ssh ") as tmp:
         invoke("accounts", "add", alias, "--provider", provider, "-w", host, "--bin", fake)
         remote = f"/work/{host} file"
         dest = root / f"download {provider} 雪.bin"
+        # The transport expects the large digest but receives the short upload.
+        out, err = invoke("push", "--account", alias, source, remote, large=True, code=125)
+        assert not out and b"SSH push unconfirmed" in err
+        # A mismatched source makes the fixture exit without sending a download.
+        out, err = invoke("pull", "--account", alias, remote + ".missing", dest, code=125)
+        assert not out and b"SSH pull failed" in err
+        assert not dest.exists() and not list(root.glob(".sf-*"))
+
         assert invoke("push", "--account", alias, source, remote) == expected
         # An open reader prevents the Windows dispatcher taking its exclusive handle.
         with (root / ".slots" / f"{alias}.lock").open("rb"):

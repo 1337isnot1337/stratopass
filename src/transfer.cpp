@@ -11,7 +11,8 @@ constexpr size_t limit = 16 * 1024 * 1024;
 constexpr size_t digest_size = 64;
 
 // Stdin starts with a NUL-terminated path. The sender then transmits the
-// SHA-256 hex digest and raw file bytes. A push gets just the digest back.
+// digest and raw bytes for pushes. Pulls put the digest last so the remote
+// helper can stream a file in a single pass.
 constexpr auto helper = R"py(
 import hashlib, os, stat, sys
 
@@ -65,7 +66,7 @@ if action == "push":
         sys.exit(17)
     finally:
         os.unlink(temp)
-    sys.stdout.buffer.write(digest)
+    sys.stdout.buffer.write(b"OK " + digest)
 else:
     if body:
         sys.exit(1)
@@ -74,15 +75,24 @@ else:
         info = os.fstat(fd)
         if not stat.S_ISREG(info.st_mode) or not 0 <= info.st_size <= limit:
             sys.exit(3)
-        # The digest goes first, so keep a single snapshot. Usually the
-        # reported size suffices, but files may grow or report size zero.
-        data = src.read(info.st_size + 1)
-        if len(data) > info.st_size:
-            data += src.read(limit + 1 - len(data))
-    if len(data) > limit:
-        sys.exit(3)
-    sys.stdout.buffer.write(hashlib.sha256(data).hexdigest().encode())
-    sys.stdout.buffer.write(data)
+        checksum = hashlib.sha256()
+        block = memoryview(bytearray(128 * 1024))
+        left = limit
+        while True:
+            n = src.readinto(block[:left + 1])
+            if n is None or n > left:
+                sys.exit(3)
+            if not n:
+                break
+            chunk = block[:n]
+            checksum.update(chunk)
+            sys.stdout.buffer.write(chunk)
+            left -= n
+        final = os.fstat(fd)
+        if ((info.st_size and limit - left != info.st_size) or
+            info.st_size != final.st_size or info.st_mtime_ns != final.st_mtime_ns):
+            sys.exit(4)
+    sys.stdout.buffer.write(checksum.hexdigest().encode())
 )py";
 
 } // namespace
@@ -146,14 +156,22 @@ int transfer(const std::string& action, const Args& args) {
         checksum.emplace();
         digest.reserve(digest_size);
         p.stdout_sink = [&](std::string_view bytes) {
-            // SSH reads can split the digest or join it with the first payload block.
-            const auto n = std::min(bytes.size(), digest_size - digest.size());
-            digest.append(bytes.substr(0, n));
-            bytes.remove_prefix(n);
-            if (!bytes.empty()) {
-                checksum->update(bytes);
-                download->write(bytes);
+            // Only the final 64 bytes can still belong to the checksum.
+            const auto payload = [&](std::string_view part) {
+                if (part.empty()) return;
+                checksum->update(part);
+                download->write(part);
+            };
+            const auto total = digest.size() + bytes.size();
+            if (total > digest_size) {
+                const auto confirmed = total - digest_size;
+                const auto buffered = std::min(confirmed, digest.size());
+                payload(std::string_view(digest).substr(0, buffered));
+                digest.erase(0, buffered);
+                payload(bytes.substr(0, confirmed - buffered));
+                bytes.remove_prefix(confirmed - buffered);
             }
+            digest.append(bytes);
         };
     }
 
@@ -163,10 +181,11 @@ int transfer(const std::string& action, const Args& args) {
     if (push && result.code == 17) throw std::runtime_error("remote destination already exists");
     if (!push && result.code == 3)
         throw std::runtime_error("expected a regular remote file of at most 16 MiB");
+    if (!push && result.code == 4) throw std::runtime_error("remote file changed during pull");
     if (result.code != 0 || result.timed_out || result.cancelled || result.truncated)
         throw std::runtime_error(push ? "SSH push unconfirmed, check remote destination" : "SSH pull failed");
     if (push) {
-        if (!input_complete || result.out != digest)
+        if (!input_complete || result.out != "OK " + digest)
             throw std::runtime_error("SSH push checksum not confirmed");
     } else {
         if (digest.size() != digest_size || checksum->finish() != digest)

@@ -2,6 +2,7 @@
 
 #include <iostream>
 #include <random>
+#include <stdexcept>
 #include <system_error>
 #ifdef _WIN32
 #include "windows_host.hpp"
@@ -41,6 +42,15 @@ void expect_conflict(auto operation) {
         return;
     }
     throw std::runtime_error("accepted an existing download destination");
+}
+
+void expect_closed(auto operation, const char* message) {
+    try {
+        operation();
+    } catch (const std::logic_error&) {
+        return;
+    }
+    throw std::runtime_error(message);
 }
 
 void verify(const fs::path& path, std::string_view expected) {
@@ -89,6 +99,7 @@ int main() try {
         sf::Download empty(dest);
         check(!fs::exists(dest), "empty download became visible before publication");
         empty.publish();
+        expect_closed([&] { empty.publish(); }, "published an empty download twice");
     }
     verify(dest, "");
 
@@ -106,6 +117,9 @@ int main() try {
         check(!fs::exists(dest), "download became visible before publication");
         file.publish();
         check(sf::read_file(dest, expected.size()) == expected, "publish did not expose all bytes");
+        expect_closed([&] { file.write("late"); }, "accepted a write after publication");
+        expect_closed([&] { file.write({}); }, "accepted an empty write after publication");
+        expect_closed([&] { file.publish(); }, "published a download twice");
     }
     verify(dest, expected);
 } catch (const std::exception& e) {

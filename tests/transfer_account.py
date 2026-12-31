@@ -33,12 +33,14 @@ printf '%s\n' "$reply"
 ''')
     adapter.chmod(0o700)
 
-    def invoke(*args, code=0, calls=""):
+    def invoke(*args, code=0, calls="", error=None):
         trace.write_text("")
         result = subprocess.run([cli, *args], cwd=root, env=env, stdin=subprocess.DEVNULL,
                                 capture_output=True, timeout=10)
         assert result.returncode == code, result
         assert trace.read_text() == calls, (args, trace.read_text(), calls)
+        if error is not None:
+            assert error in result.stderr, result
         return result.stdout
 
     def reject(name, calls=""):
@@ -113,14 +115,22 @@ case "$2" in
     *) exit 98 ;;
 esac
 cd "$HOME/remote" || exit 96
+# Corrupt only the payload and leave the helper's digest trailer intact.
+if [ -n "$CORRUPT_PULL" ]; then printf x; fi
 PATH="$PYTHON_DIR:/usr/bin:/bin" exec /bin/sh -c "$3"
 ''')
     pull = ("pull", "--account", "cloud", "src", "download")
+    env["CORRUPT_PULL"] = "1"
+    out = invoke(*pull, code=125, calls="QCB", error=b"checksum mismatch")
+    del env["CORRUPT_PULL"]
+    assert not out and not (root / "download").exists() and not list(root.glob(".sf-*"))
+
+    # Retrying the same destination requires both the alias and identity locks again.
     out = invoke(*pull, calls="QCB")
     assert out == hashlib.sha256(data).hexdigest().encode() + b"\n", out
     assert (root / "download").read_bytes() == data
 
-    # A digest-only stream must survive a round trip through both pinned aliases.
+    # For empty files both commands still print only the digest.
     (root / "empty").touch()
     digest = hashlib.sha256(b"").hexdigest().encode() + b"\n"
     out = invoke("push", "--account", "edge", "empty", "empty", calls="QCE")

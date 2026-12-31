@@ -95,9 +95,13 @@ with tempfile.TemporaryDirectory(prefix="stratopass logs ") as tmp:
             assert (result.stdout, result.stderr) == (out, err), record
         assert snapshot() == saved
 
-    for invalid in (dict(exit=0.5), dict(exit=-1), dict(exit=256), dict(exit=True),
+    for invalid in (dict(exit=0.5), dict(provider="ssh", exit=-1), dict(provider="ssh", exit=256), dict(exit=True),
                     dict(exit=0), dict(state="done"), dict(provider=None), dict(provider="unsupported")):
         strict_result(dict(meta, **invalid), 125)
+    strict_result(dict(meta, exit=2**63 + 7), 125)
+    if os.name == "nt":
+        strict_result(dict(meta, exit=256), 256)
+        strict_result(dict(meta, exit=-1), 2**32 - 1)
     strict_result(dict(meta, state="cancelled", exit=130), 125)
     strict_result(dict(meta, state="failed", exit=130), 130)
     strict_result(dict(meta, provider="claude", state="cancelled", exit=None), 125)

@@ -1,5 +1,8 @@
 """Compare 16 MiB SSH pushes offline on Linux against v0.3.1.
 
+Both binaries send the same request. The receiver returns the bare digest to
+v0.3.1 and prefixes it with "OK " for the candidate in either target mode.
+
 Wall time and user plus system CPU time include the streaming Python receiver.
 Before acknowledging the push, the receiver samples the native CLI's VmHWM
 and rchar, excluding the receiver itself and later CLI work. Logical reads
@@ -56,7 +59,8 @@ except (OSError, KeyError, ValueError):
     rchar = "-"
 with open(os.environ["METRICS"], "x") as metrics:
     print(pid, rss, unit, rchar, file=metrics)
-sys.stdout.buffer.write(actual)
+prefix = {"baseline": b"", "candidate": b"OK "}[os.environ["PUSH_ROLE"]]
+sys.stdout.buffer.write(prefix + actual)
 '''
 
 
@@ -81,12 +85,12 @@ def environment(root, account):
                 STRATO_CONFIG=str(root / "config.json"))
 
 
-def sample(binary, root, expected, account=False):
+def sample(binary, root, expected, role, account=False):
     import resource
 
     metrics = root / "metrics"
     env = environment(root, account)
-    env.update(DEST=DEST, SIZE=str(SIZE), EXPECTED=expected, METRICS=str(metrics))
+    env.update(DEST=DEST, SIZE=str(SIZE), EXPECTED=expected, METRICS=str(metrics), PUSH_ROLE=role)
     target = ["--account", "fixture"] if account else ["-w", "transfer.invalid"]
     args = [binary, "push", *target, "source.bin", DEST]
     # Samples run serially. Only the CLI and its receiver exit in this interval.
@@ -121,7 +125,7 @@ def compare(baseline, candidate, account=False):
                            capture_output=True, timeout=10, check=True)
         for trial in range(SAMPLES + 1):
             for name in (reversed(paths) if trial % 2 else paths):
-                result = sample(paths[name], root, expected, modes[name] == "account")
+                result = sample(paths[name], root, expected, name, account=modes[name] == "account")
                 if trial:
                     runs[name].append(result)
     report = dict(operation="push", transport="mock_ssh", samples=SAMPLES, file_bytes=SIZE)

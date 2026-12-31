@@ -76,13 +76,15 @@ void limited_sink() {
     p.timeout = 8;
     p.input = std::string("a\0b", 3) + std::string(512 * 1024, 'x');
     // No stderr here, so only a sink overflow can set the truncation flag.
-    for (size_t limit : {0, 65539}) {
+    for (size_t limit : std::array<size_t, 3>{0, 65539, p.input.size()}) {
         p.limit = limit;
         std::string received;
         p.stdout_sink = [&](std::string_view bytes) { received += bytes; };
         const auto r = sf::execute(p);
-        check(r.code == 0 && r.truncated && r.out.empty() && r.err.empty(), "stdout overflow");
-        check(received == p.input.substr(0, limit), "sink must receive only the bounded prefix");
+        check(r.code == 0 && !r.timed_out && !r.cancelled && !r.launch_failed &&
+              r.out.empty() && r.err.empty(), "stdout sink status");
+        check(r.truncated == (limit < p.input.size()), "stdout sink truncation at limit");
+        check(received == std::string_view(p.input).substr(0, limit), "stdout sink binary prefix");
     }
 }
 } // namespace

@@ -148,12 +148,14 @@ for wrong in (True, None, 0, 2):
     assert bad["results"][0]["mismatches"] == ["stderr"]
 
 
-def check_both_streams(streams, counts, mismatches):
-    result = report("gemini", 1, [job("h", 23, **counts), logs(**streams)],
+def check_both_streams(streams, counts, mismatches, *, cli_exit=23, saved_exit=23):
+    launch = job("h", saved_exit, **counts)
+    launch.returncode = cli_exit
+    result = report("gemini", 1, [launch, logs(**streams)],
                     names=("both-streams-2300",), capture=2300, success=not mismatches)
     [row] = result["results"]
     assert result["capture_bytes_per_stream"] == 2300
-    assert row["case"] == "both-streams-2300" and row["exit"] == 23, row
+    assert row["case"] == "both-streams-2300" and row["exit"] == saved_exit, row
     assert row["mismatches"] == mismatches, row
 
 
@@ -162,6 +164,9 @@ binary = bytes(range(256))
 tails = dict(stdout=(binary * 12)[-2300:], stderr=(binary[::-1] * 10)[-2300:])
 drops = dict(stdout_dropped=772, stderr_dropped=260)
 check_both_streams(tails, drops, [])
+# Keep the failed state, exact tails and dropped counts fixed while varying each exit.
+check_both_streams(tails, drops, ["status"], cli_exit=0)
+check_both_streams(tails, drops, ["status"], saved_exit=17)
 for stream, data in tails.items():
     corrupt = bytearray(data)
     corrupt[len(data) // 2] ^= 1

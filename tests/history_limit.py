@@ -16,7 +16,7 @@ with tempfile.TemporaryDirectory() as tmp:
 
     def listing(*args):
         return subprocess.run([binary, "list", *args], cwd=tmp, env=env, timeout=10,
-                              stdin=subprocess.DEVNULL, capture_output=True, text=True)
+                              stdin=subprocess.DEVNULL, capture_output=True)
 
     for args in [(), ("0",), ("-1",), ("2x",), ("100001",), ("4294967297",)]:
         result = listing("--limit", *args)
@@ -45,4 +45,20 @@ with tempfile.TemporaryDirectory() as tmp:
 
     text = listing("--limit", "2")
     assert text.returncode == 0, text
-    assert [line.split()[0] for line in text.stdout.splitlines()] == [r["id"] for r in expected[:2]], text
+    ids = [line.split()[0] for line in text.stdout.decode().splitlines()]
+    assert ids == [r["id"] for r in expected[:2]], text
+
+    # Unique timestamps give both list paths the same order. Each large row fits
+    # the metadata cap, but the newest two together exceed 64 KiB.
+    for i, row in enumerate(expected):
+        row["created_ms"] = len(expected) - i
+        if i < 2:
+            row["message"] = 'remote "雪" \\ 🧭 ' * 2048
+        (jobs / row["id"] / "meta.json").write_bytes(json.dumps(row, ensure_ascii=False).encode())
+
+    for limit in (None, len(expected), 2):
+        args = () if limit is None else ("--limit", str(limit))
+        result = listing(*args, "--json")
+        assert result.returncode == 0, result.stderr
+        payload = json.dumps(expected[:limit], ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+        assert result.stdout == payload.encode() + b"\n", args

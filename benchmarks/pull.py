@@ -1,12 +1,16 @@
 """Compare 16 MiB SSH pulls offline on Linux against v0.3.1.
 
+The first binary (v0.3.1) receives a 64-byte lowercase hexadecimal SHA-256
+digest before the payload. The second receives the same digest after it.
+Both send the same NUL-terminated source path.
+
 Wall time, wait4 user and system CPU totals and Linux logical I/O cover the
 CLI and its mock SSH sender through exit, including final publication.
 The rchar and wchar counters include startup, file and pipe I/O, so the same
 payload can count more than once. Report null if a counter is unavailable
 in any measured trial. These counters are informational only.
 
-After flushing the last payload bytes and before exiting, the sender samples
+After flushing the full response and before exiting, the sender samples
 the parent CLI's VmHWM. This excludes sender memory and later CLI allocations.
 Fixture generation and verification are untimed. Discard one warmup per binary.
 Fail after JSON output if the candidate's median peak RSS exceeds both
@@ -54,15 +58,18 @@ def fixture(root):
     ssh.chmod(0o700)
     digest = hashlib.sha256()
     block = bytearray(range(256)) * 256
-    with (root / "response").open("wb") as response:
-        response.seek(64)  # The wire format starts with a hex digest.
+    with (root / "baseline").open("wb") as baseline, (root / "candidate").open("wb") as candidate:
+        baseline.seek(64)
         for offset in range(0, SIZE, len(block)):
             block[:4] = offset.to_bytes(4, "little")  # Detect reordered or repeated chunks.
-            response.write(block)
+            baseline.write(block)
+            candidate.write(block)
             digest.update(block)
-        response.seek(0)
-        response.write(digest.hexdigest().encode())
-    return digest.hexdigest()
+        expected = digest.hexdigest()
+        baseline.seek(0)
+        baseline.write(expected.encode("ascii"))
+        candidate.write(expected.encode("ascii"))
+    return expected
 
 
 def io_snapshot():
@@ -74,12 +81,12 @@ def io_snapshot():
         return None, None, 0
 
 
-def sample(binary, root, expected):
+def sample(binary, root, expected, role):
     dest = root / "download.bin"
     metrics = root / "metrics"
     # Only the mock SSH executable is on PATH.
     env = dict(HOME=str(root), PATH=str(root), TMPDIR=str(root), STRATO_STATE=str(root / "state"),
-               SOURCE=SOURCE, RESPONSE=str(root / "response"), METRICS=str(metrics))
+               SOURCE=SOURCE, RESPONSE=str(root / role), METRICS=str(metrics))
     args = [str(binary), "pull", "-w", "transfer.invalid", SOURCE, str(dest)]
     with tempfile.TemporaryFile(dir=root) as out, tempfile.TemporaryFile(dir=root) as err:
         actions = [(os.POSIX_SPAWN_OPEN, 0, os.devnull, os.O_RDONLY, 0),
@@ -126,7 +133,7 @@ def compare(baseline, candidate):
         expected = fixture(root)
         for trial in range(SAMPLES + 1):
             for name in (reversed(paths) if trial % 2 else paths):
-                result = sample(paths[name], root, expected)
+                result = sample(paths[name], root, expected, name)
                 if trial:
                     runs[name].append(result)
     report = dict(operation="pull", transport="mock_ssh", samples=SAMPLES, file_bytes=SIZE)

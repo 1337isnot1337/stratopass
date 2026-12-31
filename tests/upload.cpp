@@ -48,6 +48,7 @@ void verify(const fs::path& path, std::string_view expected, size_t cap) {
         ++chunks;
     }
     check(expected.empty(), "premature upload EOF");
+    check(upload.next().empty(), "upload returned data after EOF");
     check(size != limit || chunks > 1, "full-size upload returned as one chunk");
     check(upload.digest() == digest, "upload digest changed at EOF");
 }
@@ -119,9 +120,11 @@ int main() try {
         for (size_t i = begin; i < size; ++i)
             data[i] = static_cast<char>((i + (i >> 8) + (i >> 16)) & 255);
         sf::atomic_write(file, data);
+        // Sizes 0 and 1 cover acceptance and rejection at a zero cap.
         verify(file, data, size);
-        if (size <= 257 || size == 65537) verify(file, data, limit);
         if (size) reject(file, size - 1, "accepted oversized upload");
+        // Exercise EOF below the cap, including both sides of the 128 KiB boundary.
+        if (size < limit) verify(file, data, limit);
     }
     // Windows atomic_write itself rejects files over 16 MiB.
     fs::resize_file(file, limit + 1);

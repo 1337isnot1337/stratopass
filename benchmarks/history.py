@@ -1,7 +1,8 @@
 """Compare v0.2.0 and candidate list output offline on Linux.
 
-Use one private history for all commands. Discard one warmup per command,
-then rotate the order over three rounds. GNU time measures CLI peak RSS.
+Check both full listings and the candidate's ten newest rows byte for byte.
+Discard one warmup per command, then rotate the order over three rounds.
+GNU time measures CLI peak RSS. Deltas subtract the baseline's full-list peak.
 Wall time, user plus system CPU time and logical read bytes (rchar) cover
 both the CLI and its GNU time launcher.
 Report null if procfs does not expose rchar. Only correctness and the
@@ -42,6 +43,11 @@ def seed(root):
     return sorted(records, key=lambda row: row["created_ms"], reverse=True)
 
 
+def listing(rows):
+    # These synthetic records contain only ASCII strings and integers.
+    return json.dumps(rows, sort_keys=True, separators=(",", ":")).encode("ascii") + b"\n"
+
+
 def rchar():
     try:
         data = Path("/proc/self/io").read_bytes()
@@ -70,11 +76,11 @@ def measure(args, env, expected):
         reads = None if before is None or after is None else after - before - overhead
         if status or err.seek(0, os.SEEK_END):
             raise HistoryError(f"list failed or wrote stderr (exit {os.waitstatus_to_exitcode(status)})")
-        size = out.seek(0, os.SEEK_END)
         out.seek(0)
-        if json.load(out) != expected:
-            raise HistoryError(f"list did not return the newest {len(expected)} records in order")
-        return wall_ms, (usage.ru_utime + usage.ru_stime) * 1000, int(metrics.read_text()), size, reads
+        output = out.read()
+        if output != expected:
+            raise HistoryError("list output differs from the expected newest-first JSON")
+        return wall_ms, (usage.ru_utime + usage.ru_stime) * 1000, int(metrics.read_text()), len(output), reads
 
 
 def summarize(samples):
@@ -91,10 +97,11 @@ def compare(baseline, candidate):
     with tempfile.TemporaryDirectory() as tmp:
         env = {"HOME": tmp, "STRATO_STATE": tmp, "PATH": os.defpath}
         history = seed(Path(tmp))
+        full_json = listing(history)
         cases = [
-            ("baseline_unbounded", [baseline, "list", "--json"], history),
-            ("candidate_unbounded", [candidate, "list", "--json"], history),
-            ("candidate_limited", [candidate, "list", "--limit", str(LIMIT), "--json"], history[:LIMIT]),
+            ("baseline_unbounded", [baseline, "list", "--json"], full_json),
+            ("candidate_unbounded", [candidate, "list", "--json"], full_json),
+            ("candidate_limited", [candidate, "list", "--limit", str(LIMIT), "--json"], listing(history[:LIMIT])),
         ]
         samples = {name: [] for name, _, _ in cases}
         for trial in range(SAMPLES + 1):
@@ -105,6 +112,11 @@ def compare(baseline, candidate):
             cases = cases[1:] + cases[:1]
 
     report = {name: summarize(runs) for name, runs in samples.items()}
+    baseline_peak = report["baseline_unbounded"]["peak_rss_kib"]
+    report["peak_rss_delta_kib"] = {
+        "candidate_full": report["candidate_unbounded"]["peak_rss_kib"] - baseline_peak,
+        "candidate_limited": report["candidate_limited"]["peak_rss_kib"] - baseline_peak,
+    }
     full = report["baseline_unbounded"]["output_bytes"]
     limited = report["candidate_limited"]["output_bytes"]
     report.update(jobs=JOBS, limit=LIMIT, samples=SAMPLES,
