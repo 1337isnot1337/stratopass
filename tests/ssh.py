@@ -212,6 +212,7 @@ check(python_args, python=True, stdin=python_script.encode(), cwd=directory, cod
       stdout=python_out, stderr=python_err)
 check(python_args, python=True, script=python_script, cwd=directory, code=255, capture=17,
       stdout=python_out, stderr=python_err)
+check([], python=True, stdin=b'import sys\nassert sys.argv == ["-"]\nif hasattr(sys,"orig_argv"): assert sys.orig_argv[1:] == ["-X","utf8","-"]\n')
 # Distinguish a confirmed Python exit 125 from a short upload that must never run.
 check([], python=True, script='print("ran")\nraise SystemExit(125)', code=125, stdout=b"ran\n")
 check([], python=True, stdin=b'open("injected", "w").close()\nraise SystemExit(0)\n',

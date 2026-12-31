@@ -3,9 +3,9 @@
 First use can download the tokenizer vocabulary. The default sample measures
 the hello request and expected receipt. Use --extended to compare repetitive
 and deterministic random ASCII arguments at four per-stream output limits.
-When supported, it also compares the same Python source via --python - and
-python3 -c, with the same expected hello receipt.
-Neither mode measures billing, server instructions, reasoning or tool traffic.
+When supported, it also compares --python FILE, --python - and python3 -c.
+Use --python-only to skip the output matrix. Counts exclude server instructions,
+reasoning and tool traffic and cannot establish billed usage.
 """
 import argparse
 import base64
@@ -25,7 +25,7 @@ COMPACT_STREAMS = (("o", "od"), ("e", "ed"))
 
 
 def sample(binary, argv=("/bin/sh", "-c", r"printf 'hello\n'"), stdout=b"hello\n", stderr=b"", tail=512,
-           *, python_stdin=None):
+           *, python_stdin=None, python_file=None):
     with tempfile.TemporaryDirectory() as tmp:
         directory = Path(tmp)
         # Intercept the request with a local executable. No provider, login,
@@ -37,6 +37,12 @@ def sample(binary, argv=("/bin/sh", "-c", r"printf 'hello\n'"), stdout=b"hello\n
         fake.chmod(0o700)
         env = dict(PATH=tmp, HOME=tmp, STRATO_STATE=str(directory / "state"))
         options = ["--python", "-"] if python_stdin is not None else []
+        if python_file is not None:
+            if python_stdin is not None:
+                raise ValueError("Choose one Python input method")
+            script = directory / "hello.py"
+            script.write_bytes(python_file)
+            options = ["--python", script]
         result = subprocess.run(
             [binary, "run", "--provider", "codex-agent", "--json", "--timeout", "120",
              "--tail", str(tail), *options, "--", *argv],
@@ -49,7 +55,7 @@ def sample(binary, argv=("/bin/sh", "-c", r"printf 'hello\n'"), stdout=b"hello\n
             raise RuntimeError("Unexpected Codex capture result")
         if job["tail"] != tail or job["argc"] != len(argv):
             raise RuntimeError("Captured job metadata does not match the sample")
-        if python_stdin is not None and not job.get("python_script"):
+        if options and not job.get("python_script"):
             raise RuntimeError("Expected a Python script job")
         request = (directory / "prompt").read_text()
     # Normalize only the quoted job ID, leaving encoded input untouched.
@@ -81,7 +87,7 @@ def count(request, receipt):
             "receipt_tokens": len(enc.encode_ordinary(receipt))}
 
 
-def extended(binary):
+def output_cases(binary):
     # Codex requires readable UTF-8 arguments. Keep each stream exactly 4096 bytes.
     size = 4096
     random = base64.b64encode(hashlib.shake_256(b"stratopass-prompt-v2").digest(3 * size // 2))
@@ -104,14 +110,23 @@ def extended(binary):
                 "retained_bytes_per_stream": tail,
                 "dropped_bytes_per_stream": size - tail,
             }
-    report = {"cases": cases}
+    return cases
+
+
+def extended(binary, *, python_only=False):
+    report = {} if python_only else {"cases": output_cases(binary)}
     # Keep the original eight cases usable with releases predating --python.
     usage = subprocess.check_output([binary, "--help"], env={}, stdin=subprocess.DEVNULL, timeout=10)
     if b"--python" in usage.split():
         source = b"print('hello')"
+        file_sample = sample(binary, (), python_file=source)
+        if file_sample != sample(binary, (), python_stdin=source):
+            raise RuntimeError("File and stdin produced different normalized Python samples")
+        script_counts = count(*file_sample)
         report["python_hello"] = {
             "python3_c": count(*sample(binary, ("python3", "-c", source))),
-            "python_stdin": count(*sample(binary, (), python_stdin=source)),
+            "python_file": script_counts,
+            "python_stdin": script_counts,
         }
     return report
 
@@ -119,8 +134,17 @@ def extended(binary):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary", type=Path)
-    parser.add_argument("--extended", action="store_true",
-                        help="compare output limits and Python input methods when supported")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--extended", action="store_true",
+                      help="compare output limits and Python input methods when supported")
+    mode.add_argument("--python-only", action="store_true",
+                      help="compare Python input methods without running the output matrix")
     args = parser.parse_args()
     binary = args.binary.resolve()
-    print(json.dumps(extended(binary) if args.extended else count(*sample(binary))))
+    if args.extended or args.python_only:
+        report = extended(binary, python_only=args.python_only)
+        if not report:
+            parser.error("--python-only requires a binary with --python support")
+    else:
+        report = count(*sample(binary))
+    print(json.dumps(report))

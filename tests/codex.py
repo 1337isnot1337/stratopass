@@ -88,6 +88,10 @@ elif mode in ("declined", "declined-first", "declined-last"):
         text += "\n" + receipt
     elif mode == "declined-last":
         text = receipt + "\n" + text
+elif mode in ("declined-fenced", "declined-fenced-trailing"):
+    text = '```json\n{"error":"private-reason","executed":false}\n```'
+    if mode == "declined-fenced-trailing":
+        text += "\nprivate-event"
 elif mode == "declined-escape":
     text = r'{"\u0065xecuted":false,"error":"private-reason"}' + "\n" + receipt
 elif mode == "declined-extra":
@@ -220,11 +224,11 @@ def check(mode, args, state, code, *, script=None, stdin_script=None, stdout=b""
             assert secret not in visible and secret not in saved, (mode, secret)
         if state == "unknown":
             assert result.returncode == 125 and job["exit"] is None, (mode, result, job)
-            if mode != "declined":
-                assert "declined execution" not in job.get("message", "")
-            if mode == "declined":
+            if mode in ("declined", "declined-fenced"):
                 message = "Codex reported it declined execution; verify the original session"
                 assert job["message"] == message and message.encode() in result.stderr, mode
+            else:
+                assert "declined execution" not in job.get("message", "")
             assert not list(store.rglob("receipt.json")) and b"unverified" not in saved
             return
         assert result.returncode == job["exit"] == code, (result, job)
@@ -240,6 +244,7 @@ def check(mode, args, state, code, *, script=None, stdin_script=None, stdout=b""
 for mode in ("ambiguous", "no-ack", "no-thread", "commentary-only", "no-receipt", "corrupt",
              "tampered-exit", "failed-turn", "incomplete", "transport-error", "malformed",
              "declined", "declined-first", "declined-last", "declined-escape", "two-answers",
+             "declined-fenced", "declined-fenced-trailing",
              "declined-extra", "declined-duplicate", "declined-earlier-turn"):
     check(mode, ["/bin/echo", "unverified"], "unknown", 0, stdout=b"unverified\n")
 

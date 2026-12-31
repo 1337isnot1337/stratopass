@@ -29,6 +29,27 @@ std::string provider_name(const json &value) {
     return "unknown";
 }
 
+// Match only fixed diagnostics from providers that support manual collection.
+// A submission failure alone says nothing about the receipt.
+bool unconfirmed_receipt(const std::string &provider, const json &message) {
+    const auto *text = message.get_ptr<const std::string *>();
+    if (!text) return false;
+    if (provider == "codex-agent") return *text == "No unique verified Codex receipt";
+    if (provider == "gemini")
+        return *text == "Gemini disconnected without a verified receipt. "
+                        "Check the remote session before retrying" ||
+               *text == "Could not capture Gemini terminal output. "
+                        "Check the remote session before retrying" ||
+               *text == "Could not verify or save Gemini receipt. "
+                        "Check the remote session before retrying";
+    if (provider == "colab")
+        return *text == "Colab interrupted without a receipt. Check colab sessions" ||
+               *text == "No Colab receipt. Check colab sessions before retrying";
+    if (provider == "colab-ssh")
+        return *text == "No verified Colab SSH result. Inspect the session before retrying";
+    return provider == "raft" && *text == "No verified Raft receipt. Check the box before retrying";
+}
+
 std::string account_name(const json &value) {
     if (!value.is_string()) return {};
     const auto &name = value.get_ref<const std::string &>();
@@ -130,7 +151,7 @@ int health(ScanJobs scan, const Args &args) {
     using Key = std::pair<std::uint64_t, std::string>;
     std::map<Key, json, std::greater<>> recent;
     std::set<std::string> collectible;
-    size_t declined_count = 0, precondition_count = 0;
+    size_t declined_count = 0, precondition_count = 0, unconfirmed_count = 0;
     bool limited = false, possible_launch_error = false;
     scan([&](const json &job) {
         const auto &created = field(job, "created_ms");
@@ -158,16 +179,23 @@ int health(ScanJobs scan, const Args &args) {
             collectible.insert(provider);
         if (kind == ProgramFailed && (code == 126 || code == 127)) possible_launch_error = true;
 
-        const bool declined = provider == "codex-agent" && state == "unknown" &&
-                              field(job, "message") ==
-                                  "Codex reported it declined execution; verify the original session";
-        const bool precondition_failed =
-            provider == "gemini" && state == "unknown" &&
-            field(job, "message") ==
-                "Gemini remote terminal failed a precondition. Check the original session "
-                "and workspace before retrying";
-        if (declined) ++declined_count;
-        if (precondition_failed) ++precondition_count;
+        const char *reason = nullptr;
+        if (state == "unknown") {
+            const auto &message = field(job, "message");
+            if (provider == "codex-agent" &&
+                message == "Codex reported it declined execution; verify the original session") {
+                reason = "provider_declined";
+                ++declined_count;
+            } else if (provider == "gemini" &&
+                       message == "Gemini remote terminal failed a precondition. Check the original "
+                                  "session and workspace before retrying") {
+                reason = "remote_precondition_failed";
+                ++precondition_count;
+            } else if (unconfirmed_receipt(provider, message)) {
+                reason = "receipt_unconfirmed";
+                ++unconfirmed_count;
+            }
+        }
 
         // scan_history verifies the job ID. Never copy arbitrary fields or free-form provider messages.
         const auto &id = job.at("id").get_ref<const std::string &>();
@@ -184,8 +212,7 @@ int health(ScanJobs scan, const Args &args) {
                         {"kind", labels[kind]},
                         {"exit", code ? json(*code) : json(nullptr)}};
         if (!account.empty()) failure["account"] = account;
-        if (declined) failure["reason"] = "provider_declined";
-        if (precondition_failed) failure["reason"] = "remote_precondition_failed";
+        if (reason) failure["reason"] = reason;
         if (kind == Unknown || kind == AwaitingReceipt) {
             const auto &remote = field(job, "remote_id");
             failure["has_remote_id"] =
@@ -205,6 +232,8 @@ int health(ScanJobs scan, const Args &args) {
                "before retrying.";
     if (declined_count) hint += " Honor Codex refusals and do not retry automatically.";
     if (precondition_count) hint += " Check terminal readiness in the original Gemini session.";
+    if (unconfirmed_count)
+        hint += " Look for a single final JSON receipt with the same job ID in the original session.";
     if (!collectible.empty()) {
         hint += " For matching receipts from ";
         for (const auto &name : collectible) {
@@ -228,6 +257,7 @@ int health(ScanJobs scan, const Args &args) {
                        {"recent_failures", json::array()},
                        {"recent_failures_truncated", limited},
                        {"hint", hint}};
+        if (unconfirmed_count) report["reason_counts"]["receipt_unconfirmed"] = unconfirmed_count;
         for (const auto &[name, summary] : providers)
             report["providers"][name] = summary.report();
         for (const auto &[name, summary] : accounts)

@@ -1,10 +1,10 @@
-# StratoPass 0.3.4 agent setup
+# StratoPass 0.3.5 agent setup
 
 Report the version, remote test result and missing steps. Preserve user settings and files. Never guess hosts, sign in automatically, copy credentials or accept trust prompts. Get explicit approval before incurring charges.
 
 ## Check first
 
-Check PATH and the default location for a trusted binary. If `stratopass --version` prints `stratopass 0.3.4`, skip installation. Use the verified path throughout.
+Check PATH and the default location for a trusted binary. If `stratopass --version` prints `stratopass 0.3.5`, skip installation. Use the verified path throughout.
 
 - Unix uses `$HOME/.local/bin/stratopass`.
 - PowerShell uses `& "$env:LOCALAPPDATA\StratoPass\bin\stratopass.exe"`.
@@ -17,8 +17,8 @@ Linux or macOS (Bash)
 
 ```bash
 set -euo pipefail
-curl -q -fsSL --proto '=https' --proto-redir '=https' -o install.sh https://raw.githubusercontent.com/1337isnot1337/stratopass/v0.3.4/scripts/install.sh
-expected=3f0a44b9a7dc31008c1841e5fc770758e0967795560ccc97cacdaf09df570fc0
+curl -q -fsSL --proto '=https' --proto-redir '=https' -o install.sh https://raw.githubusercontent.com/1337isnot1337/stratopass/v0.3.5/scripts/install.sh
+expected=071b887308083e84f7a430f9e5fbd4bb9514afaefb2b76ba50a92aee819fd5f1
 if command -v sha256sum >/dev/null; then actual=$(sha256sum < install.sh); else actual=$(shasum -a 256 < install.sh); fi
 [[ ${actual%% *} == "$expected" ]] || exit 1
 bash install.sh
@@ -28,8 +28,8 @@ Windows (run in PowerShell 7 with `pwsh -NoProfile`)
 
 ```powershell
 $ErrorActionPreference = 'Stop'
-Invoke-WebRequest -Uri 'https://raw.githubusercontent.com/1337isnot1337/stratopass/v0.3.4/scripts/install.ps1' -OutFile install.ps1
-$expected = '6f0596ca45f676693b9dc38f9ef05eb86c0477c00c98e82136accbfc017960fe'
+Invoke-WebRequest -Uri 'https://raw.githubusercontent.com/1337isnot1337/stratopass/v0.3.5/scripts/install.ps1' -OutFile install.ps1
+$expected = 'afdd146e85dac57b1a19e9528f8e4e5319d2d75a3ae932771d99e11f9c7d8024'
 if ((Get-FileHash -Algorithm SHA256 .\install.ps1).Hash -ne $expected) { throw 'Installer checksum mismatch' }
 & .\install.ps1
 ```
@@ -59,10 +59,12 @@ Profiles use `$STRATO_CONFIG` or `$XDG_CONFIG_HOME/stratopass/config.json` (defa
 
 Save an alias on request with `stratopass accounts add NAME --provider ssh -w ALIAS`. Use `stratopass run --account NAME -- PROGRAM ARG...`. Providers `ssh` and `codex` save full output by default. Add `--capture N` before `--` for the last N bytes per stream (requires remote Python 3).
 
-For a shell script on stdin use `--script -`. For long jobs use `submit`, then `wait JOB_ID --tail 512` for the exit code and last 512 saved bytes per stream. For parsers, `result JOB_ID --require-complete` refuses missing, pruned or shortened output. Review the past day's jobs with `stratopass health --since 86400`. Check unknown jobs in the original session. Honor refusals and never retry automatically. Never fall back to local compute.
+Send Python 3 with `--python FILE` or shell with `--script FILE`. Use `-` for source on stdin. Put script arguments after `--`.
+
+For long jobs use `submit`, then `wait JOB_ID --brief` for state and exit only, or `wait JOB_ID --tail 512` for the last 512 saved bytes per stream. For parsers, `result JOB_ID --require-complete` refuses missing, pruned or shortened output. Review the past day's jobs with `stratopass health --since 86400`. Check unknown jobs in the original session. Honor refusals and never retry automatically. Never fall back to local compute.
 
 Use `--provider colab-ssh -w SESSION` for existing sessions. Allocating a Colab runtime needs approval. Gemini uses `--provider gemini -w UUID` with an initialized Antigravity session, agy 1.6.4+, tmux and Python 3 (WSL on Windows).
 
 Use `codex-agent` or `claude` only for requested model calls. Claude requires Git, sign-in and cloud uploads. Automatic collection requires tmux and session attachment on Linux or macOS. For `awaiting_receipt` or an `unknown` job with a matching receipt, import the session's final JSON with `stratopass collect JOB_ID receipt.json` using the original local ID.
 
-For builds, providers, transfers and batches see https://github.com/1337isnot1337/stratopass/blob/v0.3.4/docs/reference.md
+For builds, providers, transfers and batches see https://github.com/1337isnot1337/stratopass/blob/v0.3.5/docs/reference.md

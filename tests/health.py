@@ -48,11 +48,14 @@ with tempfile.TemporaryDirectory() as tmp:
     assert empty["providers"] == empty["accounts"] == {} and empty["recent_failures"] == [], empty
     check_brief(empty, "--brief")
     now = time.time_ns() // 1_000_000
+    missing_state = object()
 
     def record(i, state, age, **fields):
         job = dict(id=f"{i:016x}", state=state, created_ms=now - age * 1000,
                    provider="ssh", account="build-1", workspace="canary", message="canary",
                    email="canary@example.org", argv=["canary"], stdout="canary", stderr="canary")
+        if state is missing_state:
+            del job["state"]
         job.update(fields)
         directory = store / "jobs" / f"{i:016x}"
         directory.mkdir(mode=0o777 if os.name == "nt" else 0o700)
@@ -128,13 +131,21 @@ with tempfile.TemporaryDirectory() as tmp:
     broken = record(7, "failed", 7, account="canary", exit=7)
     (broken / "meta.json").write_text('{"message":"canary"', encoding="utf-8")
     record(8, "failed", 8, id="canary", exit=42)
+    # Missing and null states both count as unknown. Neither authorizes collection.
+    missing = record(11, missing_state, 11, provider="claude", account=None)
+    record(12, None, 12, provider="claude", account=None)
+    record(13, missing_state, 13, provider="claude", account=None, id="canary")
     damaged = json.loads(health("--json"))
-    assert damaged["accounts"] == {} and damaged["overall"]["jobs"] == 6
-    assert damaged["overall"]["unknown"] == 6 and damaged["overall"]["success"] == 0
+    assert damaged["accounts"] == {} and damaged["overall"]["jobs"] == 8
+    assert damaged["overall"]["unknown"] == 8 and damaged["overall"]["success"] == 0
+    assert damaged["providers"]["claude"]["unknown"] == 2
     assert all(set(row) == {"id", "created_ms", "provider", "kind", "exit", "has_remote_id"}
                for row in damaged["recent_failures"])
-    assert [row["exit"] for row in damaged["recent_failures"]] == [None, 1, 0, None, None, None]
+    assert [row["exit"] for row in damaged["recent_failures"]] == [None, 1, 0] + [None] * 5
+    assert [(row["id"], row["kind"]) for row in damaged["recent_failures"][-2:]] == [
+        (f"{i:016x}", "unknown") for i in (11, 12)]
     assert "collect" not in health()
+    assert "state" not in json.loads((missing / "meta.json").read_text(encoding="utf-8"))
 
     # A program can also exit with a status normally used for a launch failure.
     record(9, "failed", 9, exit=126)
@@ -278,3 +289,44 @@ with tempfile.TemporaryDirectory() as tmp:
         "provider_declined", None, "remote_precondition_failed"] + [None] * 7
     matches = [line for line in text.splitlines() if "reason=remote_precondition_failed" in line.split()]
     assert len(matches) == 1 and matches[0].startswith(f"{3:016x} gemini "), text
+
+    # Only exact provider diagnostics from explicitly unknown jobs identify a missing receipt.
+    store = Path(tmp) / "receipts"
+    env["STRATO_STATE"] = str(store)
+    health("--json")
+    codex = "No unique verified Codex receipt"
+    retry = ". Check the remote session before retrying"
+    record(1, "failed", 1, provider="codex-agent", message=codex, exit=125)
+    record(2, "unknown", 2, provider="codex-agent", message=codex + " canary")
+    record(11, "unknown", 11, provider="codex", message=codex)
+    record(12, "failed", 12, provider="codex-agent", message=codex, exit=None)
+    record(13, "unknown", 13, provider="gemini", message="Gemini submission unconfirmed" + retry)
+    other = json.loads(health("--json"))
+    assert "receipt_unconfirmed" not in other["reason_counts"] and "single final JSON" not in other["hint"]
+    assert all("reason" not in row for row in other["recent_failures"])
+
+    messages = [
+        ("codex-agent", codex),
+        ("gemini", "Gemini disconnected without a verified receipt" + retry),
+        ("gemini", "Could not capture Gemini terminal output" + retry),
+        ("gemini", "Could not verify or save Gemini receipt" + retry),
+        ("colab", "Colab interrupted without a receipt. Check colab sessions"),
+        ("colab", "No Colab receipt. Check colab sessions before retrying"),
+        ("colab-ssh", "No verified Colab SSH result. Inspect the session before retrying"),
+        ("raft", "No verified Raft receipt. Check the box before retrying"),
+    ]
+    for i, (provider, message) in enumerate(messages, 3):
+        record(i, "unknown", i, provider=provider, message=message, remote_id="canary-session")
+    record(14, "unknown", 3600, provider="codex-agent", message=codex)  # Outside the ten shown.
+    raw, text = health("--json"), health()
+    receipts = json.loads(raw)
+    assert receipts["reason_counts"] == dict(empty["reason_counts"], receipt_unconfirmed=len(messages) + 1)
+    assert receipts["recent_failures_truncated"] and receipts["overall"]["program_failed"] == 1
+    assert "single final JSON receipt" in receipts["hint"]
+    assert all(message not in raw + text for _, message in messages)
+    assert text.count("reason=receipt_unconfirmed") == len(messages)
+    recent = receipts["recent_failures"]
+    assert recent[0]["kind"] == "program_failed" and recent[0]["exit"] == 125
+    assert [row.get("reason") for row in recent] == [None, None] + ["receipt_unconfirmed"] * len(messages)
+    assert all(row["kind"] == "unknown" and row["exit"] is None for row in recent[1:])
+    check_brief(receipts, "--brief")

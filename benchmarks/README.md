@@ -8,7 +8,15 @@ python3 benchmarks/verify.py build/stratopass --provider codex -w my-codex
 
 This submits ten small programs. It compares stdout and stderr as bytes and checks the exit status. Use `--limit 1` for a first probe or `--extended` to run 50 cases. Each attempt is a separate job. The extended set includes signal termination, control bytes and exit codes 254 and 255. Use `--provider local` without `-w` to check the harness on your machine. Direct execution uses no model turn per program. The benchmark records reported token counts separately from missing data.
 
-To check truncated results on a remote target, add `--capture 8 --case stdin-script`. The harness verifies the retained bytes on each stream, the exact omitted-byte counts and exit 23. It uses SSH capture on direct SSH and the provider's output limit on other remote adapters. Use `--capture 0` to check status and counts with empty streams.
+To check bounded output with one remote job, select the piped Python case explicitly. The default and extended suites both skip it.
+
+```sh
+python3 benchmarks/verify.py build/stratopass --provider codex -w my-codex --case stdin-python --capture 8
+```
+
+The harness sends the source with `--python -` and passes four literal arguments. It expects exit 37 and the last eight bytes of each stream, with 17 bytes omitted from stdout and 7 from stderr. Substitute `--case stdin-script` for the shell check, which expects exit 23.
+
+The harness passes `--capture` to `codex` and `ssh` and translates it to `--tail` for other remote adapters. Use `--capture 0` to check status and omitted-byte counts with empty logs. Local checks require omitting `--capture`.
 
 ### Measurements on 2026-12-31
 
@@ -63,14 +71,18 @@ In v0.3.1, Codex can inspect the UTF-8 program and arguments directly. This cost
 
 For hello, the visible request plus expected receipt fell from 506 tokens in v0.3.1 (386 + 120) to 458 in v0.3.3 (391 + 67). The compact receipt uses one SHA-256 digest covering the job ID, exit code, both streams and both omitted-byte counts. For two 4 KiB streams of deterministic random ASCII, the expected receipt costs 7,514 tokens at `--tail 4096`, 994 at `--tail 512`, 184 at `--tail 64` and 55 at `--tail 0`. Smaller tails discard earlier output. Reproduce those estimates with `prompt_size.py --extended` and the binary path.
 
-Request counts exclude receipts, server instructions, tools, reasoning and network framing. Live Codex jobs returned no usable token counts, so billed usage remains unknown.
+`request_tokens` estimates the visible prompt. `receipt_tokens` estimates the expected reply, including the retained output. Neither count covers server instructions, tool traffic, reasoning or network framing. The live Codex jobs above returned no usable token totals, so billed usage remains unknown.
 
-Run the single-prompt check once to cache the vocabulary, then run the offline matrix. Both commands use a fake Codex executable.
+The first run may download the tokenizer vocabulary. These checks use a fake Codex executable and submit no jobs.
 
 ```sh
 uv run --with tiktoken==0.14.0 python benchmarks/prompt_size.py build/stratopass
+uv run --with tiktoken==0.14.0 python benchmarks/prompt_size.py build/stratopass --python-only
+uv run --with tiktoken==0.14.0 python benchmarks/prompt_size.py build/stratopass --extended
 uv run --with tiktoken==0.14.0 python benchmarks/prompt_matrix.py build/stratopass
 ```
+
+Use `--python-only` to compare `print('hello')` three ways without running the eight output cases. Under `python_hello`, compare `python3_c` (the `python3 -c` baseline) with `python_file` (`--python FILE`) and `python_stdin` (`--python -`). The benchmark checks that the file and stdin produce identical requests after replacing the job ID. All three use the same expected output and a 512-byte tail. `--extended` includes this comparison when the binary supports `--python`.
 
 Use `python3 benchmarks/codex_usage.py --cli codex THREAD_UUID` for provider-reported usage when available. Counters may cover several turns.
 

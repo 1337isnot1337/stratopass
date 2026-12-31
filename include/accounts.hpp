@@ -43,6 +43,7 @@ struct AccountSlot {
     Lock local;
     std::optional<Lock> shared, pinned, shared_pin;
     AccountSlot(const json &config, const std::string &name);
+    AccountSlot(const json &config, const std::string &name, const fs::path &slots);
     bool held() const {
         return local.held && (!shared || shared->held) && (!pinned || pinned->held) &&
                (!shared_pin || shared_pin->held);

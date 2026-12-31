@@ -14,21 +14,23 @@ $arch = switch ([Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToS
     default { throw 'Windows x64 or ARM64 is required' }
 }
 
-$version = '0.3.4'
+$version = '0.3.5'
 $archive = "stratopass-windows-$arch.zip"
 # SHA-256 of bin/stratopass.exe in the official v0.2.0 Windows x64 zip.
 $previous = '820ac9f4f64f79d5c2a0dffbb6c3072f50703eaa49ac9c5e954ce3be6739fd6a'
-# Native executable hashes from v0.3.0, v0.3.1 and v0.3.3 in release order.
+# Native executable hashes from v0.3.0, v0.3.1, v0.3.3 and v0.3.4 in release order.
 $native = @{
     'x86_64' = @(
         '8a28fc058e34fcbcc426a8e76727d420e1768272012bffa0343a92a2042dc77c',
         '0c99d2b710a21bd475e73b52f2b6c43c230e1af108019ebeaed1b1d49747cea5',
-        '9dd50a8086d5be0a6b696b2da61f64ac854c59aee366fd809a164b09e194157a'
+        '9dd50a8086d5be0a6b696b2da61f64ac854c59aee366fd809a164b09e194157a',
+        '28beac2ab497c943280960a3200a9d74b87d79b269cececf17b58d74e63b0278'
     )
     'arm64' = @(
         '26d8b399df6c4da6f1fe7ed1910df1f2ede596bd653b5e6695de01917596c9d0',
         '6d1fba440dcc053fc7a2c6361b7795dd618bb4c2e466c273c4f00497388129b0',
-        '23235abf2f92c09c00e0ac800959cc57c23424c4a50066b98aac552d7255af7e'
+        '23235abf2f92c09c00e0ac800959cc57c23424c4a50066b98aac552d7255af7e',
+        '55fefd45d492ecfcc77f78bfdbe1a0f8c9455230b1eb60ab6ab66bb80badd68b'
     )
 }
 $base = "https://github.com/1337isnot1337/stratopass/releases/download/v$version"
@@ -69,6 +71,23 @@ function Test-StratoPassReceipt {
         $bytes = [Security.Cryptography.ProtectedData]::Unprotect($blob, $context, 'CurrentUser')
         return [Text.Encoding]::ASCII.GetString($bytes) -ceq (Get-FileHash -LiteralPath $dest -Algorithm SHA256).Hash
     } catch { return $false }
+}
+
+function Repair-StratoPassReceipt([string]$ExpectedHash, [byte[]]$ProtectedHash) {
+    try {
+        # Deny writes and replacement of the executable while checking its bytes
+        # and updating only its named stream. Hard links would share that stream.
+        Assert-StratoPassInstallPaths
+        $pin = [IO.File]::OpenRead($dest)
+        try {
+            if ((Get-FileHash -InputStream $pin -Algorithm SHA256).Hash -cne $ExpectedHash) { return }
+            $item = Get-Item -LiteralPath $dest -Force
+            $linkType = $item.PSObject.Properties['LinkType']
+            if ($null -eq $linkType -or $linkType.Value) { return }
+            Assert-StratoPassInstallPaths
+            [IO.File]::WriteAllBytes($dest + $receipt, $ProtectedHash)
+        } finally { $pin.Dispose() }
+    } catch { Write-Verbose 'Could not repair the optional download receipt.' }
 }
 
 function Write-StratoPassInstallResult {
@@ -126,12 +145,14 @@ try {
     # Keep the receipt on the staged file, so moving it publishes both together.
     # Without DPAPI or named streams, future installs verify the download again.
     $incoming = (Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash
+    $downloadReceipt = $null
     if (-not $From) {
         try {
             Add-Type -AssemblyName System.Security.Cryptography.ProtectedData
             $bytes = [Text.Encoding]::ASCII.GetBytes($incoming)
             $blob = [Security.Cryptography.ProtectedData]::Protect($bytes, $context, 'CurrentUser')
             [IO.File]::WriteAllBytes($exe + $receipt, $blob)
+            $downloadReceipt = $blob
         } catch { Write-Verbose 'Could not store the optional download receipt.' }
     }
 
@@ -144,6 +165,8 @@ try {
             Assert-StratoPassInstallPaths
             try { [IO.File]::Replace($exe, $dest, [NullString]::Value) }
             catch [IO.IOException] { throw "Cannot upgrade $dest. $($_.Exception.Message)" }
+        } elseif ($null -ne $downloadReceipt) {
+            Repair-StratoPassReceipt -ExpectedHash $incoming -ProtectedHash $downloadReceipt
         }
     } else {
         [IO.File]::Move($exe, $dest)

@@ -285,11 +285,36 @@ sys.exit(23)
     sf::atomic_write(python.script, "payload = 'x'" + program);
     check(python, 23, python_out, "1\n");
 
+    python.id = "python-bom";
+    sf::atomic_write(python.script, "\xef\xbb\xbfpayload = 'x'" + program);
+    check(python, 23, python_out, "1\n");
+
     python.id = "python-large";
     python.provider = "gemini";
     python.script_body = std::make_shared<const std::string>(
         "payload = '" + std::string(200000, 'x') + "'" + program);
     check(python, 23, python_out, "200000\n");
+
+    // Each 512-byte tail spans a full block and a different short final write.
+    python.id = "python-tails";
+    python.provider = "codex-agent";
+    python.argv.clear();
+    python.script_body = std::make_shared<const std::string>(R"py(
+import sys
+up = bytes(range(256)) * 256
+down = up[::-1]
+sys.stdout.buffer.write(up * 3)
+sys.stderr.buffer.write(down * 4)
+sys.stdout.buffer.write(up[:73])
+sys.stderr.buffer.write(down[:211])
+)py");
+    std::string out, err;
+    for (int i = 0; i < 3 * 65536 + 73; ++i) out += static_cast<char>(i % 256);
+    for (int i = 0; i < 4 * 65536 + 211; ++i) err += static_cast<char>(255 - i % 256);
+    for (int limit : {0, 512}) {
+        python.tail = limit;
+        check(python, 0, out, err);
+    }
 
     j.id = "tails";
     j.script.clear();

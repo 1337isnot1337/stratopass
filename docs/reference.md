@@ -119,6 +119,8 @@ stratopass stats --json
 
 `submit` leaves a local worker running. Keep the machine online. `wait` replays output after the worker finishes. `logs` prints the output saved so far. `result` replays it with the program exit code. Use `cancel` to request cancellation. A provider may keep working after local cancellation.
 
+Use `status JOB_ID --brief`, `wait JOB_ID --brief` or `result JOB_ID --brief` to skip log replay. Each prints a tab-separated line with the state and exit code (`-` if unavailable). If either stream lost bytes during capture, two more columns give the stdout and stderr byte counts omitted. A valid status query returns 0. Wait and result return the program exit, 130 for cancellation or 125 if unconfirmed. Use `--json`, `--tail` and `--require-complete` separately from `--brief`.
+
 For long builds, `stratopass wait JOB_ID --tail 512` waits for completion, prints the last 512 bytes of each saved stream and returns the program exit code. Use `result JOB_ID --tail 512` to replay a finished job or `logs JOB_ID --tail 512` for a snapshot without waiting. This leaves the files intact. Choose 0 to 1,048,576 bytes. A cut can split a UTF-8 character. Use `--json` separately for metadata. To reduce network traffic, choose `--capture` when starting an SSH job.
 
 Redirect replay to a separate file. If stdout or stderr points to either saved log, even through a hard link, StratoPass refuses replay with status 125. The shell can truncate a log with `>` before StratoPass starts.

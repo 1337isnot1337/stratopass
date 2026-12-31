@@ -50,14 +50,24 @@ with tempfile.TemporaryDirectory() as tmp:
 
     # Unique timestamps give both list paths the same order. Each large row fits
     # the metadata cap, but the newest two together exceed 64 KiB.
+    remote_id = "build.01:" + "ab" * 16
+    expected[0].update(provider="dock", state="failed", exit=17, remote_id=remote_id)
+    expected[1].update(provider="ssh", state="unknown", exit=None)
     for i, row in enumerate(expected):
         row["created_ms"] = len(expected) - i
         if i < 2:
             row["message"] = 'remote "雪" \\ 🧭 ' * 2048
         (jobs / row["id"] / "meta.json").write_bytes(json.dumps(row, ensure_ascii=False).encode())
 
+    summaries = [f'{expected[0]["id"]}\tdock\tfailed\t17\t{remote_id}\n',
+                 f'{expected[1]["id"]}\tssh\tunknown\tnull\n']
+    summaries.extend(f'{row["id"]}\tlocal\tdone\t0\n' for row in expected[2:])
     for limit in (None, len(expected), 2):
         args = () if limit is None else ("--limit", str(limit))
+        text = listing(*args)
+        assert text.returncode == 0 and not text.stderr, text
+        assert text.stdout == "".join(summaries[:limit]).encode(), args
+
         result = listing(*args, "--json")
         assert result.returncode == 0, result.stderr
         payload = json.dumps(expected[:limit], ensure_ascii=False, sort_keys=True, separators=(",", ":"))

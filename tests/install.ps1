@@ -25,7 +25,7 @@ function Invoke-InstallCheck([string]$Target, [string]$ExpectedError, [string]$P
             param([switch]$UseBasicParsing, [string]$Uri, [string]$OutFile, [int]$TimeoutSec)
             if ($Mode -ne 'download') { throw 'Unexpected download' }
             $name = [IO.Path]::GetFileName($OutFile)
-            if ($Uri -cne "https://github.com/1337isnot1337/stratopass/releases/download/v0.3.4/$name") {
+            if ($Uri -cne "https://github.com/1337isnot1337/stratopass/releases/download/v0.3.5/$name") {
                 throw "Unexpected URL $Uri"
             }
             [IO.File]::Copy((Join-Path $Source $name), $OutFile)
@@ -111,7 +111,7 @@ try {
     if ($messages -contains $hint) { throw 'Redundant PATH hint for equivalent directory' }
     if ((Get-FileHash -LiteralPath $exe).Hash -ne $hash) { throw 'Reinstall changed the executable' }
     $reported = @(& $exe --version)
-    if ($LASTEXITCODE -ne 0 -or $reported.Count -ne 1 -or $reported[0] -cne 'stratopass 0.3.4') {
+    if ($LASTEXITCODE -ne 0 -or $reported.Count -ne 1 -or $reported[0] -cne 'stratopass 0.3.5') {
         throw "Unexpected installed version. Got $reported"
     }
 
@@ -144,6 +144,10 @@ try {
             'x86_64' = '9dd50a8086d5be0a6b696b2da61f64ac854c59aee366fd809a164b09e194157a'
             'arm64' = '23235abf2f92c09c00e0ac800959cc57c23424c4a50066b98aac552d7255af7e'
         }
+        '0.3.4' = @{
+            'x86_64' = '28beac2ab497c943280960a3200a9d74b87d79b269cececf17b58d74e63b0278'
+            'arm64' = '55fefd45d492ecfcc77f78bfdbe1a0f8c9455230b1eb60ab6ab66bb80badd68b'
+        }
     }
     foreach ($version in $priorReleases.Keys) {
         $prior = $priorReleases[$version]
@@ -156,11 +160,18 @@ try {
 
     # Offline sources must not prime the verified-download cache.
     Invoke-InstallCheck $prefix 'Unexpected download' -Mode cached
+
+    # A verified download of the same bytes must repair the missing receipt.
+    $null = Invoke-InstallCheck $prefix -Mode download
+    $messages = Invoke-InstallCheck $prefix -Mode cached
+    if ($messages -notcontains "Installed $($reported[0]) at $exe") { throw 'Missing repaired cache install result' }
+    if ((Get-FileHash -LiteralPath $exe).Hash -ne $hash) { throw 'Cache repair changed the executable' }
+
     $online = Join-Path $root 'downloaded'
     $onlineExe = Join-Path $online 'bin\stratopass.exe'
     $null = Invoke-InstallCheck $online -Mode download
     $messages = Invoke-InstallCheck $online -Mode cached
-    if ($messages -notcontains "Installed stratopass 0.3.4 at $onlineExe") { throw 'Missing cached install result' }
+    if ($messages -notcontains "Installed stratopass 0.3.5 at $onlineExe") { throw 'Missing cached install result' }
     if ((Get-FileHash -LiteralPath $onlineExe).Hash -ne $hash) { throw 'Cached installation changed' }
 
     # Even the correct plaintext hash cannot substitute for the protected receipt.

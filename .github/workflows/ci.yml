@@ -157,11 +157,14 @@ jobs:
           bash scripts/install.sh --from "$PWD/dist" --prefix "$PWD/stage"
       - name: Check the agent setup instructions against both installers
         run: |
-          for ext in sh ps1; do
-            file=scripts/install.$ext
-            grep -Fq "$(sha256sum < "$file" | cut -d' ' -f1)" llms.txt
-            grep -Fq "/v$(sed -n 's/^version=//p' scripts/install.sh)/$file" llms.txt
-          done
+          version=$(sed -n 's/^version=//p' scripts/install.sh)
+          base="https://raw.githubusercontent.com/1337isnot1337/stratopass/v$version/scripts"
+          sh_hash=$(sha256sum < scripts/install.sh | cut -d' ' -f1)
+          ps_hash=$(sha256sum < scripts/install.ps1 | cut -d' ' -f1)
+          grep -Fxq "curl -q -fsSL --proto '=https' --proto-redir '=https' -o install.sh $base/install.sh" llms.txt
+          grep -Fxq "expected=$sh_hash" llms.txt
+          grep -Fxq "Invoke-WebRequest -Uri '$base/install.ps1' -OutFile install.ps1" llms.txt
+          grep -Fxq "\$expected = '$ps_hash'" llms.txt
       - name: Compare with v0.2.0
         run: |
           mkdir -p "$RUNNER_TEMP/baseline"
@@ -184,8 +187,18 @@ jobs:
           done
           python3 benchmarks/transfer.py "$RUNNER_TEMP/previous/bin/stratopass" "$PWD/stage/bin/stratopass" --account
           python3 benchmarks/history.py "$RUNNER_TEMP/previous/bin/stratopass" "$PWD/stage/bin/stratopass" --large
+          python3 benchmarks/batch_scripts.py "$RUNNER_TEMP/previous/bin/stratopass" "$PWD/stage/bin/stratopass" --agent
+          python3 benchmarks/idle.py "$RUNNER_TEMP/previous/bin/stratopass" "$PWD/stage/bin/stratopass"
           python3 benchmarks/receipt_size.py
-          python3 benchmarks/accounts.py --pinned-fixture "$PWD/stage/bin/stratopass"
+      - name: Check release upgrade and account inventory against v0.3.4
+        run: |
+          curl --proto '=https' --proto-redir '=https' -fsSL --retry 2 https://github.com/1337isnot1337/stratopass/releases/download/v0.3.4/stratopass-linux-x86_64.tar.gz -o "$RUNNER_TEMP/last.tar.gz"
+          echo "7f887d26ce6440e5f670f823ec0eea8606a77099c4c46188c85db0e5cae4cd95  $RUNNER_TEMP/last.tar.gz" | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/last"
+          tar -xzf "$RUNNER_TEMP/last.tar.gz" -C "$RUNNER_TEMP/last" bin/stratopass
+          python3 benchmarks/accounts.py --pinned-fixture "$RUNNER_TEMP/last/bin/stratopass" "$PWD/stage/bin/stratopass"
+          bash scripts/install.sh --from "$PWD/dist" --prefix "$RUNNER_TEMP/last"
+          cmp "$RUNNER_TEMP/last/bin/stratopass" "$PWD/stage/bin/stratopass"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: verified-release

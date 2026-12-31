@@ -58,14 +58,36 @@ if args[0] == "new-session":
     title = subprocess.check_output(callback, input=json.dumps(metadata).encode(), timeout=2)
     assert b"private" not in title
     (root / "title").write_bytes(title)
-elif args == ["capture-pane", "-p", "-J"]:
+elif args[:3] == ["capture-pane", "-p", "-J"]:
     screens = json.loads((root / "screens").read_text())
-    index = calls.count(args)
+    index = sum(c[0] == "capture-pane" for c in calls)
     # Scripted history may remain visible after Enter, before the receipt appears.
     if index >= len(screens) and (root / "receipt").exists():
+        text = (root / "receipt").read_text()
+        if mode.startswith("scrollback"):
+            if index >= len(screens) + 3:
+                sys.exit(1)  # Bound polling if recovery fails.
+            # agy hard wraps survive -J. Only a negative -S reaches above the pane.
+            launch = calls[0]
+            width = int(launch[launch.index("-x") + 1]) - 8
+            height = int(launch[launch.index("-y") + 1])
+            text = text.rstrip("\n")
+            if mode == "scrollback-conflict":
+                # An earlier receipt with a different exit uses spaces after JSON colons.
+                earlier = json.loads(text)
+                earlier["exit"] = 23
+                text = json.dumps(earlier) + text
+            rows = ["  │ " + text[i:i+width] + " │" for i in range(0, len(text), width)]
+            assert len(rows) > height
+            rows.extend(["!", "activated bash mode · esc to cancel"])
+            history = 0
+            if args[3:]:
+                assert len(args) == 5 and args[3] == "-S" and int(args[4]) < 0
+                history = -int(args[4])
+            print("\n".join(rows[-(height + history):]))
+            sys.exit()
         print("previous reply has an unclosed brace {")
         # Emulate a terminal wrapping the receipt across indented lines.
-        text = (root / "receipt").read_text()
         if mode in ("damaged", "tampered") and index > len(screens):
             sys.exit(1)
         if mode == "damaged":
@@ -97,8 +119,10 @@ elif args == ["display-message", "-p", "#{pane_title}"]:
     if enter in calls:
         if mode == "precondition-wrong-id":
             title = title[:-1] + "2"
-        if mode == "precondition-busy" and args not in calls[calls.index(enter) + 1:]:
+        if mode in ("precondition-busy", "scrollback") and args not in calls[calls.index(enter) + 1:]:
             title = title.replace(" idle ", " busy ")
+        if mode == "scrollback-switched" and any(c[0] == "capture-pane" and "-S" in c for c in calls):
+            title = title[:-1] + "2"
     print("agy idle · remote" if mode == "local" else title)
 elif args == ["load-buffer", "-"]:
     data = sys.stdin.buffer.read()
@@ -119,7 +143,10 @@ from pathlib import Path
 
 with (Path(os.environ["HOME"]) / "runs").open("ab") as f:
     f.write(b"ran\n" + sys.stdin.buffer.read())
-print(json.dumps(sys.argv[1:]))
+if sys.argv[-1] == "large-output":
+    sys.stdout.buffer.write(bytes(range(256)) * 1024)
+else:
+    print(json.dumps(sys.argv[1:]))
 sys.stderr.buffer.write(b"diagnostic\n\x00\xff\x1b[2m\r")
 sys.exit(int(sys.argv[1]))
 '''
@@ -150,7 +177,10 @@ def check(mode, screens, actions, code=None, workspace=conversation):
         payload = b""
         script_input = None
         command = ["--", "argv probe", *args]
-        if mode == "python-stdin":
+        scrollback = mode.startswith("scrollback")
+        if scrollback:
+            command = ["--tail", str(256 * 1024), *command, "large-output"]
+        elif mode == "python-stdin":
             command = ["--python", "-", "--", *args]
             script_input = probe.encode()
         elif mode == "compressed-script":
@@ -186,6 +216,13 @@ def check(mode, screens, actions, code=None, workspace=conversation):
                 assert launch[3:] == ["--remote-agent", "--resume", conversation], launch
             writes = [c for c in calls[1:] if c[0] not in ("capture-pane", "display-message")]
             assert writes == [*actions, ["kill-server"]], (mode, calls)
+            if scrollback:
+                assert job["remote_id"] == conversation, job
+                [history] = [i for i, c in enumerate(calls) if c[0] == "capture-pane" and "-S" in c]
+                title = ["display-message", "-p", "#{pane_title}"]
+                before = calls[calls.index(submit[-1]) + 1:history]
+                assert before.count(title) >= (2 if mode == "scrollback" else 1), calls
+                assert title in calls[history + 1:], calls
             captures = calls.count(["capture-pane", "-p", "-J"])
             if mode in ("fresh-uninitialized", "fresh-null", "fresh-absent"):
                 assert 1 < captures <= len(screens), (mode, calls)
@@ -205,7 +242,7 @@ def check(mode, screens, actions, code=None, workspace=conversation):
         if code is None:
             expected = "unknown" if submit[-1] in actions else "blocked"
             assert result.returncode != 0 and job["state"] == expected, (mode, job, result)
-            if mode in ("damaged", "tampered"):
+            if mode in ("damaged", "tampered", "scrollback-switched", "scrollback-conflict"):
                 assert captures > len(screens) and (root / "runs").read_bytes() == b"ran\n", calls
                 assert not result.stdout
                 assert not list(state.rglob("stderr")) and not list(state.rglob("receipt.json"))
@@ -230,7 +267,11 @@ def check(mode, screens, actions, code=None, workspace=conversation):
             elif mode == "compressed-script":
                 assert (root / "buffer").stat().st_size < 128 * 1024 < len(payload)
             [out] = state.rglob("stdout")
-            assert json.loads(out.read_bytes()) == args
+            if scrollback:
+                assert out.read_bytes() == result.stdout == bytes(range(256)) * 1024
+                assert job["stdout_dropped"] == job["stderr_dropped"] == 0, job
+            else:
+                assert json.loads(out.read_bytes()) == args
             assert out.with_name("stderr").read_bytes() == b"diagnostic\n\x00\xff\x1b[2m\r"
 
 
@@ -261,6 +302,9 @@ check("not-bash", [remote, bash, "❯ [Pasted text #1 $N chars]"], paste)
 check("disconnect", [remote, bash, collapsed], submit)
 check("damaged", [remote, bash, collapsed], submit)
 check("tampered", [remote, bash, collapsed], submit)
+check("scrollback", [remote, bash, collapsed], submit, 17)
+check("scrollback-switched", [remote, bash, collapsed], submit)
+check("scrollback-conflict", [remote, bash, collapsed], submit)
 error = "\n  ⎿  sending command to remote terminal: failed_precondition: canary"
 rejected = "● ! $COMMAND" + error
 check("precondition", [remote, bash, collapsed, "● ! older command" + error, rejected], submit)

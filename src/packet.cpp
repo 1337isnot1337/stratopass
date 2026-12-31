@@ -120,7 +120,7 @@ except (AttributeError,OSError):
  path=script.name
 del body
 )py";
-            source += j.python_script ? "a[:0]=['python3',path]\n" : "a[:0]=['/bin/sh',path]\n";
+            source += j.python_script ? "a[:0]=['python3','-X','utf8',path]\n" : "a[:0]=['/bin/sh',path]\n";
             pass = ",pass_fds=fds";
         }
     }
@@ -129,18 +129,30 @@ del body
     // Don't reap the leader while a descendant can still hold either pipe.
     // The process group stays addressable if we hit the deadline first.
     const auto tail = std::to_string(j.tail);
+    const bool agent = readable || j.provider == "claude";
     source += "s=[0,0]\n";
     if (j.tail <= 4096) {
-        source += "buf=[b'']*2\ndef keep(i,x):\n s[i]+=len(x)\n";
-        if (j.tail) source += " buf[i]=(buf[i]+x)[-" + tail + ":]\n";
+        source += "buf=[b'']*2\n";
+        if (!j.tail) {
+            // Count both pipes with one reusable buffer, retaining no data.
+            source += "block=bytearray(65536)\n";
+        } else if (agent) {
+            // Keep the shorter spelling in model requests.
+            source += "def keep(i,x):\n s[i]+=len(x)\n buf[i]=(buf[i]+x)[-" + tail + ":]\n";
+        } else {
+            // Copy only the part of each chunk and previous tail that survives.
+            source += "def keep(i,x,N=" + tail + "):\n n=len(x)\n s[i]+=n\n"
+                      " buf[i]=x[-N:] if n>=N else buf[i][n-N:]+x\n";
+        }
     } else {
         source += "buf=[bytearray(),bytearray()]\ndef keep(i,x):\n s[i]+=len(x)\n"
                   " buf[i]+=x\n del buf[i][:-" + tail + "]\n";
     }
     source += "try: p=sp.Popen(a,stdin=sp.DEVNULL,stdout=-1,stderr=-1,start_new_session=True" + cwd + pass + R"py()
 except OSError as e:
- keep(1,(e.strerror+'\n').encode())
- rc=127 if e.errno==2 else 126
+)py";
+    source += j.tail ? " keep(1,(e.strerror+'\\n').encode())\n" : " s[1]=len((e.strerror+'\\n').encode())\n";
+    source += R"py( rc=127 if e.errno==2 else 126
 else:
  q={p.stdout:0,p.stderr:1}
  try:
@@ -148,9 +160,10 @@ else:
    t=end-now()
    if t<=0: raise TimeoutError
    for f in select.select(q,[],[],t)[0]:
-    x=f.read1(65536)
-    if x: keep(q[f],x)
-    else: del q[f]
+)py";
+    source += j.tail ? "    x=f.read1(65536)\n    if x: keep(q[f],x)\n"
+                     : "    n=f.readinto1(block)\n    if n: s[q[f]]+=n\n";
+    source += R"py(    else: del q[f]
   rc=p.wait(max(0,end-now()))
  except (TimeoutError,sp.TimeoutExpired): rc=124
  finally:
@@ -162,7 +175,7 @@ r=dict(job=)py" + json(j.id).dump() + R"py(,exit=rc if rc>=0 else 128-rc)
 )py";
     // Compact receipts bind both streams, counts, job and exit together.
     // Dict insertion order here is also the digest order in receipt.cpp.
-    if (readable || j.provider == "claude") {
+    if (agent) {
         source += R"py(B=lambda x:b.b64encode(x).decode()
 for k,x,n in zip('oe',buf,s):r[k],r[k+'d']=B(x),n-len(x)
 r['h']=B(hashlib.sha256('\n'.join(map(str,r.values())).encode()).digest())

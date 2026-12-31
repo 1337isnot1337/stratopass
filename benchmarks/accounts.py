@@ -2,6 +2,8 @@
 Probe counts include one CLI warmup excluded from each median.
 """
 import argparse
+from contextlib import ExitStack
+import fcntl
 import json
 import os
 from pathlib import Path
@@ -40,7 +42,7 @@ def measure(binary, command, env):
     return json.loads(result.stdout), (wall, cpu)
 
 
-def compare(binaries, root, size, fixture):
+def compare(binaries, root, size, fixture, locks):
     rows = {f"node{i}": {"provider": "ssh", "workspace": f"host{i}"} for i in range(size)}
     if fixture == "batch":
         manifest = root / "batch.json"
@@ -55,13 +57,17 @@ def compare(binaries, root, size, fixture):
         pins = 1 if fixture == "shared" else size
         for i, row in enumerate(rows.values()):
             row["identity"] = f"{i % pins:064x}"
+        occupied = list(rows)[:10 if size == 256 else 1]
         command = ["accounts", "--json"]
-        details = dict(fixture=fixture, identities=pins)
+        details = dict(fixture=fixture, identities=pins, occupied=len(occupied))
 
     # Each build must create its own slots on warmup.
     results = {p: [] for p in binaries}
     environments = {p: environment(root / str(i), rows) for i, p in enumerate(results)}
     for trial in range(4):
+        if fixture != "batch":
+            expected = {name: dict(provider="ssh", state="unavailable", quota_checked=False,
+                                   busy=trial > 0 and name in occupied) for name in rows}
         for binary in list(results)[::1 if trial % 2 else -1]:
             env = environments[binary]
             output, sample = measure(binary, command, env)
@@ -73,12 +79,15 @@ def compare(binaries, root, size, fixture):
                     raise ValueError("account preflight changed the plan")
             else:
                 slots = Path(env["HOME"]) / ".slots"
-                if (output.keys() != rows.keys() or
-                        any(r["state"] != "unavailable" or r["busy"] or r["quota_checked"]
-                            or r["provider"] != "ssh" for r in output.values()) or
+                if (output != expected or
                         {p.stem for p in slots.glob("node*.lock")} != rows.keys() or
                         len(list(slots.glob(".pin-*.lock"))) != pins):
                     raise ValueError("unexpected pinned inventory or slot count")
+                if trial == 0:
+                    # Lock only aliases after warmup so peers sharing a pin stay idle.
+                    for name in occupied:
+                        held = locks.enter_context((slots / f"{name}.lock").open("r+b"))
+                        fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
             results[binary].append(sample)
     for index, probes in enumerate(results.values(), start=1):
         samples = probes[1:]
@@ -100,8 +109,8 @@ def main():
     fixtures = ("distinct", "shared") if args.pinned_fixture else ("batch",)
     for size in (11, 256):
         for fixture in fixtures:
-            with tempfile.TemporaryDirectory() as directory:
-                compare(binaries, Path(directory).resolve(), size, fixture)
+            with tempfile.TemporaryDirectory() as directory, ExitStack() as locks:
+                compare(binaries, Path(directory).resolve(), size, fixture, locks)
 
 
 if __name__ == "__main__":

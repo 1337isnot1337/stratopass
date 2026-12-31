@@ -19,7 +19,7 @@ with tempfile.TemporaryDirectory() as tmp:
     record = [*local, "import json, sys; open(sys.argv[1], 'w').write(json.dumps(sys.argv[2:]))",
               str(marker), *literal]
 
-    def batch(*options, stdin=None):
+    def batch(*options, stdin=None, env=env):
         return subprocess.run([cli, "batch", manifest, *options], env=env, cwd=root,
                               input=stdin, capture_output=True, text=True, timeout=15)
 
@@ -54,6 +54,30 @@ with tempfile.TemporaryDirectory() as tmp:
         result = batch("--json", *options)
         assert result.returncode == 125 and "batch entry 3" in result.stderr, result
         assert not marker.exists(), result
+
+    # SSH accepts raw bytes. Only the valid snapshot can reuse its Codex UTF-8 check.
+    raw, valid = root / "raw", root / "valid"
+    raw.write_bytes(b"#\xc3\xff\n")
+    valid.write_bytes(b"#\xc3\xa9\n")
+    ssh = ["--provider", "ssh", "-w", "build", "--script", raw.name]
+    agent = ["--provider", "codex-agent"]
+    accepted = [record, ssh, [*agent, "--script", valid.name],
+                [*agent, "--python", valid.name, "--", "café", ""]]
+    manifest.write_text(json.dumps(accepted))
+    result = batch("--json", "--dry-run", env=dict(env, PATH=tmp))
+    assert result.returncode == 0 and not marker.exists(), result
+    plans = json.loads(result.stdout)
+    assert [(p.get("python_script", False), p["argc"]) for p in plans[2:]] == [(False, 0), (True, 2)], plans
+
+    def reject_raw_after(rows):
+        manifest.write_text(json.dumps([*rows, [*agent, "--python", raw.name]]))
+        for options in [(), ("--dry-run",)]:
+            result = batch("--json", *options, env=dict(env, PATH=tmp))
+            assert result.returncode == 125 and f"batch entry {len(rows) + 1}:" in result.stderr, result
+            assert "UTF-8" in result.stderr, result
+
+    reject_raw_after(accepted)
+    assert not marker.exists()
 
     manifest.write_text(json.dumps([[*script_row, "./-"]]))
     assert batch("--dry-run").returncode == 0
@@ -180,3 +204,7 @@ source.write_text("exit 99")
     assert result.returncode == 17, result
     assert [job["exit"] for job in json.loads(result.stdout)] == [0, 0, 0, 0, 0, 17], result
     assert script.read_text() == "exit 99" and not any(staging.iterdir())
+
+    # Beyond the cache limit, a valid snapshot can expire before the invalid one is read.
+    reject_raw_after([*rows, *accepted])
+    assert not any(staging.iterdir())

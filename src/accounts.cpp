@@ -17,8 +17,11 @@ void check_directory(const fs::path &dir) {
 #endif
 }
 
-fs::path slot_path(const std::string &name) {
-    auto root = accounts_path().parent_path() / ".slots";
+fs::path slot_directory(const fs::path &registry) {
+    return registry.parent_path() / ".slots";
+}
+
+fs::path slot_path(const fs::path &root, const std::string &name) {
     fs::create_directory(root);
     check_directory(root);
     return root / (name + ".lock");
@@ -62,7 +65,9 @@ json describe(const Job &job, const json &config, const json &quota) {
     return info;
 }
 
-void inventory(const json &config, bool machine, bool brief) {
+void inventory(const fs::path &path, bool machine, bool brief) {
+    const auto config = read_accounts(path);
+    const auto slots = slot_directory(path);
     const auto quota = snapshot(config);
     json rows = json::object();
     for (const auto &[name, fields] : config.at("accounts").items()) {
@@ -70,7 +75,7 @@ void inventory(const json &config, bool machine, bool brief) {
         auto row = describe(job, config, quota);
         bool busy = row.at("state") == "busy";
         try {
-            AccountSlot slot(config, name);
+            AccountSlot slot(config, name, slots);
             busy |= !slot.held();
         } catch (const std::exception &) {
             row["state"] = "unavailable";
@@ -161,11 +166,14 @@ Job load_account(const std::string &name, json *preflight) {
     return j;
 }
 
+AccountSlot::AccountSlot(const json &config, const std::string &name)
+    : AccountSlot(config, name, slot_directory(accounts_path())) {}
+
 // Changing the external quota directory must not release an active alias.
-AccountSlot::AccountSlot(const json &config, const std::string &name) : local(slot_path(name)) {
+AccountSlot::AccountSlot(const json &config, const std::string &name, const fs::path &slots)
+    : local(slot_path(slots, name)) {
     const auto &record = config.at("accounts").at(name);
     if (!local.held || (!config.contains("quota_lock_dir") && !record.contains("identity"))) return;
-    const auto slots = accounts_path().parent_path() / ".slots";
     fs::path root;
     if (config.contains("quota_lock_dir")) {
         root = config.at("quota_lock_dir").get<std::string>();
@@ -197,8 +205,7 @@ std::unique_ptr<AccountSlot> claim_account(const Job &job) {
 int accounts(const Args &args) {
     auto path = accounts_path();
     if (args.empty() || (args.size() == 1 && (args[0] == "--brief" || args[0] == "--json"))) {
-        inventory(read_accounts(path), !args.empty() && args[0] == "--json",
-                  !args.empty() && args[0] == "--brief");
+        inventory(path, !args.empty() && args[0] == "--json", !args.empty() && args[0] == "--brief");
         return 0;
     }
     if (args.size() < 2) throw Error("expected accounts add, enable, disable, remove or quota");

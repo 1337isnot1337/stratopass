@@ -21,6 +21,7 @@ Outcome run_local(const Job& j, const Save& save) {
         p.args = {j.python_script ? "python3" : "/bin/sh", fs::absolute(j.script).string()};
 #endif
     }
+    if (j.python_script) p.args.insert(p.args.begin() + 1, {"-X", "utf8"});
     p.args.insert(p.args.end(), j.argv.begin(), j.argv.end());
     p.cwd = j.cwd;
     p.timeout = j.timeout;

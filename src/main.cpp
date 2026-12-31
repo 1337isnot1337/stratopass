@@ -51,13 +51,14 @@ const std::map<std::string, Provider> providers{{"ssh", {"ssh", "direct", true, 
                                                 {"claude", {"claude", "agent", false, run_claude}},
                                                 {"local", {"", "local", false, run_local}}};
 
-constexpr auto usage = R"(StratoPass 0.3.4  |  Run programs on cloud workspaces in your subscription
+constexpr auto usage = R"(StratoPass 0.3.5  |  Run programs on cloud workspaces in your subscription
 
   stratopass run     [options] -- PROGRAM [ARG ...]
   stratopass submit  [options] -- PROGRAM [ARG ...]
   stratopass batch   FILE [--jobs N] [--dry-run] [--json]
   stratopass run|submit [options] (--script|--python) FILE [-- ARG ...]
   stratopass status|cancel ID [--json]
+  stratopass status|wait|result ID --brief
   stratopass wait|result|logs ID [--tail BYTES|--json]
   stratopass result ID --require-complete
   stratopass collect ID FILE [--json]     use - for standard input
@@ -199,7 +200,12 @@ std::string read_input(const std::string &path, size_t limit, const char *error)
     }
 }
 
-Request parse(const Args &args, json *preflight = nullptr, Script body = {}) {
+// The serial batch pass may see one immutable script hundreds of times.
+// Weak ownership avoids retaining data that exceeded the snapshot cache.
+using ValidatedScripts = std::set<std::weak_ptr<const std::string>, std::owner_less<>>;
+
+Request parse(const Args &args, json *preflight = nullptr, Script body = {},
+              ValidatedScripts *validated = nullptr) {
     Request r;
     std::map<std::string, std::string> options;
     const std::set<std::string> allowed{"--account",  "--env",       "--capture", "--profile",
@@ -279,7 +285,12 @@ Request parse(const Args &args, json *preflight = nullptr, Script body = {}) {
     if (j.provider == "codex-agent") {
         // Reject invalid text before creating a job or contacting the provider.
         try {
-            if (j.script_body) (void)json(*j.script_body).dump();
+            if (j.script_body && (!validated || !validated->contains(j.script_body))) {
+                const auto &bytes = *j.script_body;
+                if (std::any_of(bytes.begin(), bytes.end(), [](unsigned char c) { return c >= 128; }))
+                    (void)json(bytes).dump();
+                if (validated && preflight) validated->insert(j.script_body);
+            }
             (void)json(j.argv).dump();
         } catch (const json::type_error&) {
             throw Error("Codex agent scripts and arguments require UTF-8 text");
@@ -395,11 +406,17 @@ void finish(const fs::path &dir, json &m, const Outcome &o) {
     persist(dir, m);
 }
 
+enum class HistoryView { full, summary, health };
+
 // A lock covers the entire lifetime of a worker, including the fork handoff.
 // Death between submission and acknowledgement must never trigger a replay.
-json inspect(const fs::path &dir, [[maybe_unused]] bool wait = false) {
+json inspect(const fs::path &dir, [[maybe_unused]] bool wait = false,
+             HistoryView view = HistoryView::full) {
     private_dir(dir);
     auto m = metadata(dir);
+    // Health counts an otherwise readable record with no state as unknown.
+    // Do not repair the record or treat it as an abandoned worker.
+    if (view == HistoryView::health && !m.contains("state")) return m;
     if (active(m)) {
         Lock lock(dir / "worker.lock");
 #ifndef _WIN32
@@ -415,15 +432,27 @@ json inspect(const fs::path &dir, [[maybe_unused]] bool wait = false) {
     return m;
 }
 
+template<HistoryView view>
 void scan_history(const JobVisitor &visit) {
     for (const auto &item : fs::directory_iterator(job_root())) {
         if (!valid_id(item.path().filename().string())) continue;
         json row;
         try {
-            row = inspect(item.path());
+            row = inspect(item.path(), false, view);
         } catch (const std::exception &) {
             continue;
         } // incomplete or unsafe entry
+        if constexpr (view == HistoryView::summary) {
+            // Keep just the sort key and displayed fields while accumulating rows.
+            for (auto it = row.begin(); it != row.end();) {
+                const auto &key = it.key();
+                if (key == "created_ms" || key == "id" || key == "state" || key == "provider" ||
+                    key == "exit" || key == "remote_id")
+                    ++it;
+                else
+                    it = row.erase(it);
+            }
+        }
         visit(std::move(row));
     }
 }
@@ -449,9 +478,9 @@ void scan_locked(const LockedJobVisitor &visit) {
     }
 }
 
-json history() {
+json history(ScanJobs scan) {
     json rows = json::array();
-    scan_history([&](json row) { rows.push_back(std::move(row)); });
+    scan([&](json row) { rows.push_back(std::move(row)); });
     auto created = [](const json &job) -> std::uint64_t {
         const auto t = job.find("created_ms");
         return t != job.end() && t->is_number_unsigned() ? t->get<std::uint64_t>() : 0;
@@ -515,17 +544,53 @@ bool valid_program_exit(const json &m) {
     // Local Windows jobs save the full process status as a signed int.
     if (m.at("provider") == "local") {
         if (code.is_number_unsigned()) return code.get<std::uint64_t>() <= INT_MAX;
-        return code.is_number_integer() && code.get<std::int64_t>() >= INT_MIN;
+        return code.is_number_integer() && code.get<std::int64_t>() >= INT_MIN &&
+               code.get<std::int64_t>() <= INT_MAX;
     }
 #endif
-    return code.is_number_unsigned() && code.get<std::uint64_t>() <= 255;
+    return code.is_number_integer() && code.get<std::uint64_t>() <= 255;
+}
+
+// A corrupt saved exit must never turn an unconfirmed job into a success.
+bool valid_outcome(const json &m) {
+    const auto &state = m.at("state");
+    const auto &code = m.at("exit");
+    if (state == "done" || state == "failed")
+        return valid_program_exit(m) && (state == "done") == (code == 0);
+    if (state == "cancelled") return code.is_null() || (code.is_number_integer() && code == 130);
+    return code.is_null() && (active(m) || state == "blocked" || state == "unknown" ||
+                              state == "awaiting_receipt");
+}
+
+int job_exit(const json &m) {
+    if (m.at("exit").is_number()) return m.at("exit").get<int>();
+    return m.at("state") == "cancelled" ? 130 : 125;
+}
+
+void brief(const json &m) {
+    const auto &state = m.at("state").get_ref<const std::string &>();
+    const auto &code = m.at("exit");
+    const auto &out = m.contains("stdout_dropped") ? m.at("stdout_dropped") : json(0u);
+    const auto &err = m.contains("stderr_dropped") ? m.at("stderr_dropped") : json(0u);
+    if (!valid_outcome(m) || !out.is_number_unsigned() || !err.is_number_unsigned())
+        throw Error("invalid job metadata");
+    std::cout << state << '\t';
+    if (code.is_null()) std::cout << '-';
+    else std::cout << code;
+    if (out != 0 || err != 0) std::cout << '\t' << out << '\t' << err;
+    std::cout << '\n';
 }
 
 int report(const fs::path &dir, const json &m, bool machine, bool logs = false, bool previous = false,
            int tail = -1, bool strict = false) {
-    if (strict && (!valid_program_exit(m) ||
-                   (m.at("state") != "done" && m.at("state") != "failed") ||
-                   (m.at("state") == "done") != (m.at("exit") == 0)))
+    if (previous && !logs && !valid_outcome(m)) {
+        if (machine) {
+            std::cout << m.dump() << '\n';
+            return 125;
+        }
+        throw Error("invalid job metadata");
+    }
+    if (strict && m.at("state") != "done" && m.at("state") != "failed")
         throw Error("complete job output unavailable");
     if (machine)
         std::cout << m.dump() << '\n';
@@ -576,9 +641,7 @@ int report(const fs::path &dir, const json &m, bool machine, bool logs = false, 
             if (m.contains("url")) std::cerr << m.at("url").get<std::string>() << '\n';
         }
     }
-    if (logs) return 0;
-    if (m.at("exit").is_number()) return m.at("exit").get<int>();
-    return m.at("state") == "cancelled" ? 130 : 125;
+    return logs ? 0 : job_exit(m);
 }
 
 void summarize(const json &m) {
@@ -744,9 +807,7 @@ int start(Request r, bool submit, json *result = nullptr) {
     auto deliver = [&] {
         if (!result) return report(j.dir, m, r.machine);
         *result = m;
-        return m.at("exit").is_number()       ? m.at("exit").get<int>()
-               : m.at("state") == "cancelled" ? 130
-                                              : 125;
+        return job_exit(m);
     };
     // A remote runner can consume the validated bytes directly. POSIX submit
     // inherits them at fork. A separate Windows worker needs a private file,
@@ -758,7 +819,7 @@ int start(Request r, bool submit, json *result = nullptr) {
     if (!j.script.empty() && stage) {
         j.script = (j.dir / "script").string();
         try {
-            atomic_write(j.script, *j.script_body);
+            atomic_write(j.dir / "script", *j.script_body);
             j.script_body.reset();
         } catch (...) {
             finish(j.dir, m, {"blocked", {}, "could not stage script"});
@@ -815,7 +876,7 @@ int command(const std::string &action, Args args) {
         return 0;
     }
     if (action == "--version") {
-        std::cout << "stratopass 0.3.4\n";
+        std::cout << "stratopass 0.3.5\n";
         return 0;
     }
     if (action == "run" || action == "submit") return start(parse(args), action == "submit");
@@ -826,11 +887,12 @@ int command(const std::string &action, Args args) {
         // Preflight visits every row serially. Only this pass shares a registry.
         // Workers still reload, compare revisions and recheck quota under lock.
         json registry;
-        return batch(args, [&registry](const Args &row, bool dry, json &output,
+        ValidatedScripts validated;
+        return batch(args, [&registry, &validated](const Args &row, bool dry, json &output,
                                        std::string &revision, Script body) {
             Request req;
             try {
-                req = parse(row, dry ? &registry : nullptr, std::move(body));
+                req = parse(row, dry ? &registry : nullptr, std::move(body), &validated);
             } catch (const std::exception &) {
                 if (dry) throw;
                 // A removed or disabled alias can fail before the revision
@@ -854,11 +916,18 @@ int command(const std::string &action, Args args) {
     }
     if (action == "push" || action == "pull") return transfer(action, args);
     if (action == "accounts") return accounts(args);
-    if (action == "health") return health(scan_history, args);
+    if (action == "health") return health(scan_history<HistoryView::health>, args);
     bool machine = std::erase(args, "--json") > 0;
     if (action == "prune") return prune(args, scan_locked, machine);
-    if (action == "list" && args.size() == 2 && args.front() == "--limit") {
-        auto rows = latest(scan_history, number(args.back(), 1, 100000));
+    if (action == "list") {
+        ScanJobs scan = machine ? scan_history<HistoryView::full> : scan_history<HistoryView::summary>;
+        json rows;
+        if (args.empty())
+            rows = history(scan);
+        else if (args.size() == 2 && args.front() == "--limit")
+            rows = latest(scan, number(args.back(), 1, 100000));
+        else
+            throw Error("unexpected arguments");
         if (machine)
             std::cout << rows << '\n';
         else
@@ -866,23 +935,20 @@ int command(const std::string &action, Args args) {
                 summarize(row);
         return 0;
     }
-    if (action == "doctor" || action == "list" || action == "stats") {
+    if (action == "doctor" || action == "stats") {
         if (!args.empty()) throw Error("unexpected arguments");
-        if (action == "doctor") {
-            doctor(machine);
-            return 0;
-        }
-        if (action == "stats") return stats(scan_history, machine);
-        auto rows = history();
-        if (machine)
-            std::cout << rows << '\n';
-        else
-            for (const auto &row : rows)
-                summarize(row);
+        if (action == "stats") return stats(scan_history<HistoryView::full>, machine);
+        doctor(machine);
         return 0;
     }
     const std::set<std::string> verbs{"wait", "status", "logs", "result", "cancel", "collect"};
     if (!verbs.contains(action)) throw Error("unknown command, see --help");
+    const bool compact = (action == "status" || action == "wait" || action == "result") &&
+                         args.size() == 2 && args[1] == "--brief";
+    if (compact) {
+        if (machine) throw Error("choose --brief or --json");
+        args.resize(1);
+    }
     const bool strict = action == "result" && args.size() == 2 && args[1] == "--require-complete";
     if (strict) {
         if (machine) throw Error("--require-complete replays raw output and cannot be combined with --json");
@@ -911,6 +977,10 @@ int command(const std::string &action, Args args) {
         }
     }
 #endif
+    if (compact) {
+        brief(m);
+        return action == "status" ? 0 : job_exit(m);
+    }
     if (action == "status" || action == "cancel") {
         if (action == "cancel" && active(m)) {
             atomic_write(dir / "cancel", "");

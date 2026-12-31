@@ -72,9 +72,13 @@ if action[0] == "new-session":
     assert action[7:] == ["--safe-mode", "--ax-screen-reader", "--cloud", session]
     (root / "started").touch()
 elif action == ["capture-pane", "-p", "-J"]:
-    if (root / "captured").exists():
-        sys.exit(1)  # A rejected or disconnected pane disappears on the next poll.
+    first = not (root / "captured").exists()
     (root / "captured").touch()
+    if mode == "transient-capture":
+        if first:
+            sys.exit(1)
+    elif mode == "persistent-capture" or not first:
+        sys.exit(1)  # A rejected or disconnected pane also disappears on the next poll.
     if mode == "unsupported":
         print("Error: Attaching to an existing cloud session is not supported in this version.")
     elif mode == "login":
@@ -147,7 +151,8 @@ def check(mode):
         if mode == "legacy-receipt":
             shown = json.loads((root / "captured").read_bytes())
             assert "h" not in shown and {"stdout_sha256", "stderr_sha256"} <= shown.keys()
-        manual = mode not in ("valid", "echo", "wrapped-help", "wrapped-id", "escaped-id", "legacy-receipt")
+        manual = mode not in ("valid", "echo", "wrapped-help", "wrapped-id", "escaped-id",
+                              "legacy-receipt", "transient-capture")
         if manual:
             state = "unknown" if mode == "failed-submit" else "awaiting_receipt"
             assert job["state"] == state and job["exit"] is None, (mode, job)
@@ -166,7 +171,7 @@ def check(mode):
                 original = json.loads((root / "receipt").read_bytes())
                 shown = json.loads((root / "captured").read_bytes())
                 assert shown.pop("h") != original.pop("h") and shown == original
-            if mode in ("bad-digest", "failed-submit"):
+            if mode in ("bad-digest", "failed-submit", "persistent-capture"):
                 directory = root / "state" / "jobs" / job["id"]
                 for name in ("stdout", "stderr", "receipt.json"):
                     assert not (directory / name).exists(), name
@@ -198,10 +203,14 @@ def check(mode):
         assert actions[0][0] == "new-session" and actions[-1] == ["kill-server"], actions
         # Reject all input, including approval keys, even if the caller ignored an error.
         captures = actions[1:-1]
-        assert 1 <= len(captures) <= 2 and all(c == ["capture-pane", "-p", "-J"] for c in captures), actions
+        # A normal capture can precede one failed read and its single retry.
+        limit = 3 if mode in ("disconnected", "wrong-id", "bad-digest", "conflict", "truncated-echo") else 2
+        assert 1 <= len(captures) <= limit and all(c == ["capture-pane", "-p", "-J"] for c in captures), actions
+        if mode in ("transient-capture", "persistent-capture"):
+            assert len(captures) == 2, (mode, actions)
 
 
 for case in ("valid", "wrapped-id", "escaped-id", "wrapped-help", "echo", "legacy-receipt", "conflict",
              "truncated-echo", "legacy-help", "unsupported", "wrong-id", "bad-digest", "disconnected",
-             "login", "unrelated-help", "no-tmux", "failed-submit"):
+             "login", "unrelated-help", "no-tmux", "failed-submit", "transient-capture", "persistent-capture"):
     check(case)

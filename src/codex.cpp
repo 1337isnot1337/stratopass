@@ -31,8 +31,26 @@ bool thread_uuid(std::string_view id) {
     return true;
 }
 
+// Accept only a whole JSON answer, optionally inside one exact Markdown fence.
+// Leave the contents untouched for duplicate-key and receipt verification.
+std::string_view answer_json(std::string_view text) {
+    if (text.starts_with("```json\n") || text.starts_with("```json\r\n")) {
+        text.remove_prefix(text.find('\n') + 1);
+        if (text.ends_with("\r\n")) text.remove_suffix(2);
+        else if (text.ends_with('\n')) text.remove_suffix(1);
+        if (!text.ends_with("\n```")) return {};
+        text.remove_suffix(4);
+    }
+    constexpr auto space = " \t\r\n";
+    const auto first = text.find_first_not_of(space);
+    if (first == text.npos || text[first] != '{') return {};
+    return text.substr(first, text.find_last_not_of(space) - first + 1);
+}
+
 bool reported_decline(const std::string& message) {
     if (message.size() > 65536 || message.find('\0') != std::string::npos) return false;
+    const auto body = answer_json(message);
+    if (body.empty()) return false;
     struct Invalid {};
     size_t keys = 0;
     using Event = json::parse_event_t;
@@ -43,7 +61,7 @@ bool reported_decline(const std::string& message) {
     };
     json answer;
     try {
-        answer = json::parse(message, flat, false);
+        answer = json::parse(body.begin(), body.end(), flat, false);
     } catch (const Invalid&) {
         return false;
     }

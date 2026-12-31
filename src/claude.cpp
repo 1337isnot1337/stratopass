@@ -153,9 +153,21 @@ Outcome watch_claude(const Job& j, Proc p, const std::string& cli, const std::st
                    "--safe-mode", "--ax-screen-reader", "--cloud", id});
     auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(j.timeout) + 45s;
     auto delay = 200ms;
+    bool retried_capture = false;
     std::string previous;
     while (std::chrono::steady_clock::now() < deadline && !fs::exists(j.dir / "cancel")) {
-        auto screen = terminal.screen();
+        std::string screen;
+        try {
+            screen = terminal.screen();
+        } catch (const std::runtime_error&) {
+            // Retry only this read on the same private terminal. The loop
+            // rechecks the deadline and cancellation after the pause.
+            const auto retry_at = std::chrono::steady_clock::now() + 200ms;
+            if (retried_capture || retry_at >= deadline || fs::exists(j.dir / "cancel")) throw;
+            retried_capture = true;
+            std::this_thread::sleep_until(retry_at);
+            continue;
+        }
         // Repeated captures while the VM is busy need no JSON or notice parsing.
         if (screen != previous) {
             // The job ID itself can cross a terminal border or contain JSON escapes.

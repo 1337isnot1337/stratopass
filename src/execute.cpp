@@ -18,6 +18,7 @@
 #include <sys/socket.h>
 #include <sys/stat.h>
 #ifdef __linux__
+#include <sys/inotify.h>
 #include <sys/syscall.h>
 #endif
 #include <sys/wait.h>
@@ -52,6 +53,17 @@ struct Fd {
     }
     ~Fd() { close(); }
 };
+
+#ifdef __linux__
+void watch_cancel(Fd& fd, const fs::path& flag) {
+    const auto dir = flag.has_parent_path() ? flag.parent_path() : fs::path(".");
+    constexpr auto mask = IN_ONLYDIR | IN_DONT_FOLLOW | IN_ONESHOT | IN_CREATE | IN_MOVED_TO |
+                          IN_DELETE_SELF | IN_MOVE_SELF;
+    fd.value = ::inotify_init1(IN_NONBLOCK | IN_CLOEXEC);
+    if (fd.value <= STDERR_FILENO || ::inotify_add_watch(fd.value, dir.c_str(), mask) < 0)
+        fd.close();
+}
+#endif
 
 struct Channel {
     Fd parent, child;
@@ -369,9 +381,9 @@ Capture execute(const Proc& p, std::string_view stdin_bytes) {
         }
     };
     // With no cancellation marker the pipes themselves can wake us at EOF.
-    const auto max_wait = p.cancel_file.empty() ? std::chrono::milliseconds{INT_MAX} : 25ms;
+    const auto fallback_wait = p.cancel_file.empty() ? std::chrono::milliseconds{INT_MAX} : 25ms;
     auto exit_delay = 1ms;
-    std::optional<Fd> pidfd;
+    std::optional<Fd> pidfd, cancel_watch;
     for (;;) {
         const bool outputs_closed = output.parent.value < 0 && error.parent.value < 0;
         const bool refill = input.parent.value >= 0 && remaining.empty() && p.next_input;
@@ -412,20 +424,36 @@ Capture execute(const Proc& p, std::string_view stdin_bytes) {
         }
 #endif
         const int exit_fd = pidfd ? pidfd->value : -1;
+        const int cancel_fd = cancel_watch ? cancel_watch->value : -1;
         pollfd fds[] = {{input.parent.value, POLLOUT, 0},
                         {output.parent.value, POLLIN, 0},
                         {error.parent.value, POLLIN, 0},
-                        {exit_fd, POLLIN, 0}};
-        auto wait = std::min(max_wait, std::chrono::ceil<std::chrono::milliseconds>(deadline - now));
+                        {exit_fd, POLLIN, 0},
+                        {cancel_fd, POLLIN, 0}};
+        // A watch may succeed even when remote filesystem changes are silent.
+        const auto cap = cancel_fd >= 0 ? 1000ms : fallback_wait;
+        auto wait = std::min(cap, std::chrono::ceil<std::chrono::milliseconds>(deadline - now));
         // When pidfds are unavailable, stdin alone may never signal child exit.
         const bool timed_recheck = outputs_closed && exit_fd < 0;
         if (timed_recheck) wait = std::min(wait, exit_delay);
-        const int ready = ::poll(fds, exit_fd < 0 ? 3 : 4, static_cast<int>(wait.count()));
+        const nfds_t count = cancel_fd >= 0 ? 5 : (exit_fd < 0 ? 3 : 4);
+        const int ready = ::poll(fds, count, static_cast<int>(wait.count()));
         if (ready < 0) {
             if (errno == EINTR) continue;
             check(errno, "poll");
         }
-        if (timed_recheck && ready == 0) exit_delay = std::min(25ms, exit_delay * 2);
+        if (ready == 0) {
+            if (timed_recheck) exit_delay = std::min(25ms, exit_delay * 2);
+#ifdef __linux__
+            // Arm only after an idle interval. A failed attempt keeps the 25ms fallback.
+            else if (!p.cancel_file.empty() && !cancel_watch && Clock::now() < deadline)
+                watch_cancel(cancel_watch.emplace(), p.cancel_file);
+#endif
+            continue; // Recheck the flag after registration, before any longer wait.
+        }
+        // Any one-shot event, including overflow or watch loss, is only a hint.
+        // Drop it and let the next iteration test the actual cancellation path.
+        if (fds[4].revents) cancel_watch.reset();
         if (fds[0].revents) {
 #ifdef __APPLE__
             const auto n = ::send(input.parent.value, remaining.data(), remaining.size(), 0);

@@ -229,6 +229,34 @@ size_t expansion_count(std::string_view pane) {
         ++count;
     return count;
 }
+
+// Gemini's packet ends with the stderr digest. A closing receipt without
+// its opening brace can be the tail of a reply taller than the 80-row pane.
+bool clipped_receipt(std::string_view view) {
+    const auto end = view.find('}');
+    return end != view.npos && view.find('{') > end && view.find("\"stderr_sha256\":\"") < end;
+}
+
+std::optional<std::string> recover_receipt(const Terminal &terminal, const std::string &conversation,
+                                           const std::string &marker, const std::string &job_id,
+                                           std::string_view visible) {
+    // Capture history and the pane together. Never splice two snapshots or
+    // import a receipt entirely in history, even if it has the expected ID.
+    const auto history = unwrap(terminal.call({"capture-pane", "-p", "-J", "-S", "-768"}));
+    if (idle_conversation(terminal).id != conversation)
+        throw std::runtime_error("Gemini conversation changed during receipt recovery");
+    if (!history.ends_with(visible)) return std::nullopt;
+    const auto boundary = history.size() - visible.size();
+    const auto start = history.find(marker);
+    if (start >= boundary) return std::nullopt;
+    // Check the entire capture for earlier claims with different JSON spacing
+    // or escaped keys. The exact marker only anchors the recovered receipt.
+    auto receipt = find_receipt(history, job_id);
+    if (!receipt || receipt->size() <= boundary - start ||
+        history.compare(start, receipt->size(), *receipt) != 0)
+        return std::nullopt;
+    return receipt;
+}
 } // namespace
 
 Outcome run_gemini(const Job &job, const Save &save) {
@@ -268,6 +296,9 @@ Outcome run_gemini(const Job &job, const Save &save) {
             major < 1 || (major == 1 && (minor < 6 || (minor == 6 && patch < 4))))
             throw std::runtime_error("Gemini remote Bash requires Antigravity CLI 1.6.4 or newer");
 
+        // Two 1 MiB tails expand to about 2.8 MB in Base64. Match find_receipt's
+        // byte cap as well as limiting the number of captured history rows.
+        p.limit = 4 * 1024 * 1024;
         Terminal terminal(std::move(p));
         Args launch{"new-session", "-d", "-x", "4096", "-y", "80", agy, "--settings",
                     title_settings(), "--remote-agent"};
@@ -347,12 +378,15 @@ Outcome run_gemini(const Job &job, const Save &save) {
         const auto until = Clock::now() + std::chrono::seconds(job.timeout) + 45s;
         auto delay = 125ms;
         bool expanded = false, can_expand = false, partial = false, rejected = false;
+        bool history_read = false;
+        std::optional<std::string> clipped;
         while (Clock::now() < until && !cancelled()) {
             std::this_thread::sleep_until(std::min(until, Clock::now() + delay));
             delay = std::min(delay * 2, 2000ms);
             if (auto screen = terminal.screen(); screen != previous) {
                 previous = std::move(screen);
-                const auto view = unwrap(previous);
+                clipped.reset();
+                auto view = unwrap(previous);
                 const auto pos = view.find(marker);
                 if (pos != view.npos) {
                     if (auto receipt = find_receipt(view.substr(pos), job.id)) {
@@ -373,6 +407,10 @@ Outcome run_gemini(const Job &job, const Save &save) {
                 // collapsed replies. Require an additional hint in that case.
                 can_expand = pos == view.npos ? expansion_count(view) > previous_hints
                                               : view.find(expand_hint, pos) != view.npos;
+                // The title can become idle without a redraw. Keep the normalized
+                // pane for that check, invalidating it on every changed frame.
+                if (!history_read && pos == view.npos && !rejected && !can_expand && clipped_receipt(view))
+                    clipped.emplace(std::move(view));
             }
             if (rejected && idle_conversation(terminal).id == id)
                 return {"unknown", {},
@@ -382,6 +420,15 @@ Outcome run_gemini(const Job &job, const Save &save) {
                 terminal.call({"send-keys", "C-o"});
                 expanded = true;
                 delay = 125ms;
+            }
+            if (clipped && idle_conversation(terminal).id == id) {
+                history_read = true;
+                auto receipt = recover_receipt(terminal, id, marker, job.id, *clipped);
+                clipped.reset();
+                if (receipt) {
+                    unconfirmed = "Could not verify or save Gemini receipt";
+                    return import_receipt(job, *receipt);
+                }
             }
         }
         return {

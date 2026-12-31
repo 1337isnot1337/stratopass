@@ -13,20 +13,23 @@ import tempfile
 binary = Path(sys.argv[1]).resolve()
 arg_secret = "private-argument-7319"
 env_secret = "private-environment-8542"
+name_secret = "private-filename-3621"
+source_secret = "private-source-9064"
+canaries = (arg_secret, env_secret, name_secret, source_secret)
 
 with tempfile.TemporaryDirectory() as tmp:
     root = Path(tmp)
     state = root / "state"
     env = dict(HOME=tmp, PATH=os.defpath, STRATO_STATE=str(state), TEST_TOKEN=env_secret)
 
-    def cli(*args):
+    def cli(*args, data=None):
         # A restrictive caller umask could hide world-readable file creation.
         result = subprocess.run([binary, *args], cwd=root, env=env, umask=0,
-                                stdin=subprocess.DEVNULL, capture_output=True,
-                                text=True, timeout=10)
+                                input=data, stdin=subprocess.DEVNULL if data is None else None,
+                                capture_output=True, text=True, timeout=10)
         assert result.returncode >= 0, result
-        if args[0] in ("list", "status"):
-            for secret in (arg_secret, env_secret):
+        if "--json" in args:
+            for secret in canaries:
                 assert secret not in result.stdout and secret not in result.stderr, args
         return result
 
@@ -70,3 +73,30 @@ with tempfile.TemporaryDirectory() as tmp:
             assert json.loads(listing.stdout) == [], listing
         path.unlink()
         target.rename(path)
+
+    # The private log proves the source and argument reached Python even though
+    # neither belongs in the plan, the reported result or persisted metadata.
+    (root / "python3").symlink_to(sys.executable)
+    env["PATH"] = tmp
+    source = root / (name_secret + ".py")
+    body = f"import sys\nprint('{source_secret}', sys.argv[1])\n"
+    source.write_text(body)
+    for filename, data in ((source.name, None), ("-", body)):
+        options = ["--provider", "local", "--json", "--python", filename, "--", arg_secret]
+        before = set((state / "jobs").iterdir())
+        plan = cli("run", "--dry-run", *options, data=data)
+        assert plan.returncode == 0 and json.loads(plan.stdout)["state"] == "planned", plan
+        assert set((state / "jobs").iterdir()) == before
+
+        result = cli("run", *options, data=data)
+        assert result.returncode == 0, result
+        record = json.loads(result.stdout)
+        assert record["python_script"] is True and record["state"] == "done", record
+        folder = state / "jobs" / record["id"]
+        assert (folder / "stdout").read_text() == f"{source_secret} {arg_secret}\n"
+        saved = (folder / "meta.json").read_text()
+        assert all(secret not in saved for secret in canaries)
+        assert cli("status", record["id"], "--json").returncode == 0
+        assert not (folder / "script").exists() and not (folder / "request").exists()
+        assert source.read_text() == body
+    assert cli("list", "--json").returncode == 0

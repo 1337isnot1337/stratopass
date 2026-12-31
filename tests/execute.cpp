@@ -1,6 +1,7 @@
 #include "sf.hpp"
 
 #include <cerrno>
+#include <chrono>
 #include <csignal>
 #include <cstdlib>
 #include <fstream>
@@ -219,6 +220,52 @@ void interrupted_exit(const char* self) {
     }
 }
 
+#ifdef __linux__
+void idle_waits(const fs::path& dir, const char* self) {
+    using namespace std::chrono_literals;
+    using Clock = std::chrono::steady_clock;
+    sf::Proc p;
+    p.cancel_file = dir / "watch" / "cancel";
+    fs::create_directory(p.cancel_file.parent_path());
+    const auto run = [&] {
+        const auto start = Clock::now();
+        auto result = sf::execute(p);
+        check(Clock::now() - start < 4s, "late wakeup from idle wait");
+        check(::waitpid(-1, nullptr, WNOHANG) == -1 && errno == ECHILD, "idle child left behind");
+        return result;
+    };
+
+    // Stage outside the watched directory so only the move into it can wake
+    // the parent. The child keeps both pipes open and silent while marked.
+    const auto staged = dir / "staged";
+    std::ofstream{staged} << "cancel";
+    p.timeout = 8;
+    p.args = {self, "idle-rename", staged.string(), p.cancel_file.string()};
+    const auto cancelled = run();
+    check(cancelled.cancelled && !cancelled.timed_out && cancelled.code == 130,
+          "missed atomic cancellation during idle wait");
+    check(fs::remove(p.cancel_file), "missing renamed marker");
+
+    p.timeout = 1;
+    p.args = {"/bin/sleep", "10"};
+    const auto start = Clock::now();
+    const auto timeout = run();
+    check(timeout.timed_out && !timeout.cancelled && timeout.code == 124 && Clock::now() - start >= 1s,
+          "idle deadline");
+
+    // Keep the pipes quiet across a full one-second watch recheck.
+    p.timeout = 8;
+    p.args = {"/bin/sleep", "2"};
+    const auto done = run();
+    check(!done.timed_out && !done.cancelled && done.code == 0, "normal exit after idle timeout");
+
+    p.args = {self, "idle-signal"};
+    const auto signalled = run();
+    check(!signalled.timed_out && !signalled.cancelled && signalled.code == 128 + SIGTERM,
+          "lost signal status after idle wait with closed pipes");
+}
+#endif
+
 void stop(const fs::path& dir, bool cancel) {
     sf::Proc p;
     p.timeout = cancel ? 8 : 1;
@@ -252,6 +299,25 @@ void stop(const fs::path& dir, bool cancel) {
 } // namespace
 
 int main(int argc, char** argv) try {
+#ifdef __linux__
+    if (argc == 4 && std::string(argv[1]) == "idle-rename") {
+        ::usleep(150000);
+        fs::rename(argv[2], argv[3]);
+        // Withdraw before the one-second fallback can mask a missed wakeup.
+        // Start this grace period at publication, independent of spawn time.
+        ::usleep(700000);
+        fs::remove(argv[3]);
+        return 31;
+    }
+    if (argc == 2 && std::string(argv[1]) == "idle-signal") {
+        SignalScope term(SIGTERM, SIG_DFL);
+        ::close(STDOUT_FILENO);
+        ::close(STDERR_FILENO);
+        ::usleep(200000);
+        ::raise(SIGTERM);
+        return 32;
+    }
+#endif
     if (argc == 2 && std::string(argv[1]) == "pump") return pump();
     if (argc == 3 && std::string(argv[1]) == "interrupt") {
         ::close(STDOUT_FILENO);
@@ -279,6 +345,7 @@ int main(int argc, char** argv) try {
 #ifdef __linux__
     // Adopt the orphan to distinguish a killed descendant from one still running.
     check(::prctl(PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0) == 0, "set child subreaper");
+    idle_waits(dir.path, argv[0]);
 #endif
     stop(dir.path, false);
     stop(dir.path, true);

@@ -15,7 +15,7 @@ local = ["--provider", "local", "--", sys.executable, "-I", "-c"]
 
 with tempfile.TemporaryDirectory(prefix="stratopass win ") as tmp:
     root = Path(tmp)
-    store = root / "job state"
+    store = root / "job state 雪"
     env = {key: os.environ[key] for key in ("SYSTEMROOT", "WINDIR", "COMSPEC", "PATH", "PATHEXT")
            if key in os.environ}
     env.update(HOME=tmp, USERPROFILE=tmp, APPDATA=tmp, LOCALAPPDATA=tmp, TEMP=tmp, TMP=tmp,
@@ -76,6 +76,8 @@ sys.exit(7)
     assert (job["state"], job["exit"]) == ("failed", 7), job
     status = metadata("status", job["id"], "--json")
     assert (status["id"], status["state"], status["exit"]) == (job["id"], "failed", 7), status
+    assert invoke("status", job["id"], "--brief") == (b"failed\t7\n", b"")
+    assert invoke("result", job["id"], "--brief", code=7) == (b"failed\t7\n", b"")
     assert invoke("result", job["id"], code=7) == streams
     assert invoke("logs", job["id"]) == streams
 
@@ -94,6 +96,7 @@ sys.exit(7)
 
     # Use the successful job with untouched metadata to isolate a missing second file.
     (store / "jobs" / utf8_job["id"] / "stderr").unlink()
+    assert invoke("result", utf8_job["id"], "--brief") == (b"done\t0\n", b"")
     out, err = invoke("result", utf8_job["id"], "--require-complete", code=125)
     assert not out and err, (out, err)
 
@@ -204,6 +207,20 @@ raise SystemExit(23)
 """.replace("\n", "\r\n").encode()
     script = root / "source file 雪.py"
     script.write_bytes(source)
+    prior = set((store / "jobs").iterdir())
+    for first, second in (("--python", "--script"), ("--script", "--python")):
+        out, err = invoke("run", "--provider", "local", first, script.name, second, script.name, code=125)
+        assert not out and b"choose --python or --script" in err, (out, err)
+
+    # Text-mode input would stop at Ctrl-Z and hide the invalid byte.
+    invalid = root / "invalid.py"
+    nul = b"pass\r\n# \x1a\0\r\n"
+    invalid.write_bytes(nul)
+    for name, data in ((invalid.name, None), ("-", nul)):
+        out, err = invoke("submit", "--provider", "local", "--python", name, data=data, code=125)
+        assert not out and b"NUL in script" in err, (out, err)
+    assert set((store / "jobs").iterdir()) == prior
+
     arguments = [*literal, *utf8_args, "--python", ""]
     py_streams = ("雪".encode() + b"\0\xff\x1a\n" + b"\0".join(arg.encode() for arg in arguments),
                   b"\x80\r\n\0err" + folder.name.encode())

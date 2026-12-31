@@ -225,27 +225,36 @@ Outcome run_ssh(const Job &j, const Save &save) {
                 const auto& body = j.script_body ? *j.script_body : p.input;
                 if (body.find('\0') != std::string::npos)
                     return {"blocked", {}, j.python_script ? "NUL in Python script" : "NUL in shell script"};
-                // SSH stdin may be a socket. Read the script before giving its
-                // commands EOF. A sentinel preserves final newlines. Only the
-                // script goes to the builtin, never the separately quoted argv.
-                remote += R"sh( '/bin/sh' '-c' 'set -- "$(/bin/cat && printf . || printf x)" "$@"
+                if (j.python_script) {
+                    // Read and acknowledge in the interpreter itself. A second
+                    // pipe can fail after a successful first-stage length check.
+                    remote += R"py( python3 -X utf8 -c 'import os,sys
+data=sys.stdin.buffer.read()
+if len(data)!=)py";
+                    remote += std::to_string(body.size());
+                    remote += R"py(: sys.exit(125)
+os.write(5,b".")
+os.close(5)
+sys.argv[0]="-"
+if hasattr(sys,"orig_argv"): sys.orig_argv[3:5]=["-"]
+__file__="<stdin>"
+del os,sys
+exec(compile(globals().pop("data"),__file__,"exec"))')py";
+                } else {
+                    // SSH stdin may be a socket. Read the script before giving its
+                    // commands EOF. A sentinel preserves final newlines. Only the
+                    // script goes to the builtin, never the separately quoted argv.
+                    remote += R"sh( '/bin/sh' '-c' 'set -- "$(/bin/cat && printf . || printf x)" "$@"
 case "$1" in *.) ;; *) exit 125 ;; esac
 (LC_ALL=C; [ "${#1}" -eq )sh";
-                remote += std::to_string(body.size() + 1);
-                remote += R"sh( ]) || exit 125
+                    remote += std::to_string(body.size() + 1);
+                    remote += R"sh( ]) || exit 125
 exec </dev/null
 printf . >&5 || exit 125
 exec 5>&-
-)sh";
-                if (j.python_script) {
-                    // The shell's printf streams the source without adding it to
-                    // exec's arguments. Python consumes the pipe to EOF before running.
-                    remote += R"sh(printf %s "${1%.}" | (shift; exec python3 - "$@"))sh";
-                } else {
-                    remote += R"sh(eval "shift
-${1%.}")sh";
+eval "shift
+${1%.}"' '/bin/sh')sh";
                 }
-                remote += "' '/bin/sh'";
             }
             append_args(remote, j.argv);
             if (remote.size() >= 128 * 1024)

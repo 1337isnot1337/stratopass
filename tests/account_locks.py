@@ -48,9 +48,15 @@ with tempfile.TemporaryDirectory(dir="/tmp") as tmp, socket.socket(socket.AF_UNI
         assert result.returncode == code, result
         return result.stdout
 
-    def check_state(expected):
-        account = json.loads(invoke("accounts", "--json"))["edge"]
-        assert account["state"] == expected and account["busy"] == (expected == "busy"), account
+    def check_state(expected, **aliases):
+        inventory = json.loads(invoke("accounts", "--json"))
+        aliases["edge"] = (expected, expected == "busy")
+        for name, (state, busy) in aliases.items():
+            account = inventory[name]
+            assert account["state"] == state and account["busy"] is busy, account
+
+    def set_quota(entries):
+        adapter.write_text("#!/bin/sh\necho '" + json.dumps(entries) + "'\n")
 
     def set_locks(directory):
         directory.mkdir(mode=0o700)
@@ -85,13 +91,15 @@ with tempfile.TemporaryDirectory(dir="/tmp") as tmp, socket.socket(socket.AF_UNI
                     original = env["STRATO_ACCOUNTS"]
                     for registry in (original, str(other)):
                         env["STRATO_ACCOUNTS"] = registry
-                        inventory = json.loads(invoke("accounts", "--json"))
-                        assert inventory["alias"]["state"] == "busy", inventory
-                        assert inventory["separate"]["state"] == "ready", inventory
+                        check_state("busy", alias=("busy", True), separate=("ready", False))
                         blocked = json.loads(invoke("run", "--json", "--account", "alias",
                                                     "--", "probe", code=125))
                         assert blocked["state"] == "blocked" and blocked["exit"] is None, blocked
                     env["STRATO_ACCOUNTS"] = original
+                    # Missing quota must not inherit the busy peer's data or hide its lock.
+                    set_quota(dict(edge=rows["edge"], separate=dict(rows["separate"], age_s=901)))
+                    check_state("busy", alias=("unavailable", True), separate=("stale", False))
+                    set_quota(rows)
                 assert calls.read_bytes() == b"x"
                 check_state("busy")
             finally:
@@ -108,12 +116,10 @@ with tempfile.TemporaryDirectory(dir="/tmp") as tmp, socket.socket(socket.AF_UNI
     invoke("accounts", "add", "edge", "--provider", "ssh", "--bin", ssh, "-w", "my-host")
     check_worker()
 
-    # The adapter always reports spare capacity. Moving its shared lock must
-    # leave the same alias busy until the original worker finishes.
+    # Moving the shared lock must leave the alias busy even with spare capacity.
     adapter = root / "quota"
-    adapter.write_text("""#!/bin/sh
-echo '{"edge":{"state":"ready","busy":false,"age_s":1,"remaining_pct":{"weekly":50}}}'
-""")
+    ready = dict(state="ready", age_s=1, busy=False, remaining_pct={"weekly": 50})
+    set_quota(dict(edge=ready))
     adapter.chmod(0o700)
     set_locks(root / "old locks")
     check_worker(root / "new locks")
@@ -123,9 +129,8 @@ echo '{"edge":{"state":"ready","busy":false,"age_s":1,"remaining_pct":{"weekly":
     for name, digit in (("edge", "a"), ("alias", "A"), ("separate", "b")):
         if name != "edge":
             invoke("accounts", "add", name, "--provider", "ssh", "--bin", ssh, "-w", "my-host")
-        rows[name] = dict(state="ready", age_s=1, busy=False, remaining_pct={"weekly": 50},
-                          identity=digit * 64)
-    adapter.write_text("#!/bin/sh\necho '" + json.dumps(rows) + "'\n")
+        rows[name] = dict(ready, identity=digit * 64)
+    set_quota(rows)
     invoke("accounts", "quota", adapter, "--pin")
     other = root / "other" / "accounts.json"
     other.parent.mkdir(mode=0o700)

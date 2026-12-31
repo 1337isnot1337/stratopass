@@ -1,14 +1,15 @@
 """Compare baseline and candidate list output offline on Linux.
 
-Check both full listings and the candidate's ten newest rows byte for byte.
+Check full JSON listings and the candidate's ten newest rows byte for byte.
 Discard one warmup per command, then rotate the order over three rounds.
 GNU time measures CLI peak RSS. Deltas subtract the baseline's full-list peak.
 Wall time, user plus system CPU time and logical read bytes (rchar) cover
 both the CLI and its GNU time launcher.
 Report null if procfs does not expose rchar. Require exact output and more
-than 99% fewer bytes for the limited listing. With --large, use a baseline
-that buffers the full JSON (e.g. v0.3.1). Require at least 8 MiB lower median
-peak RSS for the same full listing with 4 KiB diagnostics on every job.
+than 99% fewer bytes for the limited listing. With --large, also check full
+text listings against a baseline that retains diagnostics and buffers JSON
+(e.g. v0.3.1). Require at least 8 MiB lower median peak RSS for each full
+listing format with 4 KiB diagnostics on every job.
 """
 
 import argparse
@@ -54,6 +55,11 @@ def listing(rows):
     return json.dumps(rows, sort_keys=True, separators=(",", ":")).encode("ascii") + b"\n"
 
 
+def text_listing(rows):
+    return "".join(f"{row['id']}\t{row['provider']}\t{row['state']}\t{row['exit']}\n"
+                   for row in rows).encode("ascii")
+
+
 def rchar():
     try:
         data = Path("/proc/self/io").read_bytes()
@@ -85,7 +91,8 @@ def measure(args, env, expected):
         out.seek(0)
         output = out.read()
         if output != expected:
-            raise HistoryError("list output differs from the expected newest-first JSON")
+            format_name = "JSON" if "--json" in args else "text"
+            raise HistoryError(f"list output differs from the expected newest-first {format_name}")
         return wall_ms, (usage.ru_utime + usage.ru_stime) * 1000, int(metrics.read_text()), len(output), reads
 
 
@@ -112,6 +119,12 @@ def compare(baseline, candidate, large=False):
             ("candidate_unbounded", [candidate, "list", "--json"], full_json),
             ("candidate_limited", [candidate, "list", "--limit", str(LIMIT), "--json"], listing(history[:LIMIT])),
         ]
+        if large:
+            full_text = text_listing(history)
+            cases.extend([
+                ("baseline_text", [baseline, "list"], full_text),
+                ("candidate_text", [candidate, "list"], full_text),
+            ])
         samples = {name: [] for name, _, _ in cases}
         for trial in range(SAMPLES + 1):
             for name, args, expected in cases:
@@ -133,10 +146,13 @@ def compare(baseline, candidate, large=False):
                   passed=100 * limited < full)
     if large:
         # The diagnostics alone occupy 19.5 MiB. Allow for allocator and runner variation.
-        saved = (report["baseline_unbounded"]["median_peak_rss_kib"] -
-                 report["candidate_unbounded"]["median_peak_rss_kib"])
-        report.update(message_bytes_per_job=MESSAGE_BYTES, full_median_peak_rss_saved_kib=saved,
-                      minimum_savings_kib=MIN_SAVINGS_KIB, passed=report["passed"] and saved >= MIN_SAVINGS_KIB)
+        json_saved = (report["baseline_unbounded"]["median_peak_rss_kib"] -
+                      report["candidate_unbounded"]["median_peak_rss_kib"])
+        text_saved = (report["baseline_text"]["median_peak_rss_kib"] -
+                      report["candidate_text"]["median_peak_rss_kib"])
+        report.update(message_bytes_per_job=MESSAGE_BYTES, full_median_peak_rss_saved_kib=json_saved,
+                      text_median_peak_rss_saved_kib=text_saved, minimum_savings_kib=MIN_SAVINGS_KIB,
+                      passed=report["passed"] and min(json_saved, text_saved) >= MIN_SAVINGS_KIB)
     return report
 
 
