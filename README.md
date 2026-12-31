@@ -13,6 +13,16 @@
   <a href="https://github.com/1337isnot1337/stratopass/blob/main/docs/reference.md#install"><img src="https://img.shields.io/badge/Linux%20%C2%B7%20macOS%20%C2%B7%20Windows-187ddc?style=flat-square" alt="Linux, macOS and Windows"></a>
 </p>
 
+<p align="center">
+  <a href="https://itsdavis.com/stratopass/">
+    <picture>
+      <source media="(prefers-reduced-motion: reduce)" srcset="https://itsdavis.com/stratopass/poster.webp">
+      <img src="https://itsdavis.com/stratopass/StratoPass.webp" width="900" alt="Watch StratoPass run 4,096 C++ checks in a Gemini workspace and return the result to the terminal.">
+    </picture>
+  </a><br>
+  <a href="https://itsdavis.com/stratopass/">Watch with sound · 0:32</a>
+</p>
+
 Your coding agent gets stdout, stderr and the exit code. With SSH enabled on a Codex workspace, each command runs directly, with no extra model call.
 
 ## Set up
