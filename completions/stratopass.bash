@@ -194,6 +194,9 @@ _stratopass() {
                 if [[ $cmd == logs || $cmd == wait || $cmd == result ]]; then
                     [[ $prev =~ ^[0-9a-f]{16}$ && ${#COMP_WORDS[@]} -le 4 ]] || return 0
                     words+=' --tail'
+                    if [[ $cmd == result ]]; then
+                        words+=' --require-complete'
+                    fi
                 fi
                 ;;
             *) return 0 ;;

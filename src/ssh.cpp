@@ -182,7 +182,7 @@ Outcome run_ssh(const Job &j, const Save &save) {
             if (!fs::is_regular_file(bin, ec)) return {"blocked", {}, "SSH executable unavailable"};
         }
 #endif
-        if (fs::exists(p.cancel_file)) return {"unknown", {}, "SSH cancelled before launch"};
+        if (fs::exists(p.cancel_file)) return {"cancelled", 130, "SSH cancelled before launch"};
 
         std::string remote;
         if (j.capture) {
@@ -244,6 +244,8 @@ ${1%.}"' '/bin/sh')sh";
         }
         p.args.push_back(std::move(remote));
         save({{"state", "submitting"}});
+        // Cancellation may arrive during preparation. After execute starts, dispatch is uncertain.
+        if (fs::exists(p.cancel_file)) return {"cancelled", 130, "SSH cancelled before launch"};
     } catch (const std::exception &e) {
         return {"blocked", {}, e.what()};
     }

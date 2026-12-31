@@ -61,6 +61,7 @@ sys.stderr.buffer.write(os.path.basename(os.getcwd()).encode("utf-8"))
     assert invoke("run", *utf8_command) == utf8_streams
     utf8_job = metadata("submit", "--json", *utf8_command)
     assert invoke("wait", utf8_job["id"]) == utf8_streams
+    assert invoke("result", utf8_job["id"], "--require-complete") == utf8_streams
 
     # LF, CRLF and Ctrl-Z must survive the Windows CRT and log replay verbatim.
     binary = r"""
@@ -76,6 +77,24 @@ sys.exit(7)
     assert (status["id"], status["state"], status["exit"]) == (job["id"], "failed", 7), status
     assert invoke("result", job["id"], code=7) == streams
     assert invoke("logs", job["id"]) == streams
+
+    # Strict replay must validate both streams before writing any program bytes.
+    complete = ("result", job["id"], "--require-complete")
+    assert invoke(*complete, code=7) == streams
+    out, err = invoke(*complete, "--json", code=125)
+    assert not out and err, (out, err)
+    meta = store / "jobs" / job["id"] / "meta.json"
+    for stdout_dropped, stderr_dropped in ((1, 0), (0, 1)):
+        saved = dict(job, stdout_dropped=stdout_dropped, stderr_dropped=stderr_dropped)
+        meta.write_text(json.dumps(saved), encoding="utf-8")
+        out, err = invoke(*complete, code=125)
+        assert not out and streams[1] not in err, (out, err)
+        assert invoke("result", job["id"], code=7) == streams
+
+    # Use the successful job with untouched metadata to isolate a missing second file.
+    (store / "jobs" / utf8_job["id"] / "stderr").unlink()
+    out, err = invoke("result", utf8_job["id"], "--require-complete", code=125)
+    assert not out and err, (out, err)
 
     # The detached worker must retain its lock after the submitter closes its
     # handles. Check both process exit propagation and byte-for-byte replay.

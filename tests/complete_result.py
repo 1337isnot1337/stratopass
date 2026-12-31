@@ -1,0 +1,75 @@
+"""Require a complete saved result before replaying either stream."""
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+
+
+binary = Path(sys.argv[1]).resolve(strict=True)
+
+with tempfile.TemporaryDirectory(prefix="stratopass complete ") as tmp:
+    root = Path(tmp).resolve()
+    store = root / "state"
+    env = {key: os.environ[key] for key in ("LD_LIBRARY_PATH", "DYLD_LIBRARY_PATH") if key in os.environ}
+    env.update(HOME=str(root), PATH=str(root), STRATO_STATE=str(store))
+
+    def cli(*args, expected):
+        result = subprocess.run([binary, *args], cwd=root, env=env, timeout=5,
+                                stdin=subprocess.DEVNULL, capture_output=True)
+        assert result.returncode == expected, (args, result.returncode, result.stderr[:160])
+        return result
+
+    out, err = b"output\x00\xff\n", b"diagnostic\x80\x00\n"
+    child = f"import os; os.write(1, {out!r}); os.write(2, {err!r}); raise SystemExit(23)"
+    run = cli("run", "--provider", "local", "--json", "--", sys.executable, "-I", "-S", "-c",
+              child, expected=23)
+    job = json.loads(run.stdout)
+    assert (job["state"], job["exit"]) == ("failed", 23), job
+    meta = store / "jobs" / job["id"] / "meta.json"
+
+    def replay(*options, streams=(out, err)):
+        result = cli("result", job["id"], *options, expected=23)
+        assert (result.stdout, result.stderr) == streams, result
+
+    def reject(*options):
+        result = cli("result", job["id"], "--require-complete", *options, expected=125)
+        assert not result.stdout and result.stderr and err not in result.stderr, result
+
+    # Local jobs omit both counts. A receipt can record explicit zeros instead.
+    replay("--require-complete")
+    reject("--json")
+    reject("--tail", "1")
+    meta.write_text(json.dumps(dict(job, stdout_dropped=0, stderr_dropped=0)))
+    replay("--require-complete")
+
+    # Missing stderr bytes must prevent even the first byte of stdout from escaping.
+    for stdout_dropped, stderr_dropped in ((1, 0), (0, 1), (2**32, 2**32)):
+        saved = json.dumps(dict(job, stdout_dropped=stdout_dropped, stderr_dropped=stderr_dropped))
+        meta.write_text(saved)
+        reject()
+        assert meta.read_text() == saved
+        replay()
+
+    # An interrupted prune may leave both logs on disk despite the marker.
+    meta.write_text(json.dumps(dict(job, state="done", exit=0, logs_pruned=True)))
+    reject()
+    meta.write_text(json.dumps(job))
+
+    # Validate stderr before replaying the nonempty stdout, even for a FIFO.
+    stdout, stderr = meta.parent / "stdout", meta.parent / "stderr"
+    stderr.unlink()
+    reject()
+    stderr.symlink_to(stdout)
+    reject()
+    stderr.unlink()
+    os.mkfifo(stderr)
+    reject()
+    stderr.unlink()
+
+    # Empty regular files are complete and preserve the original program exit.
+    stderr.touch()
+    replay("--require-complete", streams=(out, b""))
+    stdout.write_bytes(b"")
+    replay("--require-complete", streams=(b"", b""))

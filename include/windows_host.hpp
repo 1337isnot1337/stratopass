@@ -164,51 +164,59 @@ struct Lock : windows_host::Handle {
     }
 };
 
-inline void replay(const fs::path &path, int dest, int tail) {
+struct LogStream {
     windows_host::Handle file;
-    file.handle = ::CreateFileW(path.c_str(), GENERIC_READ,
-                                FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
-                                OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
-    if (file.handle == INVALID_HANDLE_VALUE) {
-        const DWORD error = ::GetLastError();
-        if (error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND) return;
-        throw std::runtime_error("cannot open job log");
-    }
-    const auto info = windows_host::inspect_handle(file.handle);
-    // WriteFile bypasses CRT text translation on stdout and stderr.
-    const auto output = reinterpret_cast<HANDLE>(::_get_osfhandle(dest));
-    if (::GetFileType(output) == FILE_TYPE_DISK) {
-        BY_HANDLE_FILE_INFORMATION target{};
-        if (!::GetFileInformationByHandle(output, &target))
-            throw std::runtime_error("cannot identify output file");
-        if (info.dwVolumeSerialNumber == target.dwVolumeSerialNumber &&
-            info.nFileIndexHigh == target.nFileIndexHigh && info.nFileIndexLow == target.nFileIndexLow)
-            throw std::runtime_error("cannot replay a log onto itself");
-    }
-    const std::uint64_t size = (std::uint64_t(info.nFileSizeHigh) << 32) | info.nFileSizeLow;
-    auto left = tail < 0 ? size : std::min(size, static_cast<std::uint64_t>(tail));
-    if (!left) return;
-    if (left < size) {
-        LARGE_INTEGER offset{};
-        offset.QuadPart = static_cast<LONGLONG>(size - left);
-        if (!::SetFilePointerEx(file.handle, offset, nullptr, FILE_BEGIN))
-            throw std::runtime_error("cannot seek job log");
-    }
-    std::array<char, 65536> buffer{};
-    while (left) {
-        const DWORD count = static_cast<DWORD>(std::min<std::uint64_t>(left, buffer.size()));
-        DWORD n = 0;
-        if (!::ReadFile(file.handle, buffer.data(), count, &n, nullptr))
-            throw std::runtime_error("cannot read job log");
-        if (!n) break;
-        left -= n;
-        for (DWORD offset = 0; offset < n;) {
-            DWORD sent = 0;
-            if (!::WriteFile(output, buffer.data() + offset, n - offset, &sent, nullptr) || !sent)
-                throw std::runtime_error("cannot write job output");
-            offset += sent;
+    HANDLE output = INVALID_HANDLE_VALUE;
+    std::uint64_t left = 0;
+
+    void open(const fs::path &path, int dest, int tail, bool strict) {
+        file.handle = ::CreateFileW(path.c_str(), GENERIC_READ,
+                                    FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
+                                    OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+        if (file.handle == INVALID_HANDLE_VALUE) {
+            const DWORD error = ::GetLastError();
+            if (!strict && (error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND)) return;
+            throw std::runtime_error("cannot open job log");
+        }
+        const auto info = windows_host::inspect_handle(file.handle);
+        // WriteFile bypasses CRT text translation on stdout and stderr.
+        output = reinterpret_cast<HANDLE>(::_get_osfhandle(dest));
+        if (::GetFileType(output) == FILE_TYPE_DISK) {
+            BY_HANDLE_FILE_INFORMATION target{};
+            if (!::GetFileInformationByHandle(output, &target))
+                throw std::runtime_error("cannot identify output file");
+            if (info.dwVolumeSerialNumber == target.dwVolumeSerialNumber &&
+                info.nFileIndexHigh == target.nFileIndexHigh && info.nFileIndexLow == target.nFileIndexLow)
+                throw std::runtime_error("cannot replay a log onto itself");
+        }
+        const std::uint64_t size = (std::uint64_t(info.nFileSizeHigh) << 32) | info.nFileSizeLow;
+        left = tail < 0 ? size : std::min(size, static_cast<std::uint64_t>(tail));
+        if (!left) return;
+        if (left < size) {
+            LARGE_INTEGER offset{};
+            offset.QuadPart = static_cast<LONGLONG>(size - left);
+            if (!::SetFilePointerEx(file.handle, offset, nullptr, FILE_BEGIN))
+                throw std::runtime_error("cannot seek job log");
         }
     }
-}
+
+    void send() {
+        std::array<char, 65536> buffer{};
+        while (left) {
+            const DWORD count = static_cast<DWORD>(std::min<std::uint64_t>(left, buffer.size()));
+            DWORD n = 0;
+            if (!::ReadFile(file.handle, buffer.data(), count, &n, nullptr))
+                throw std::runtime_error("cannot read job log");
+            if (!n) throw std::runtime_error("job log shortened during replay");
+            left -= n;
+            for (DWORD offset = 0; offset < n;) {
+                DWORD sent = 0;
+                if (!::WriteFile(output, buffer.data() + offset, n - offset, &sent, nullptr) || !sent)
+                    throw std::runtime_error("cannot write job output");
+                offset += sent;
+            }
+        }
+    }
+};
 } // namespace sf
 #endif

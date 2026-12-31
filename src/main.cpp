@@ -58,6 +58,7 @@ constexpr auto usage = R"(StratoPass 0.3.3  |  Run programs on cloud workspaces 
   stratopass run|submit [options] --script FILE [-- ARG ...]
   stratopass status|cancel ID [--json]
   stratopass wait|result|logs ID [--tail BYTES|--json]
+  stratopass result ID --require-complete
   stratopass collect ID FILE [--json]     use - for standard input
   stratopass push|pull (-w SSH_ALIAS | --account NAME) SOURCE DEST
   stratopass doctor|stats [--json]
@@ -456,49 +457,58 @@ json history() {
 }
 
 #ifndef _WIN32
-void replay(const fs::path &path, int dest, int tail) {
-    int fd = ::open(path.c_str(), O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK);
-    if (fd < 0 && errno == ENOENT) return;
-    struct stat info{};
-    if (fd < 0) throw Error("cannot open job log");
-    struct Close {
-        int fd;
-        ~Close() { ::close(fd); }
-    } close{fd};
-    if (::fstat(fd, &info) || !S_ISREG(info.st_mode)) throw Error("cannot open job log");
-    struct stat target{};
-    if (!::fstat(dest, &target) && info.st_dev == target.st_dev && info.st_ino == target.st_ino)
-        throw Error("cannot replay a log onto itself");
-    off_t left = info.st_size;
-    if (tail >= 0 && left > tail) {
-        if (::lseek(fd, left - tail, SEEK_SET) < 0) throw Error("cannot seek job log");
-        left = tail;
-    }
-    std::array<char, 65536> buf;
-    while (left > 0) {
-        auto n = ::read(fd, buf.data(), std::min<off_t>(buf.size(), left));
-        if (n < 0 && errno == EINTR) continue;
-        if (n < 0) throw Error("cannot read job log");
-        if (n == 0) break;
-        left -= n;
-        for (ssize_t i = 0; i < n;) {
-            auto sent = ::write(dest, buf.data() + i, n - i);
-            if (sent < 0 && errno == EINTR) continue;
-            if (sent <= 0) throw Error("cannot write job output");
-            i += sent;
+struct LogStream {
+    int fd = -1, dest = -1;
+    off_t left = 0;
+    LogStream() = default;
+    LogStream(const LogStream &) = delete;
+    LogStream &operator=(const LogStream &) = delete;
+    ~LogStream() { if (fd >= 0) ::close(fd); }
+
+    void open(const fs::path &path, int destination, int tail, bool strict) {
+        dest = destination;
+        fd = ::open(path.c_str(), O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK);
+        if (fd < 0 && !strict && errno == ENOENT) return;
+        if (fd < 0) throw Error("cannot open job log");
+        struct stat info{};
+        if (::fstat(fd, &info) || !S_ISREG(info.st_mode)) throw Error("cannot open job log");
+        struct stat target{};
+        if (!::fstat(dest, &target) && info.st_dev == target.st_dev && info.st_ino == target.st_ino)
+            throw Error("cannot replay a log onto itself");
+        left = info.st_size;
+        if (tail >= 0 && left > tail) {
+            if (::lseek(fd, left - tail, SEEK_SET) < 0) throw Error("cannot seek job log");
+            left = tail;
         }
     }
-}
+
+    void send() {
+        std::array<char, 65536> buf;
+        while (left > 0) {
+            auto n = ::read(fd, buf.data(), std::min<off_t>(buf.size(), left));
+            if (n < 0 && errno == EINTR) continue;
+            if (n < 0) throw Error("cannot read job log");
+            if (n == 0) throw Error("job log shortened during replay");
+            left -= n;
+            for (ssize_t i = 0; i < n;) {
+                auto sent = ::write(dest, buf.data() + i, n - i);
+                if (sent < 0 && errno == EINTR) continue;
+                if (sent <= 0) throw Error("cannot write job output");
+                i += sent;
+            }
+        }
+    }
+};
 
 #endif
 int report(const fs::path &dir, const json &m, bool machine, bool logs = false, bool previous = false,
-           int tail = -1) {
+           int tail = -1, bool strict = false) {
     if (machine)
         std::cout << m.dump() << '\n';
     else {
         if (logs || m.at("exit").is_number()) {
             std::unique_ptr<Lock> replay_lock;
-            if (previous && m.at("state") == "done") {
+            if (previous && (strict || m.at("state") == "done")) {
                 // Hold the same lock as prune across both streams. A just-finished
                 // worker may be publishing its exit before releasing the lock.
                 for (int i = 0;; ++i) {
@@ -507,11 +517,29 @@ int report(const fs::path &dir, const json &m, bool machine, bool logs = false, 
                     if (i == 10) throw Error("job logs busy; retry result");
                     std::this_thread::sleep_for(10ms);
                 }
-                if (metadata(dir).value("logs_pruned", false)) throw Error("job logs were pruned");
+                const auto saved = metadata(dir);
+                if (saved.value("logs_pruned", false)) throw Error("job logs were pruned");
+                if (strict) {
+                    const auto &provider = saved.at("provider");
+                    const bool counts = saved.value("capture", false) ||
+                                        (provider != "local" && provider != "ssh" && provider != "codex");
+                    for (const auto *key : {"stdout_dropped", "stderr_dropped"}) {
+                        const auto field = saved.find(key);
+                        if (field == saved.end() ? counts : !field->is_number_unsigned() || *field != 0)
+                            throw Error("complete job output unavailable");
+                    }
+                }
             }
-            replay(dir / "stdout", STDOUT_FILENO, tail);
-            replay(dir / "stderr", STDERR_FILENO, tail);
-            if (previous && logs && !replay_lock && metadata(dir).value("logs_pruned", false))
+            // Snapshot both lengths and pin both files before emitting bytes.
+            // A slow consumer should not block pruning of a finished job.
+            LogStream out, err;
+            out.open(dir / "stdout", STDOUT_FILENO, tail, strict);
+            err.open(dir / "stderr", STDERR_FILENO, tail, strict);
+            const bool recheck = previous && logs && !replay_lock;
+            replay_lock.reset();
+            out.send();
+            err.send();
+            if (recheck && metadata(dir).value("logs_pruned", false))
                 throw Error("job logs were pruned");
         }
         if (!logs && !m.at("exit").is_number()) {
@@ -825,6 +853,11 @@ int command(const std::string &action, Args args) {
     }
     const std::set<std::string> verbs{"wait", "status", "logs", "result", "cancel", "collect"};
     if (!verbs.contains(action)) throw Error("unknown command, see --help");
+    const bool strict = action == "result" && args.size() == 2 && args[1] == "--require-complete";
+    if (strict) {
+        if (machine) throw Error("--require-complete replays raw output and cannot be combined with --json");
+        args.resize(1);
+    }
     int tail = -1;
     if ((action == "logs" || action == "wait" || action == "result") &&
         args.size() == 3 && args[1] == "--tail") {
@@ -884,7 +917,7 @@ int command(const std::string &action, Args args) {
         m["manual"] = true;
         finish(dir, m, outcome);
     }
-    return report(dir, m, machine, action == "logs", true, tail);
+    return report(dir, m, machine, action == "logs", true, tail, strict);
 }
 } // namespace
 } // namespace sf

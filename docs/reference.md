@@ -121,6 +121,8 @@ stratopass stats --json
 
 For long builds, `stratopass wait JOB_ID --tail 512` waits for completion, prints the last 512 bytes of each saved stream and returns the program exit code. Use `result JOB_ID --tail 512` to replay a finished job or `logs JOB_ID --tail 512` for a snapshot without waiting. This leaves the files intact. Choose 0 to 1,048,576 bytes. A cut can split a UTF-8 character. Use `--json` separately for metadata. To reduce network traffic, choose `--capture` when starting an SSH job.
 
+For a parser that needs both complete streams, use `stratopass result JOB_ID --require-complete`. It checks both saved files before replay. It returns 125 if output was dropped, pruned or missing. A complete result keeps the original program exit code, even a nonzero one. This check cannot detect edits made outside StratoPass. Use it without `--tail` or `--json`.
+
 `run --json` prints metadata and still returns the program status. A nonzero program exit is `failed`. A deadline normally returns 124. The Codex agent adapter allows up to 120 extra seconds for VM startup and receipt delivery. Status 125 can also indicate a CLI problem. Check the JSON state to distinguish a program that exited 125 from an unconfirmed run. A `blocked` run stopped before dispatch. An `unknown` run may have executed. Check the original workspace before retrying. When Codex explicitly reports a decline, health shows `reason=provider_declined`. The `health --json` field `reason_counts.provider_declined` includes all such jobs in the reporting window, even those outside the ten most recent failures. The job stays `unknown` without a verified result. Honor refusals and do not retry automatically.
 
 ### Claude results

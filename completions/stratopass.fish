@@ -180,6 +180,7 @@ complete -c stratopass -n '__stratopass_command collect; and test (count (comman
 complete -c stratopass -n '__stratopass_command status cancel; and test (count (commandline -opc)) -eq 3' -l json -d 'Print JSON'
 set -l logs "__stratopass_command logs wait result; and test (count (commandline -opc)) -eq 3; and string match -qr '^[0-9a-f]{16}\$' -- (commandline -opc)[3]"
 complete -c stratopass -n "$logs" -l json -d 'Print JSON'
+complete -c stratopass -n "$logs; and __stratopass_command result" -l require-complete -d 'Reject incomplete saved output'
 complete -c stratopass -n "$logs" -l tail -x -d 'Replay the last N bytes of each stream (0 to 1048576)'
 
 # Avoid invoking completions for the wrapped program, which may query a provider.
