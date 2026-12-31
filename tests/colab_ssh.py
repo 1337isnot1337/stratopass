@@ -46,10 +46,18 @@ def check(mode, state=None, code=None):
         args = [cli, "run", "--provider", "colab-ssh", "--cwd", "work dir", "--tail", "8"]
         if mode != "unnamed":
             args += ["-w", "--rm" if mode == "invalid" else "bench-1"]
+        source = None
         if mode == "script":
             # Larger than the OS per-argument limit. The transport must stream it.
             (root / "test.sh").write_text("#" + "x" * 150000 + '\nprintf "%s" "$1"\n')
             args += ["--script", "test.sh", "--", "$HOME *"]
+        elif mode == "python":
+            args += ["--python", "-", "--", "", "$HOME *", "--rm", "it's\nliteral"]
+            source = br"""import sys
+if sys.argv[1:] != ["", "$HOME *", "--rm", "it's\nliteral"] or sys.stdin.buffer.read(1) != b"":
+    sys.exit(91)
+sys.stdout.write(sys.argv[2])
+"""
         else:
             args += ["--", "python3", "-c", r"""
 import os, sys
@@ -59,7 +67,7 @@ sys.stdout.buffer.write(b'abc1234567\x00')
 sys.stderr.buffer.write(b'err\xff')
 sys.exit(255)
 """, "", "$HOME", "two words", "--rm", "it's\nliteral"]
-        result = subprocess.run(args, env=env, cwd=root, capture_output=True, timeout=12)
+        result = subprocess.run(args, input=source, env=env, cwd=root, capture_output=True, timeout=12)
         calls = root / "calls"
         if state is None:
             assert result.returncode and not calls.exists(), (mode, result)
@@ -75,7 +83,7 @@ sys.exit(255)
         assert result.returncode == code, (mode, result)
         [receipt] = store.rglob("receipt.json")
         out, err = receipt.with_name("stdout"), receipt.with_name("stderr")
-        if mode == "script":
+        if mode in ("script", "python"):
             assert out.read_bytes() == b"$HOME *" and not err.read_bytes()
         else:
             assert out.read_bytes() == b"1234567\x00" and err.read_bytes() == b"err\xff"
@@ -90,3 +98,4 @@ check("wrong-job", "unknown")
 check("normal", "failed", 255)
 check("late-failure", "failed", 255)
 check("script", "done", 0)
+check("python", "done", 0)

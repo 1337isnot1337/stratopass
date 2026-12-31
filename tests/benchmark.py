@@ -9,7 +9,9 @@ from unittest.mock import patch
 
 
 benchmark = Path(__file__).resolve().parents[1] / "benchmarks" / "verify.py"
-main = runpy.run_path(str(benchmark))["main"]
+verify = runpy.run_path(str(benchmark))
+main = verify["main"]
+python_case = verify["STDIN_PYTHON"]
 
 
 def job(name, code=0, state=None, **metadata):
@@ -45,6 +47,10 @@ def report(provider, limit, responses, *, repeat=1, success=False, names=(), cap
                 assert args[args.index(option) + 1] == str(capture), args
             if names == ("both-streams-2300",):
                 assert args[-2:] == ["--script", "-"] and call.kwargs["input"], args
+            if names == (python_case.name,):
+                assert args[args.index("--provider") + 1] == "local", args
+                assert args[args.index("--python"):] == python_case.args, args
+                assert call.kwargs["input"] == python_case.stdin and "stdin" not in call.kwargs
             job_id = json.loads(response.stdout)["id"]
         else:
             assert args == ["fake-stratopass", "logs", job_id]
@@ -107,6 +113,14 @@ result = report("codex-agent", 3, [
     job("d", 23), logs(b"before", b"error"),
 ], success=True, names=("ascii", "binary", "nonzero"))
 assert [row["case"] for row in result["results"]] == ["ascii", "binary", "nonzero"]
+
+# Use the probe's own payload and expected streams. Only mock the CLI boundary.
+assert isinstance(python_case.stdin, bytes) and python_case.stdin
+assert python_case.args[:3] == ["--python", "-", "--"] and python_case.args[3:]
+result = report("local", 1, [job("py", python_case.code), logs(python_case.stdout, python_case.stderr)],
+                success=True, names=("stdin-python",))
+[row] = result["results"]
+assert row["case"] == "stdin-python" and row["exit"] == python_case.code and not row["mismatches"], row
 
 # Resolve a named provider offline. Never print the alias or choose a fallback.
 output = StringIO()

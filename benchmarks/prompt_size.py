@@ -3,6 +3,8 @@
 First use can download the tokenizer vocabulary. The default sample measures
 the hello request and expected receipt. Use --extended to compare repetitive
 and deterministic random ASCII arguments at four per-stream output limits.
+When supported, it also compares the same Python source via --python - and
+python3 -c, with the same expected hello receipt.
 Neither mode measures billing, server instructions, reasoning or tool traffic.
 """
 import argparse
@@ -22,7 +24,8 @@ LEGACY_STREAMS = (("stdout", "stdout_dropped"), ("stderr", "stderr_dropped"))
 COMPACT_STREAMS = (("o", "od"), ("e", "ed"))
 
 
-def sample(binary, argv=("/bin/sh", "-c", r"printf 'hello\n'"), stdout=b"hello\n", stderr=b"", tail=512):
+def sample(binary, argv=("/bin/sh", "-c", r"printf 'hello\n'"), stdout=b"hello\n", stderr=b"", tail=512,
+           *, python_stdin=None):
     with tempfile.TemporaryDirectory() as tmp:
         directory = Path(tmp)
         # Intercept the request with a local executable. No provider, login,
@@ -33,10 +36,12 @@ def sample(binary, argv=("/bin/sh", "-c", r"printf 'hello\n'"), stdout=b"hello\n
                         "pathlib.Path(__file__).with_name('prompt').write_bytes(sys.stdin.buffer.read())\n")
         fake.chmod(0o700)
         env = dict(PATH=tmp, HOME=tmp, STRATO_STATE=str(directory / "state"))
+        options = ["--python", "-"] if python_stdin is not None else []
         result = subprocess.run(
             [binary, "run", "--provider", "codex-agent", "--json", "--timeout", "120",
-             "--tail", str(tail), "--", *argv],
-            env=env, cwd=directory, stdin=subprocess.DEVNULL, capture_output=True, timeout=10)
+             "--tail", str(tail), *options, "--", *argv],
+            env=env, cwd=directory, input=python_stdin, capture_output=True, timeout=10,
+            stdin=subprocess.DEVNULL if python_stdin is None else None)
         if not result.stdout:
             raise RuntimeError("CLI rejected the sample before producing any job metadata")
         job = json.loads(result.stdout)
@@ -44,6 +49,8 @@ def sample(binary, argv=("/bin/sh", "-c", r"printf 'hello\n'"), stdout=b"hello\n
             raise RuntimeError("Unexpected Codex capture result")
         if job["tail"] != tail or job["argc"] != len(argv):
             raise RuntimeError("Captured job metadata does not match the sample")
+        if python_stdin is not None and not job.get("python_script"):
+            raise RuntimeError("Expected a Python script job")
         request = (directory / "prompt").read_text()
     # Normalize only the quoted job ID, leaving encoded input untouched.
     nonce = "0123456789abcdef"
@@ -97,13 +104,23 @@ def extended(binary):
                 "retained_bytes_per_stream": tail,
                 "dropped_bytes_per_stream": size - tail,
             }
-    return {"cases": cases}
+    report = {"cases": cases}
+    # Keep the original eight cases usable with releases predating --python.
+    usage = subprocess.check_output([binary, "--help"], env={}, stdin=subprocess.DEVNULL, timeout=10)
+    if b"--python" in usage.split():
+        source = b"print('hello')"
+        report["python_hello"] = {
+            "python3_c": count(*sample(binary, ("python3", "-c", source))),
+            "python_stdin": count(*sample(binary, (), python_stdin=source)),
+        }
+    return report
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary", type=Path)
-    parser.add_argument("--extended", action="store_true", help="compare repetitive and random ASCII data at four output limits")
+    parser.add_argument("--extended", action="store_true",
+                        help="compare output limits and Python input methods when supported")
     args = parser.parse_args()
     binary = args.binary.resolve()
     print(json.dumps(extended(binary) if args.extended else count(*sample(binary))))

@@ -20,6 +20,31 @@ std::string decoded_bytes(const std::string& input) {
     }
     return "b.b64decode('" + b64_encode(input) + "')";
 }
+
+// Python decodes -c as an argument. Let its file tokenizer handle a BOM or
+// an encoding declaration on either of the first two physical lines instead.
+bool inline_python(const std::string& body, bool utf8_checked) {
+    if (body.starts_with("\xef\xbb\xbf")) return false;
+    std::string_view lines = body;
+    for (int i = 0; i < 2; ++i) {
+        const auto end = lines.find_first_of("\r\n");
+        const auto line = lines.substr(0, end);
+        const auto first = line.find_first_not_of(" \t\f");
+        if (first != line.npos && line[first] == '#' &&
+            (line.find("coding:") != line.npos || line.find("coding=") != line.npos))
+            return false;
+        if (end == lines.npos) break;
+        lines.remove_prefix(end + (lines.substr(end, 2) == "\r\n" ? 2 : 1));
+    }
+    if (!utf8_checked) {
+        try {
+            (void)json(body).dump();
+        } catch (const json::type_error&) {
+            return false;
+        }
+    }
+    return true;
+}
 } // namespace
 
 // These bytes are sent to a VM on every request. Encode inputs separately
@@ -68,9 +93,12 @@ std::string python_source(const Job& j) {
         const auto& body = j.script_body ? *j.script_body : staged;
         const auto script = readable ? json(body).dump() + ".encode()" : decoded_bytes(body);
         // The VM may have no writable temporary directory. Small scripts fit
-        // in one exec argument. Keep stdin at EOF and $1 at the first user arg.
-        if (body.size() <= 96 * 1024) {
-            source += "a[:0]=['/bin/sh','-c','--'," + script + ",'stratopass']\n";
+        // in one exec argument. Python supplies '-c' as argv[0] itself.
+        if (body.size() <= 96 * 1024 && (!j.python_script || inline_python(body, readable))) {
+            if (j.python_script)
+                source += "a[:0]=['python3','-X','utf8','-c'," + script + "]\n";
+            else
+                source += "a[:0]=['/bin/sh','-c','--'," + script + ",'stratopass']\n";
         } else {
             // Avoid Linux's per-argument size limit for larger scripts.
             source += "body=" + script + R"py(
@@ -91,8 +119,8 @@ except (AttributeError,OSError):
  script.flush()
  path=script.name
 del body
-a[:0]=['/bin/sh',path]
 )py";
+            source += j.python_script ? "a[:0]=['python3',path]\n" : "a[:0]=['/bin/sh',path]\n";
             pass = ",pass_fds=fds";
         }
     }

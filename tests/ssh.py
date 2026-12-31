@@ -20,6 +20,7 @@ while [ "$#" -gt 0 ] && [ "$1" != -- ]; do
     shift
 done
 [ "$#" -eq 3 ] && [ "$2" = build ] || exit 90
+case "$3" in *private-python-source*) exit 92 ;; esac
 if [ -n "$DISCONNECT" ]; then
     echo 'connection lost' >&2
     exit "$DISCONNECT"
@@ -83,17 +84,22 @@ def ssh_env(root, disconnect=None):
 
 
 def check(argv, *, host="build", script=None, cwd=None, code=0, disconnect=None, profile=False,
-          stdin=None, truncate=False, stdout=b"", stderr=b""):
+          stdin=None, truncate=False, stdout=b"", stderr=b"", python=False, capture=None):
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
         store = root / "state"
         env = ssh_env(root, disconnect)
         args = [cli, "run", "--provider", "ssh", "-w", host]
+        option = "--python" if python else "--script"
+        if python:
+            (root / "remote" / "python3").symlink_to(sys.executable)
+        if capture is not None:
+            args.extend(["--capture", str(capture)])
         if script is not None:
             (root / "local script").write_text(script)
-            args.extend(["--script", "local script"])
+            args.extend([option, "local script"])
         if stdin is not None:
-            args.extend(["--script", "-"])
+            args.extend([option, "-"])
             env["CHECK_STDIN"] = "truncate" if truncate else "1"
         if cwd is not None:
             (root / "remote" / cwd).mkdir()
@@ -112,7 +118,7 @@ def check(argv, *, host="build", script=None, cwd=None, code=0, disconnect=None,
             assert result.returncode != 0, result
         else:
             assert result.returncode == code, result
-        if stdin is not None:
+        if stdin is not None and capture is None:
             assert (root / "received").read_bytes() == stdin, result
             if truncate:
                 assert (root / "truncated").read_bytes() == stdin.splitlines(keepends=True)[0]
@@ -122,6 +128,17 @@ def check(argv, *, host="build", script=None, cwd=None, code=0, disconnect=None,
         state = "unknown" if disconnect or truncate else "failed" if code else "done"
         assert job["state"] == state, job
         assert job["exit"] == (None if disconnect or truncate else code), job
+        if python:
+            assert job["python_script"] is True and job["script"] is True, job
+            assert b"private-python-source" not in listing.stdout + result.stdout + result.stderr
+        if capture is not None:
+            assert job["capture"] is True and job["tail"] == capture, job
+            assert job["stdout_dropped"] == max(0, len(stdout) - capture), job
+            assert job["stderr_dropped"] == max(0, len(stderr) - capture), job
+            stdout = stdout[-capture:] if capture else b""
+            stderr = stderr[-capture:] if capture else b""
+        if python and not truncate:
+            assert (result.stdout, result.stderr) == (stdout, stderr), result
         [out] = store.rglob("stdout")
         assert out.read_bytes() == stdout, result
         assert out.with_name("stderr").read_bytes() == stderr, result
@@ -179,6 +196,27 @@ check([], script="cat\nprintf '%s' reached\n", stdout=b"reached")
 check([], stdin=b"read line && exit 99\nprintf '%s' reached\n", stdout=b"reached")
 # A clean EOF after a complete command must fail before that command creates the marker.
 check([], stdin=b"printf partial > injected\nexit 0\n", truncate=True, code=125)
+
+# Python source must travel separately from both the login command and program arguments.
+python_script = "# private-python-source\n" + "#" * (160 * 1024) + r"""
+import os, sys
+assert sys.stdin.buffer.read() == b""
+sys.stdout.buffer.write(b"".join(os.fsencode(arg) + b"\0" for arg in sys.argv[1:]))
+sys.stderr.buffer.write(os.fsencode(os.path.basename(os.getcwd())) + b"\0\xff")
+sys.exit(255)
+"""
+python_args = ["-c", "--", "--python", *args]
+python_out = b"-c\0--\0--python\0" + expected
+python_err = directory.encode() + b"\0\xff"
+check(python_args, python=True, stdin=python_script.encode(), cwd=directory, code=255,
+      stdout=python_out, stderr=python_err)
+check(python_args, python=True, script=python_script, cwd=directory, code=255, capture=17,
+      stdout=python_out, stderr=python_err)
+# Distinguish a confirmed Python exit 125 from a short upload that must never run.
+check([], python=True, script='print("ran")\nraise SystemExit(125)', code=125, stdout=b"ran\n")
+check([], python=True, stdin=b'open("injected", "w").close()\nraise SystemExit(0)\n',
+      truncate=True, code=125)
+
 for code in (125, 254, 255):
     check([], stdin=f"printf .; printf err >&2; exit {code}".encode(), code=code,
           stdout=b".", stderr=b"err")

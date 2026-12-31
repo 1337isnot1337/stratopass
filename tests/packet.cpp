@@ -264,6 +264,33 @@ exit 125
     j.argv = {"large argument"};
     check(j, 0, "large argument", "");
 
+    auto python = j;
+    python.python_script = true;
+    python.script = (temp.path / "source with spaces").string();
+    python.argv = {"-c", "", "two words", "東京", "$(touch expanded)", "--"};
+    std::string python_out = "café\n";
+    for (const auto& arg : python.argv) python_out += arg + '\0';
+    const std::string program = R"py(
+import os, sys
+if os.read(0, 1):
+    sys.exit(91)
+sys.stdout.buffer.write("café\n".encode())
+for arg in sys.argv[1:]:
+    sys.stdout.buffer.write(os.fsencode(arg) + b'\0')
+print(len(payload), file=sys.stderr)
+sys.exit(23)
+)py";
+    python.id = "python-small";
+    python.provider = "codex-agent";
+    sf::atomic_write(python.script, "payload = 'x'" + program);
+    check(python, 23, python_out, "1\n");
+
+    python.id = "python-large";
+    python.provider = "gemini";
+    python.script_body = std::make_shared<const std::string>(
+        "payload = '" + std::string(200000, 'x') + "'" + program);
+    check(python, 23, python_out, "200000\n");
+
     j.id = "tails";
     j.script.clear();
     j.argv = {"python3", "-I", "-c", R"py(

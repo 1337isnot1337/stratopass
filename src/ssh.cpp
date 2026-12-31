@@ -223,7 +223,8 @@ Outcome run_ssh(const Job &j, const Save &save) {
             if (!j.script.empty()) {
                 if (!j.script_body) p.input = read_file(j.script, 1024 * 1024);
                 const auto& body = j.script_body ? *j.script_body : p.input;
-                if (body.find('\0') != std::string::npos) return {"blocked", {}, "NUL in shell script"};
+                if (body.find('\0') != std::string::npos)
+                    return {"blocked", {}, j.python_script ? "NUL in Python script" : "NUL in shell script"};
                 // SSH stdin may be a socket. Read the script before giving its
                 // commands EOF. A sentinel preserves final newlines. Only the
                 // script goes to the builtin, never the separately quoted argv.
@@ -235,8 +236,16 @@ case "$1" in *.) ;; *) exit 125 ;; esac
 exec </dev/null
 printf . >&5 || exit 125
 exec 5>&-
-eval "shift
-${1%.}"' '/bin/sh')sh";
+)sh";
+                if (j.python_script) {
+                    // The shell's printf streams the source without adding it to
+                    // exec's arguments. Python consumes the pipe to EOF before running.
+                    remote += R"sh(printf %s "${1%.}" | (shift; exec python3 - "$@"))sh";
+                } else {
+                    remote += R"sh(eval "shift
+${1%.}")sh";
+                }
+                remote += "' '/bin/sh'";
             }
             append_args(remote, j.argv);
             if (remote.size() >= 128 * 1024)

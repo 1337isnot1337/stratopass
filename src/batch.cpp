@@ -46,7 +46,7 @@ struct Scripts {
             return {};
         }
         auto body = read_file(source, 1024 * 1024);
-        if (body.find('\0') != body.npos) throw std::invalid_argument("NUL in shell script");
+        if (body.find('\0') != body.npos) throw std::invalid_argument("NUL in script");
         if (body.size() <= remaining) {
             remaining -= body.size();
             // A file truncated after stat can leave a large reservation.
@@ -157,8 +157,11 @@ int run_rows(json::array_t &rows, const BatchRun &run, bool dry, size_t jobs) {
             for (size_t i = 0; i < command.size() && command[i] != "--"; i += 2) {
                 if (command[i] == "--dry-run" || command[i] == "--json")
                     throw std::invalid_argument("use --dry-run and --json on batch only");
+                const bool script_option = command[i] == "--script" || command[i] == "--python";
+                if (script_option && script)
+                    throw std::invalid_argument("use only one --script or --python option");
                 if (i + 1 == command.size() || command[i + 1] == "--") break;
-                if (command[i] == "--script") {
+                if (script_option) {
                     if (command[i + 1] == "-")
                         throw std::invalid_argument("batch requires a script file (use ./- for a file named -)");
                     script = &command[i + 1];

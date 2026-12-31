@@ -46,6 +46,7 @@ assert "--teleport" not in sys.argv and "-p" not in sys.argv
 prompt = sys.argv[sys.argv.index("--cloud") + 1]
 assert "python3 -I -B stratopass_job.py" in prompt
 assert len(prompt) < 200 and "a $b" not in prompt and "caller-private" not in prompt
+assert all("private-python-source" not in arg for arg in sys.argv)
 assert "CLAUDE_CODE_REMOTE" not in os.environ and "ANTHROPIC_API_KEY" not in os.environ
 assert Path(git("rev-parse", "--show-toplevel")).samefile(Path.cwd())
 assert git("rev-list", "--count", "--all") == "1"
@@ -78,7 +79,7 @@ def receipt_digest(row):
 
 
 def check(ack, state, session=None, *, missing_git=False, method="claude.ai", logged_in=True,
-          large=False, ambiguous=False, submit_exit=0, pad_ack=False):
+          large=False, python_stdin=False, ambiguous=False, submit_exit=0, pad_ack=False):
     with tempfile.TemporaryDirectory() as path:
         root = Path(path)
         tools = root / "bin"
@@ -116,16 +117,28 @@ def check(ack, state, session=None, *, missing_git=False, method="claude.ai", lo
                                   input=data, capture_output=True)
 
         args = ["--", "/bin/echo", "a $b"]
+        data = ""
         if large:
             # This would exceed the per-argument Linux execve limit on 4 KiB pages.
             (root / "large.sh").write_text("#" + "x" * 180000 + "\necho 'a $b'\n")
             args = ["--script", "large.sh"]
+        elif python_stdin:
+            args = ["--python", "-", "--", "", "--json", "a $b\nPY\n$(echo expanded)"]
+            data = '''# private-python-source
+import sys
+literal = """a $b
+PY
+$(echo expanded)"""
+assert sys.argv[1:] == ["", "--json", literal]
+assert sys.stdin.buffer.read() == b""
+print(literal.splitlines()[0])
+'''
         env["SUBMIT_EXIT"] = str(submit_exit)
         if pad_ack:
             env["PAD_ACK"] = str(root / "ack-written")
         if session:
             env["VERIFY_GUARD"] = "1"
-        result = cli("run", "--provider", "claude", *args)
+        result = cli("run", "--provider", "claude", *args, data=data)
         assert result.returncode == 125 and not result.stdout, result
         listing = cli("list", "--json")
         assert listing.returncode == 0, listing
@@ -139,6 +152,12 @@ def check(ack, state, session=None, *, missing_git=False, method="claude.ai", lo
         else:
             [workspace] = calls.read_text().splitlines()
             assert not Path(workspace).exists()
+        if python_stdin:
+            assert job["script"] is True and job["python_script"] is True
+            directory = root / "state" / "jobs" / job["id"]
+            assert not (directory / "script").exists() and not (directory / "claude.owner").exists()
+            assert "private-python-source" not in listing.stdout + result.stderr
+            assert not any(b"private-python-source" in p.read_bytes() for p in directory.rglob("*") if p.is_file())
         assert not (root / ".git").exists() and not (root / "index").exists()
         if session:
             assert job["remote_id"] == session
@@ -178,6 +197,7 @@ check("sent without a usable identifier", "unknown")
 check("https://claude.ai/code/cse_abcdefgh/../../other", "unknown")
 check("Session ID: session_ABCDEFGH\nhttps://claude.ai/code/cse_abcdefgh", "unknown")
 check("Session ID: session_ABCDEFGH", "awaiting_receipt", "session_ABCDEFGH", ambiguous=True)
+check("Session ID: session_PYTHON01", "awaiting_receipt", "session_PYTHON01", python_stdin=True)
 check("Session ID: cse_0123456789abcdef\nView: https://claude.ai/code/cse_0123456789abcdef?untrusted-query",
       "awaiting_receipt", "cse_0123456789abcdef", large=True)
 # The command may have reached the cloud before the CLI failed.

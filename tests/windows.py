@@ -21,14 +21,15 @@ with tempfile.TemporaryDirectory(prefix="stratopass win ") as tmp:
     env.update(HOME=tmp, USERPROFILE=tmp, APPDATA=tmp, LOCALAPPDATA=tmp, TEMP=tmp, TMP=tmp,
                STRATO_STATE=str(store), STRATO_CONFIG=str(root / "config.json"))
 
-    def invoke(*args, code=0):
-        result = subprocess.run([cli, *args], cwd=root, env=env, stdin=subprocess.DEVNULL,
+    def invoke(*args, code=0, data=None):
+        result = subprocess.run([cli, *args], cwd=root, env=env, input=data,
+                                stdin=subprocess.DEVNULL if data is None else None,
                                 capture_output=True, timeout=15)
         assert result.returncode == code, result
         return result.stdout, result.stderr
 
-    def metadata(*args, code=0):
-        out, err = invoke(*args, code=code)
+    def metadata(*args, code=0, data=None):
+        out, err = invoke(*args, code=code, data=data)
         assert not err, err
         return json.loads(out)
 
@@ -190,3 +191,36 @@ time.sleep(30)
     timed = metadata("run", "--json", "--timeout", "1", *local,
                      "import time;time.sleep(8)", code=124)
     assert (timed["state"], timed["exit"]) == ("failed", 124), timed
+
+    # Use the Python installation selected by CTest without relying on sh.exe.
+    env["PATH"] = str(Path(sys.executable).parent)
+    source = r"""# private-python-source
+import os, sys
+if sys.stdin.buffer.read(1):
+    raise SystemExit(91)
+sys.stdout.buffer.write("雪".encode() + b"\0\xff\x1a\n" + b"\0".join(arg.encode() for arg in sys.argv[1:]))
+sys.stderr.buffer.write(b"\x80\r\n\0err" + os.path.basename(os.getcwd()).encode())
+raise SystemExit(23)
+""".replace("\n", "\r\n").encode()
+    script = root / "source file 雪.py"
+    script.write_bytes(source)
+    arguments = [*literal, *utf8_args, "--python", ""]
+    py_streams = ("雪".encode() + b"\0\xff\x1a\n" + b"\0".join(arg.encode() for arg in arguments),
+                  b"\x80\r\n\0err" + folder.name.encode())
+    for name, data in ((script.name, None), ("-", source)):
+        command = ["--provider", "local", "--cwd", folder, "--python", name, "--", *arguments]
+        prior = set((store / "jobs").iterdir())
+        assert invoke("run", *command, data=data, code=23) == py_streams
+        [direct] = set((store / "jobs").iterdir()) - prior
+
+        queued = metadata("submit", "--json", *command, data=data)
+        assert queued["state"] == "queued" and queued["python_script"] is True, queued
+        assert invoke("wait", queued["id"], code=23) == py_streams
+        for job_id in (direct.name, queued["id"]):
+            status = metadata("status", job_id, "--json")
+            assert status["script"] is True and status["python_script"] is True, status
+            assert (status["state"], status["exit"], status["argc"]) == ("failed", 23, len(arguments)), status
+            directory = store / "jobs" / job_id
+            assert not (directory / "script").exists() and not (directory / "request").exists()
+            assert b"private-python-source" not in (directory / "meta.json").read_bytes()
+        assert script.read_bytes() == source

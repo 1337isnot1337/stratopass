@@ -33,14 +33,17 @@ with tempfile.TemporaryDirectory() as tmp:
         result = batch("--json")
         assert result.returncode != 0 and not marker.exists(), result
 
-    # Reject stdin during preflight even with valid input and a file named "-".
+    # Reject stdin and mixed interpreters before any row runs, even with a file named "-".
     (root / "-").write_text("exit 23\n")
     script_row = ["--provider", "local", "--script"]
-    manifest.write_text(json.dumps([record, [*script_row, "-"]]))
-    for options in [(), ("--dry-run",)]:
-        result = batch("--json", *options, stdin="exit 0\n")
-        assert result.returncode == 125 and "batch entry 2" in result.stderr, result
-        assert not marker.exists(), result
+    python_row = ["--provider", "local", "--python"]
+    for row in ([*script_row, "-"], [*python_row, "-"],
+                [*script_row, "./-", "--python", "./-"], [*python_row, "./-", "--script", "./-"]):
+        manifest.write_text(json.dumps([record, row]))
+        for options in [(), ("--dry-run",)]:
+            result = batch("--json", *options, stdin="':'\n")
+            assert result.returncode == 125 and "batch entry 2" in result.stderr, result
+            assert not marker.exists(), result
 
     # Every provider must enforce its limit even on a shared, already validated script.
     source = root / "oversize.sh"
@@ -107,26 +110,35 @@ with open(sys.argv[1], 'a') as f:
     assert result.returncode == 0, result
     assert trace.read_text().splitlines() == ["start a", "end a", "start b", "end b"]
 
-    # Row two must execute the preflight copy while seeing row one's edit on disk.
+    # Both interpreters must use the same preflight copy after row one edits the file.
+    # The shell sees a colon command and exits inside Python's opening docstring.
     script = root / "later 'row'.sh"
-    script.write_text("""IFS= read -r changed < "$1" || exit 98
+    script.write_text("""''':'
+IFS= read -r changed < "$1" || exit 98
 shift
 printf '<%s>' "$changed" "$@"
 exit 17
+':'''
+import json, sys
+print(json.dumps(sys.argv[1:]))
 """)
     rewrite = [*local, "import sys; from pathlib import Path; Path(sys.argv[1]).write_text(sys.argv[2])",
                script.name, "exit 99\n"]
-    args = ["--script", "missing file", *literal]
-    run_script = ["--provider", "local", "--script", script.name, "--", script.name, *args]
-    manifest.write_text(json.dumps([rewrite, run_script]))
+    args = ["--script", "missing file", "--python", *literal]
+    run_script = [*script_row, script.name, "--", script.name, *args]
+    run_python = [*python_row, script.name, "--", *args]
+    manifest.write_text(json.dumps([rewrite, run_script, run_python]))
     result = batch("--jobs", "1", "--json")
     assert result.returncode == 17, result
     jobs = json.loads(result.stdout)
-    assert [(j["state"], j["exit"]) for j in jobs] == [("done", 0), ("failed", 17)], jobs
+    assert [(j["state"], j["exit"]) for j in jobs] == [("done", 0), ("failed", 17), ("done", 0)], jobs
+    assert not jobs[1].get("python_script") and jobs[2]["python_script"] is True, jobs
     logs = subprocess.run([cli, "logs", jobs[1]["id"]], cwd=root, env=env, timeout=5,
                           capture_output=True, text=True, check=True)
     assert logs.stdout == "<exit 99>" + "".join(f"<{arg}>" for arg in args), logs
     assert not logs.stderr and not (root / "injected").exists(), logs
+    python_logs = subprocess.check_output([cli, "logs", jobs[2]["id"]], cwd=root, env=env, timeout=5)
+    assert json.loads(python_logs) == args
 
     # The first invocation replaces both sources. Reuse the original bytes with new arguments.
     empty = root / "empty.sh"

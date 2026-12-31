@@ -96,6 +96,7 @@ with tempfile.TemporaryDirectory() as tmp:
     (root / "dock").chmod(0o700)
     program = r"""
 import sys
+assert sys.stdin.buffer.read(1) == b""
 assert sys.argv[2:] == ["$HOME", "two words", "", "'quoted'", "--with", "openai"]
 sys.stdout.buffer.write(b"dropabc\0\xffOUT")
 sys.stderr.buffer.write(b"S\0\xfe")
@@ -124,12 +125,20 @@ sys.exit(int(sys.argv[1]))
              ("lost", "unknown", None), ("bad-id", "unknown", None),
              ("mismatch", "unknown", None), ("wrapper-failed", "unknown", None),
              ("wrapper-timeout", "unknown", None), ("normal", "done", 0),
-             ("failed", "failed", 7), ("timeout", "failed", 124), ("exit-130", "failed", 130)]
+             ("python", "failed", 7), ("timeout", "failed", 124), ("exit-130", "failed", 130)]
     for mode, expected, code in cases + [(m, "unknown", None) for m in invalid_logs]:
         (root / "mode").write_text(mode)
         (root / "trace").write_text("")
-        args = [*opts, "--tail", "8", "--", "python3", "-c", program, str(code or 0), *argv]
-        job = invoke("run", *args)
+        args = [*opts, "--tail", "8"]
+        if mode == "python":
+            result = subprocess.run([CLI, "run", *args, "--python", "-", "--", str(code), *argv],
+                                    cwd=root, env=env, input=program.encode(), capture_output=True, timeout=15)
+            assert result.returncode == code and not result.stderr, result
+            job = json.loads(result.stdout)
+            assert job["script"] is True and job["python_script"] is True and job["argc"] == len(argv) + 1, job
+            assert b"sys.stdin.buffer" not in result.stdout and b"two words" not in result.stdout
+        else:
+            job = invoke("run", *args, "--", "python3", "-c", program, str(code or 0), *argv)
         assert (job["state"], job["exit"]) == (expected, code), (mode, job)
         calls = trace()
         submits = [call for call in calls if call[0] == "run"]
@@ -143,6 +152,9 @@ sys.exit(int(sys.argv[1]))
         status = invoke("status", job["id"], "--json")
         assert status["remote_id"] == JOB and status["state"] == expected, status
         directory = root / "state" / "jobs" / job["id"]
+        if mode == "python":
+            assert json.loads((directory / "meta.json").read_bytes()) == status == job
+            assert not (directory / "script").exists() and not (directory / "request").exists()
         if expected == "unknown":
             assert "dock logs " + JOB in status["message"], status
             assert not (directory / "receipt.json").exists()

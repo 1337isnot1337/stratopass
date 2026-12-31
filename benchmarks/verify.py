@@ -37,6 +37,17 @@ printf 'argc=%s\n' "$#" >&2
 exit 23
 ''')
 
+# --capture 8 drops 17 of 25 bytes from stdout and 7 of 15 from stderr.
+STDIN_PYTHON = Case(
+    "stdin-python", ["--python", "-", "--", "two words", "", "$HOME", "--flag"],
+    b"\xfftwo words\0\0$HOME\0--flag\n", b"argc=4 stdin=0\n", 37,
+    stdin=br'''import sys
+args = sys.argv[1:]
+sys.stdout.buffer.write(b"\xff" + b"\0".join(arg.encode("ascii") for arg in args) + b"\n")
+sys.stderr.buffer.write(f"argc={len(args)} stdin={len(sys.stdin.buffer.read())}\n".encode("ascii"))
+sys.exit(37)
+''')
+
 BOTH_STREAMS_2300 = Case(
     "both-streams-2300", ["--script", "-"],
     bytes(range(256)) * 12, bytes(range(255, -1, -1)) * 10, 23,
@@ -163,7 +174,7 @@ def main():
     parser.add_argument("--extended", action="store_true", help="add 40 edge cases")
     parser.add_argument("--case", action="append", dest="names", metavar="NAME",
                         help="run only this case, repeat for multiple names "
-                             "(stdin-script and both-streams-2300 are opt-in)")
+                             "(stdin-script, stdin-python and both-streams-2300 are opt-in)")
     parser.add_argument("--capture", type=int, metavar="N",
                         help="check the last N bytes and exact dropped counts on a remote provider")
     parser.add_argument("--limit", type=int, help="maximum cases per repeat")
@@ -199,6 +210,7 @@ def main():
         if args.names:
             by_name = {case.name: case for case in suite}
             by_name[STDIN_SCRIPT.name] = STDIN_SCRIPT
+            by_name[STDIN_PYTHON.name] = STDIN_PYTHON
             by_name[BOTH_STREAMS_2300.name] = BOTH_STREAMS_2300
             unknown = set(args.names) - by_name.keys()
             if unknown:

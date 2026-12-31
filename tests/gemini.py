@@ -114,10 +114,10 @@ elif args == ["send-keys", "Enter"]:
 '''
 
 probe = r'''
-import json, sys
+import json, os, sys
 from pathlib import Path
 
-with Path(__file__).with_name("runs").open("ab") as f:
+with (Path(os.environ["HOME"]) / "runs").open("ab") as f:
     f.write(b"ran\n" + sys.stdin.buffer.read())
 print(json.dumps(sys.argv[1:]))
 sys.stderr.buffer.write(b"diagnostic\n\x00\xff\x1b[2m\r")
@@ -148,8 +148,12 @@ def check(mode, screens, actions, code=None, workspace=conversation):
         env = dict(HOME=tmp, STRATO_STATE=str(state), PATH=tmp, TMUX="parent", GEMINI_API_KEY="dummy")
         args = [str(code or 0), "", "two words", "$HOME", "$(echo hi)", "*", "'quoted'", "a\nb", "--"]
         payload = b""
+        script_input = None
         command = ["--", "argv probe", *args]
-        if mode == "compressed-script":
+        if mode == "python-stdin":
+            command = ["--python", "-", "--", *args]
+            script_input = probe.encode()
+        elif mode == "compressed-script":
             # The script alone exceeds the Gemini paste limit. Check every byte after decoding.
             payload = b"$HOME * $(echo hi) %s\n" * 8192
             script = root / "large script.sh"
@@ -159,7 +163,8 @@ def check(mode, screens, actions, code=None, workspace=conversation):
             [cli, "run", "--provider", "gemini", "-w", workspace, *command],
             # A single simulated handshake starts many short-lived Python
             # processes. Intel macOS runners can exceed 8s during startup.
-            cwd=root, env=env, stdin=subprocess.DEVNULL, capture_output=True,
+            cwd=root, env=env, input=script_input, capture_output=True,
+            stdin=subprocess.DEVNULL if script_input is None else None,
             timeout=25 if sys.platform == "darwin" else 8,
         )
         listing = subprocess.run([cli, "list", "--json"], cwd=root, env=env,
@@ -220,7 +225,9 @@ def check(mode, screens, actions, code=None, workspace=conversation):
             assert result.returncode == code, result
             assert job["state"] == ("failed" if code else "done"), job
             assert (root / "runs").read_bytes() == b"ran\n" + payload
-            if mode == "compressed-script":
+            if mode == "python-stdin":
+                assert job["python_script"] is True, job
+            elif mode == "compressed-script":
                 assert (root / "buffer").stat().st_size < 128 * 1024 < len(payload)
             [out] = state.rglob("stdout")
             assert json.loads(out.read_bytes()) == args
@@ -262,7 +269,7 @@ check("precondition-wrong-id", [remote, bash, collapsed, rejected], submit)
 check("precondition-busy", [remote, bash, collapsed, rejected, rejected], submit)
 check("stale-before-receipt", [remote, bash, collapsed, "● ! $COMMAND old" + error + "\n● ! $COMMAND"], submit, 0)
 check("success", ["Loading conversation", remote, bash, bash, collapsed], submit, 0)
-check("failure", [remote, bash, "! $COMMAND\n" + bash], submit, 23, workspace=conversation.upper())
+check("python-stdin", [remote, bash, "! $COMMAND\n" + bash], submit, 23, workspace=conversation.upper())
 check("compressed-script", [remote, bash, collapsed], submit, 37)
 check("expand", [remote, bash, collapsed], [*submit, ["send-keys", "C-o"]], 0)
 

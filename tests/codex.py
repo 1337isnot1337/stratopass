@@ -35,7 +35,7 @@ assert not {"GIT_DIR", "GIT_WORK_TREE", "OLDPWD", "OPENAI_API_KEY", "CODEX_API_K
 
 prompt = sys.stdin.read()
 assert "caller-private" not in prompt and str(root) not in prompt and os.environ["HOME"] not in prompt
-if mode == "stdin":
+if mode in ("stdin", "python"):
     # Inspect the active job before the CLI can remove a staged script.
     [job] = (root / "state" / "jobs").iterdir()
     assert not (job / "script").exists()
@@ -152,7 +152,7 @@ def check(mode, args, state, code, *, script=None, stdin_script=None, stdout=b""
                    CODEX_THREAD_ID="dummy")
         options = []
         if stdin_script is not None:
-            options = ["--script", "-"]
+            options = ["--python" if mode == "python" else "--script", "-"]
         elif script is not None:
             (root / "my script").write_text(script)
             options = ["--script", "my script"]
@@ -227,7 +227,7 @@ def check(mode, args, state, code, *, script=None, stdin_script=None, stdout=b""
                 assert job["message"] == message and message.encode() in result.stderr, mode
             assert not list(store.rglob("receipt.json")) and b"unverified" not in saved
             return
-        assert result.returncode == code, result
+        assert result.returncode == job["exit"] == code, (result, job)
         usage = {"input_tokens": 37, "output_tokens": 5}
         if mode != "legacy":
             usage.update(cached_input_tokens=11, cache_write_input_tokens=0,
@@ -254,6 +254,13 @@ for mode in ("stdin", "account"):
     check(mode, ["two words", "private-arg"], "done", 0,
           stdin_script=piped, stdout=b"piped <two words>\n")
 literal = ["", "two words", "$HOME", "$(echo expanded)", "*", "a'b", "a\nb", "--provider"]
+python_args = [*literal, "雨"]
+check("python", python_args, "failed", 23, stdin_script=br'''# private-script
+import os, sys
+sys.stdout.buffer.write(b"\0".join(map(os.fsencode, sys.argv[1:])))
+sys.stderr.buffer.write(b"err\0\xff\n")
+sys.exit(23)
+''', stdout=b"\0".join(arg.encode() for arg in python_args), stderr=b"err\0\xff\n")
 check("backfill", ["/usr/bin/printf", "<%s>", *literal], "done", 0,
       stdout="".join(f"<{value}>" for value in literal).encode())
 check("legacy", ["two words", "private-arg"], "failed", 17, script=r'''

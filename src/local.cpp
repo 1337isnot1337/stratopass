@@ -13,9 +13,12 @@ Outcome run_local(const Job& j, const Save& save) {
     Proc p;
     if (!j.script.empty()) {
 #ifdef _WIN32
-        p.args = {"sh.exe", fs::absolute(j.script).generic_string()};
+        // The Windows launcher takes UTF-8 arguments. Keep forward slashes for sh.exe.
+        const auto path = fs::absolute(fs::path(std::u8string(j.script.begin(), j.script.end())));
+        const auto bytes = j.python_script ? path.u8string() : path.generic_u8string();
+        p.args = {j.python_script ? "python.exe" : "sh.exe", std::string(bytes.begin(), bytes.end())};
 #else
-        p.args = {"/bin/sh", fs::absolute(j.script).string()};
+        p.args = {j.python_script ? "python3" : "/bin/sh", fs::absolute(j.script).string()};
 #endif
     }
     p.args.insert(p.args.end(), j.argv.begin(), j.argv.end());

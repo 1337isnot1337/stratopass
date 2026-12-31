@@ -173,15 +173,22 @@ The limited list keeps only the newest requested records in memory. It still che
 
 ## Output, files and privacy
 
-SSH and local jobs spool full output by default. With SSH or Codex SSH, add `--capture N` to retain the last 0 to 1,048,576 bytes of each stream on the VM before transfer. Earlier bytes are discarded. This option uses Python 3 on the VM and cannot be combined with `--tail`. Other remote adapters already use a Python 3 wrapper. Codex agent requests show UTF-8 arguments and shell scripts as quoted text for inspection. Repetitive inputs may cost more tokens. Other Python adapters use zlib for long arguments and scripts when it saves space. Use `status JOB_ID --json` to check `stdout_dropped` and `stderr_dropped` before relying on complete logs. The default per-stream tail is 512 bytes for agent requests and 4,096 for other receipts. `--tail 0` keeps the status and byte counts.
+SSH and local jobs spool full output by default. With SSH or Codex SSH, add `--capture N` to retain the last 0 to 1,048,576 bytes of each stream on the VM before transfer. Earlier bytes are discarded. This option uses Python 3 on the VM and cannot be combined with `--tail`. Other remote adapters already use a Python 3 wrapper. Codex agent requests require UTF-8 arguments and scripts and show them as quoted text for inspection. Repetitive inputs may cost more tokens. Other Python adapters use zlib for long arguments and scripts when it saves space. Use `status JOB_ID --json` to check `stdout_dropped` and `stderr_dropped` before relying on complete logs. The default per-stream tail is 512 bytes for agent requests and 4,096 for other receipts. `--tail 0` keeps the status and byte counts.
 
 Receipts carry the job ID, exit status, Base64 output and dropped-byte counts. Codex agent and Claude jobs use one SHA-256 digest for all six values, including the exit status and counts. The fields `job`, `exit`, `o`, `od`, `e` and `ed` represent the ID, exit, stdout, bytes dropped from stdout, stderr and bytes dropped from stderr. The digest in `h` is standard padded Base64 of SHA-256 over those ASCII values in that order, separated by LF with no final separator. Numbers use decimal notation. Older receipts with a separate SHA-256 for each retained stream remain valid. Other providers use that original format.
 
 Checksums detect transcription errors. A remote endpoint or agent can fabricate a receipt, so independently verify consequential results.
 
-Use `--script FILE` to send a shell script. With `run` or `submit`, pass `--script -` to read it from stdin. For example, in Bash you can pass the build directory as a literal argument.
+### Shell and Python scripts
+
+Choose `--script FILE` for a shell script or `--python FILE` for Python 3. StratoPass reads the file on the client. Put script arguments after `--`. With `run` or `submit`, use `--script -` or `--python -` to read the source from stdin. Batch rows require a file. Use `./-` for a file named `-`.
 
 ```sh
+stratopass run -w my-codex --python - -- "two words" <<'PY'
+import sys
+print(sys.argv[1])
+PY
+
 stratopass run -w my-codex --script - -- build <<'SH'
 set -eu
 cmake -S . -B "$1"
@@ -190,9 +197,15 @@ ctest --test-dir "$1" --output-on-failure
 SH
 ```
 
-StratoPass reads the script before submission, including for dry runs. Stdin must contain a nonempty script with no NUL bytes. Commands in the script receive EOF unless redirected. Direct SSH reports an incomplete script transfer as `unknown` with no exit code. A verified script that returns 125 reports `failed` with exit 125. Direct SSH scripts use `/bin/sh` and `/bin/cat` on the host. Use a file for batch jobs and `./-` for a file named `-`. On Windows, a file preserves the original bytes across shells that re-encode text pipelines.
+The target needs the selected interpreter. Unix jobs use `/bin/sh` or `python3`, including SSH jobs launched from Windows. Local Windows jobs use `sh.exe` or `python.exe`.
 
-Scripts can be up to 1 MiB before transport-specific limits. Dock accepts up to 96 KiB and needs an encoded request under 112 KiB. Gemini needs a shell command under 128 KiB after encoding. The script runs with `/bin/sh`. Ordinary program arguments refer to files already on the target.
+Python receives your arguments in `sys.argv[1:]`. The script name in `sys.argv[0]` is synthetic, and `__file__` may be missing or temporary. Pass paths to files already on the target as arguments.
+
+StratoPass reads the source even on dry runs. Scripts cannot contain NUL bytes. With `-`, stdin must contain a nonempty script. The running script receives EOF on stdin unless redirected. On Windows, use a file to preserve bytes if your shell re-encodes pipelines.
+
+Direct SSH scripts also need `/bin/sh` and `/bin/cat` on the host. An incomplete transfer reports `unknown` with no exit code. A verified script that returns 125 reports `failed` with exit 125.
+
+Both script options accept up to 1 MiB before transport-specific limits. Dock accepts up to 96 KiB and needs an encoded request under 112 KiB. Gemini needs a shell command under 128 KiB after encoding.
 
 ### SSH file transfers
 

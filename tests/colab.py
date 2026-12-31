@@ -66,6 +66,8 @@ def check(mode, state, code=None):
         program = r"""
 import sys, time
 assert sys.argv[1] == "a '$HOME' b"
+if sys.argv[2] == "python":
+    assert sys.stdin.buffer.read() == b""
 if sys.argv[2] == "timeout":
     time.sleep(5)
 else:
@@ -74,10 +76,15 @@ else:
     sys.exit(7 if sys.argv[2] == "exit" else 0)
 """
         timeout = "1" if mode == "timeout" else "5"
+        command = ["--", sys.executable, "-c", program]
+        source = None
+        if mode == "python":
+            command = ["--python", "-", "--"]
+            source = b"# private-colab-source\n" + program.encode()
         result = subprocess.run(
             [cli, "run", "--provider", "colab", "--timeout", timeout, "--tail", "4",
-             "--", sys.executable, "-c", program, "a '$HOME' b", mode],
-            cwd=root, env=env, capture_output=True, timeout=15)
+             *command, "a '$HOME' b", mode],
+            cwd=root, env=env, input=source, capture_output=True, timeout=15)
         assert (root / "calls").exists(), (mode, result)
         [packet] = (root / "calls").read_text().splitlines()
         scratch = Path(packet).parent
@@ -88,6 +95,10 @@ else:
         [job] = json.loads(listing.stdout)
         assert job["state"] == state, (mode, job, result)
         assert job.get("exit") == code, (mode, job)
+        if mode == "python":
+            assert job["script"] is True and job["python_script"] is True and job["argc"] == 2
+            assert b"private-colab-source" not in result.stdout + result.stderr + listing.stdout
+            assert all(b"private-colab-source" not in p.read_bytes() for p in store.rglob("*") if p.is_file())
         metadata = job_dir / "receipt.json"
         out, err = job_dir / "stdout", job_dir / "stderr"
         if state == "unknown":
@@ -111,5 +122,6 @@ check("lost", "unknown")
 check("exit", "failed", 7)
 check("timeout", "failed", 124)
 check("success", "done", 0)
+check("python", "done", 0)
 check("teardown", "done", 0)
 check("late_failure", "done", 0)

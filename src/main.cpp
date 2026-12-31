@@ -56,7 +56,7 @@ constexpr auto usage = R"(StratoPass 0.3.4  |  Run programs on cloud workspaces 
   stratopass run     [options] -- PROGRAM [ARG ...]
   stratopass submit  [options] -- PROGRAM [ARG ...]
   stratopass batch   FILE [--jobs N] [--dry-run] [--json]
-  stratopass run|submit [options] --script FILE [-- ARG ...]
+  stratopass run|submit [options] (--script|--python) FILE [-- ARG ...]
   stratopass status|cancel ID [--json]
   stratopass wait|result|logs ID [--tail BYTES|--json]
   stratopass result ID --require-complete
@@ -83,6 +83,7 @@ constexpr auto usage = R"(StratoPass 0.3.4  |  Run programs on cloud workspaces 
   --capture BYTES     retain only each stream's suffix on SSH (needs Python 3)
   --profile NAME      load a remote profile from stratopass/config.json
   --script FILE       send a shell script (- reads stdin), args follow --
+  --python FILE       send a Python 3 script (- reads stdin), args follow --
   --cwd DIR           working directory on the execution host
   --timeout SEC       program deadline, 1..86400 (default 900)
   --tail BYTES        per-stream receipt limit, 0..1048576
@@ -203,7 +204,7 @@ Request parse(const Args &args, json *preflight = nullptr, Script body = {}) {
     std::map<std::string, std::string> options;
     const std::set<std::string> allowed{"--account",  "--env",       "--capture", "--profile",
                                         "--provider", "--workspace", "--timeout", "--tail",
-                                        "--script",   "--cwd"};
+                                        "--script",   "--python",    "--cwd"};
     auto it = args.begin();
     for (; it != args.end() && *it != "--"; ++it) {
         auto key = *it == "-w" ? "--workspace" : *it;
@@ -220,6 +221,8 @@ Request parse(const Args &args, json *preflight = nullptr, Script body = {}) {
             throw Error("missing or duplicate option value");
         options[key] = *it;
     }
+    if (options.contains("--python") && options.contains("--script"))
+        throw Error("choose --python or --script");
     auto &j = r.job;
     if (options.contains("--account")) {
         if (options.contains("--profile") || options.contains("--provider") ||
@@ -257,17 +260,18 @@ Request parse(const Args &args, json *preflight = nullptr, Script body = {}) {
     if (options.contains("--cwd")) j.cwd = options.at("--cwd");
     if (options.contains("--timeout")) j.timeout = number(options.at("--timeout"), 1, 86400);
     if (options.contains("--tail")) j.tail = number(options.at("--tail"), 0, 1048576);
-    if (options.contains("--script")) {
-        j.script = options.at("--script");
+    j.python_script = options.contains("--python");
+    if (j.python_script || options.contains("--script")) {
+        j.script = options.at(j.python_script ? "--python" : "--script");
         const size_t limit = j.provider == "dock" ? 96 * 1024 : 1024 * 1024;
         if (body) {
             // A previous row may have used a provider with a larger limit.
-            if (body->size() > limit) throw Error("invalid or oversized shell script");
+            if (body->size() > limit) throw Error("invalid or oversized script");
             j.script_body = std::move(body);
         } else {
-            auto bytes = read_input(j.script, limit, "invalid or oversized shell script");
+            auto bytes = read_input(j.script, limit, "invalid or oversized script");
             if (j.script == "-" && bytes.empty()) throw Error("empty script on stdin");
-            if (bytes.find('\0') != bytes.npos) throw Error("NUL in shell script");
+            if (bytes.find('\0') != bytes.npos) throw Error("NUL in script");
             j.script_body = std::make_shared<const std::string>(std::move(bytes));
         }
     }
@@ -282,7 +286,7 @@ Request parse(const Args &args, json *preflight = nullptr, Script body = {}) {
         }
     }
     if (j.script.empty() && (j.argv.empty() || j.argv.front().empty()))
-        throw Error("expected -- PROGRAM [ARG ...] or --script FILE");
+        throw Error("expected -- PROGRAM [ARG ...], --script FILE or --python FILE");
     return r;
 }
 
@@ -691,6 +695,7 @@ int worker(const Args &args) {
     j.bin = request.at("bin");
     j.env = request.at("env");
     j.capture = m.value("capture", false);
+    j.python_script = m.value("python_script", false);
     j.account = m.value("account", "");
     j.account_revision = request.at("revision");
     j.argv = request.at("argv").get<Args>();
@@ -712,6 +717,7 @@ int start(Request r, bool submit, json *result = nullptr) {
               {"argc", j.argv.size()},  {"state", "planned"},    {"exit", nullptr}};
     if (!j.account.empty()) m["account"] = j.account;
     if (j.capture) m["capture"] = true;
+    if (j.python_script) m["python_script"] = true;
     if (r.dry) {
         if (result)
             *result = m;
@@ -744,7 +750,7 @@ int start(Request r, bool submit, json *result = nullptr) {
     };
     // A remote runner can consume the validated bytes directly. POSIX submit
     // inherits them at fork. A separate Windows worker needs a private file,
-    // as does local execution where the shell opens its script by name.
+    // as does local execution where the interpreter opens the file by name.
     bool stage = j.provider == "local";
 #ifdef _WIN32
     stage |= submit;
