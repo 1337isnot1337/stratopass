@@ -59,7 +59,7 @@ constexpr auto usage = R"(StratoPass 0.3.2  |  Run programs on cloud workspaces 
   stratopass status|wait|result|cancel ID [--json]
   stratopass logs ID [--tail BYTES|--json]
   stratopass collect ID FILE [--json]     use - for standard input
-  stratopass push|pull -w SSH_ALIAS SOURCE DEST
+  stratopass push|pull (-w SSH_ALIAS | --account NAME) SOURCE DEST
   stratopass doctor|stats [--json]
   stratopass list [--limit N] [--json]
   stratopass accounts [--brief|--json]

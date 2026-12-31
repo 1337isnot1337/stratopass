@@ -1,5 +1,6 @@
 """Offline native Windows SSH checks. Arguments are the CLI and the compiled SSH fixture."""
 
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -15,7 +16,7 @@ if os.name != "nt":
 cli, fixture = (Path(arg).resolve(strict=True) for arg in sys.argv[1:])
 cases = {"Success": 0, "exit254": 254, "exit255": 255, "missing": None, "disconnect": None}
 with tempfile.TemporaryDirectory(prefix="stratopass ssh ") as tmp:
-    root = Path(tmp)
+    root = Path(tmp).resolve()
     # Only the configured absolute path can reach the fixture, outside cwd and PATH.
     fake = root / "bin" / "offline transport.EXE"
     fake.parent.mkdir()
@@ -26,7 +27,8 @@ with tempfile.TemporaryDirectory(prefix="stratopass ssh ") as tmp:
     config.write_text(json.dumps({"profiles": profiles}), encoding="utf-8")
     # An accidental fallback to a bare ssh.exe must fail before any connection.
     env = dict(SYSTEMROOT=os.environ["SYSTEMROOT"], PATH=tmp, HOME=tmp, USERPROFILE=tmp,
-               STRATO_STATE=str(root / "job state 雪"), STRATO_CONFIG=str(config))
+               STRATO_STATE=str(root / "job state 雪"), STRATO_CONFIG=str(config),
+               STRATO_ACCOUNTS=str(root / "accounts.json"))
 
     def invoke(*args, code=0, data=b""):
         result = subprocess.run([cli, *args], cwd=root, env=env, input=data,
@@ -58,3 +60,22 @@ with tempfile.TemporaryDirectory(prefix="stratopass ssh ") as tmp:
     assert not err and job["script"] is True
     assert invoke("wait", job["id"], code=23) == (script, b"")
     assert not (Path(env["STRATO_STATE"]) / "jobs" / job["id"] / "script").exists()
+
+    # The fixture checks each binary request, including the host-specific remote path.
+    payload = bytes(range(256))
+    expected = (hashlib.sha256(payload).hexdigest().encode() + b"\n", b"")
+    source = root / "upload 雪.bin"
+    source.write_bytes(payload)
+    for provider in ("ssh", "codex"):
+        alias, host = f"files-{provider}", f"{provider}-files.invalid"
+        invoke("accounts", "add", alias, "--provider", provider, "-w", host, "--bin", fake)
+        remote = f"/work/{host} file"
+        dest = root / f"download {provider} 雪.bin"
+        assert invoke("push", "--account", alias, source, remote) == expected
+        # An open reader prevents the Windows dispatcher taking its exclusive handle.
+        with (root / ".slots" / f"{alias}.lock").open("rb"):
+            invoke("push", "--account", alias, source, remote, code=125)
+            invoke("pull", "--account", alias, remote, dest, code=125)
+            assert not dest.exists()
+        assert invoke("pull", "--account", alias, remote, dest) == expected
+        assert dest.read_bytes() == payload

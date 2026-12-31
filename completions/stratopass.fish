@@ -41,9 +41,11 @@ complete -c stratopass -n "$top" -a push -d 'Copy a local file to a workspace'
 complete -c stratopass -n "$top" -a pull -d 'Copy a workspace file to a local path'
 
 # Complete only the local side of each transfer.
-complete -c stratopass -n '__stratopass_command push pull; and test (count (commandline -opc)) -eq 2' -s w -x -d 'Workspace alias'
-complete -c stratopass -n '__stratopass_command push; and test (count (commandline -opc)) -eq 4; and test (commandline -opc)[3] = -w' -F
-complete -c stratopass -n '__stratopass_command pull; and test (count (commandline -opc)) -eq 5; and test (commandline -opc)[3] = -w' -F
+set -l transfer '__stratopass_command push pull; and test (count (commandline -opc)) -eq 2'
+complete -c stratopass -n "$transfer" -s w -x -d 'Workspace alias'
+complete -c stratopass -n "$transfer" -l account -x -d 'SSH or Codex account name'
+complete -c stratopass -n '__stratopass_command push; and test (count (commandline -opc)) -eq 4; and contains -- (commandline -opc)[3] -w --account' -F
+complete -c stratopass -n '__stratopass_command pull; and test (count (commandline -opc)) -eq 5; and contains -- (commandline -opc)[3] -w --account' -F
 
 # Consume complete option/value pairs so a path named "claude" or "-w"
 # cannot change the available providers. Leave a pending option completable.

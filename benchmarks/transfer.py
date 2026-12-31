@@ -3,6 +3,8 @@
 Wall time includes the streaming Python receiver. It reads the native CLI's
 VmHWM just before acknowledging the push, excluding its own memory and any
 later CLI allocations. Discard one warmup per binary and alternate order.
+With --account, only the candidate uses a temporary SSH account. Account
+creation is outside the timed push.
 """
 import argparse
 import hashlib
@@ -62,11 +64,19 @@ def fixture(root):
     return digest.hexdigest()
 
 
-def sample(binary, root, expected):
+def environment(root, account):
+    # Account mode must resolve its explicit mock binary without a PATH fallback.
+    return dict(HOME=str(root), PATH=str(root / "empty" if account else root),
+                STRATO_STATE=str(root / "state"), STRATO_ACCOUNTS=str(root / "accounts.json"),
+                STRATO_CONFIG=str(root / "config.json"))
+
+
+def sample(binary, root, expected, account=False):
     metrics = root / "metrics"
-    env = dict(HOME=str(root), PATH=str(root), STRATO_STATE=str(root / "state"),
-               DEST=DEST, SIZE=str(SIZE), EXPECTED=expected, METRICS=str(metrics))
-    args = [binary, "push", "-w", "transfer.invalid", "source.bin", DEST]
+    env = environment(root, account)
+    env.update(DEST=DEST, SIZE=str(SIZE), EXPECTED=expected, METRICS=str(metrics))
+    target = ["--account", "fixture"] if account else ["-w", "transfer.invalid"]
+    args = [binary, "push", *target, "source.bin", DEST]
     start = time.perf_counter()
     with subprocess.Popen(args, cwd=root, env=env, stdin=subprocess.DEVNULL,
                           stdout=subprocess.PIPE, stderr=subprocess.PIPE) as cli:
@@ -81,15 +91,20 @@ def sample(binary, root, expected):
     return elapsed, int(rss)
 
 
-def compare(baseline, candidate):
+def compare(baseline, candidate, account=False):
     paths = {"baseline": baseline, "candidate": candidate}
     runs = {name: [] for name in paths}
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
         expected = fixture(root)
+        if account:
+            subprocess.run([candidate, "accounts", "add", "fixture", "--provider", "ssh",
+                            "-w", "transfer.invalid", "--bin", root / "ssh"],
+                           cwd=root, env=environment(root, True), stdin=subprocess.DEVNULL,
+                           capture_output=True, timeout=10, check=True)
         for trial in range(SAMPLES + 1):
             for name in (reversed(paths) if trial % 2 else paths):
-                result = sample(paths[name], root, expected)
+                result = sample(paths[name], root, expected, account and name == "candidate")
                 if trial:
                     runs[name].append(result)
     report = dict(samples=SAMPLES, file_bytes=SIZE)
@@ -97,6 +112,8 @@ def compare(baseline, candidate):
         wall, rss = zip(*rows)
         report[name] = dict(binary=str(paths[name]), median_wall_ms=round(median(wall), 3),
                             peak_rss_kib=max(rss), median_peak_rss_kib=median(rss))
+    if account:
+        report["candidate"]["account"] = "fixture"
     return report
 
 
@@ -104,8 +121,9 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("baseline", type=Path)
     parser.add_argument("candidate", type=Path)
+    parser.add_argument("--account", action="store_true", help="push via a temporary account on the candidate")
     args = parser.parse_args()
     if sys.platform != "linux":
         parser.error("Linux with /proc is required")
-    report = compare(args.baseline.resolve(strict=True), args.candidate.resolve(strict=True))
+    report = compare(args.baseline.resolve(strict=True), args.candidate.resolve(strict=True), args.account)
     print(json.dumps(report, separators=(",", ":")))

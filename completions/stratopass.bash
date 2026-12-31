@@ -117,10 +117,10 @@ _stratopass() {
                 ;;
             push|pull)
                 case ${COMP_WORDS[1]}:$COMP_CWORD in
-                    *:2) words='-w' ;;
+                    *:2) words='-w --account' ;;
                     push:4|pull:5)
                         # Only the push source and pull destination are local.
-                        [[ ${COMP_WORDS[2]} == -w ]] || return 0
+                        [[ ${COMP_WORDS[2]} == -w || ${COMP_WORDS[2]} == --account ]] || return 0
                         compopt -o default
                         return 0
                         ;;

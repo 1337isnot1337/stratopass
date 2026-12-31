@@ -29,7 +29,8 @@ json snapshot(const json &config, const Job *job = nullptr) {
     if (it == config.end()) return json::object();
     const auto &command = it->get_ref<const std::string &>();
     if (!executable(command)) return json::object();
-    return job ? quota_snapshot(command, job->dir / "cancel") : quota_snapshot(command);
+    return job && !job->dir.empty() ? quota_snapshot(command, job->dir / "cancel")
+                                    : quota_snapshot(command);
 }
 
 json describe(const Job &job, const json &config, const json &quota) {

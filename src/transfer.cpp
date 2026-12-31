@@ -1,4 +1,4 @@
-#include "sf.hpp"
+#include "accounts.hpp"
 
 #include <iostream>
 #include <string_view>
@@ -141,13 +141,17 @@ void publish(const fs::path& path, std::string_view data) {
 
 int transfer(const std::string& action, const Args& args) {
     const bool push = action == "push";
-    if ((!push && action != "pull") || args.size() != 4 || args[0] != "-w")
-        throw std::invalid_argument("expected push|pull -w SSH_ALIAS SOURCE DEST");
-    const auto& host = args[1];
-    constexpr auto allowed = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_.-";
-    if (host.empty() || host.find_first_of("_.-") == 0 ||
-        host.find_first_not_of(allowed) != std::string::npos)
-        throw std::invalid_argument("SSH requires a named host alias");
+    if ((!push && action != "pull") || args.size() != 4 ||
+        (args[0] != "-w" && args[0] != "--account"))
+        throw std::invalid_argument("expected push|pull (-w SSH_ALIAS | --account NAME) SOURCE DEST");
+    Job target;
+    if (args[0] == "--account") {
+        target = load_account(args[1], nullptr);
+        if (target.provider != "ssh" && target.provider != "codex")
+            throw std::invalid_argument("transfers require an ssh or codex account");
+    } else {
+        target.workspace = args[1];
+    }
     for (size_t i : {2, 3}) {
         if (args[i].empty() || args[i].size() >= 4096 || args[i].find('\0') != std::string::npos)
             throw std::invalid_argument("invalid transfer path");
@@ -172,12 +176,8 @@ int transfer(const std::string& action, const Args& args) {
     Proc p;
     p.timeout = 300;
     p.limit = push ? 4096 : digest_size + limit;
-    p.args = {"ssh", "-T", "-S", "none", "-o", "BatchMode=yes", "-o", "ForwardAgent=no",
-              "-o", "ClearAllForwardings=yes", "-o", "ForwardX11=no",
-              "-o", "StrictHostKeyChecking=yes", "-o", "ConnectTimeout=30",
-              "-o", "RemoteCommand=none", "-o", "SessionType=default",
-              "-o", "ForkAfterAuthentication=no", "-o", "StdinNull=no", "--", host,
-              "exec " + shell_join({"python3", "-I", "-S", "-c", helper, action, std::to_string(limit)})};
+    p.args = ssh_args(target);
+    p.args.push_back("exec " + shell_join({"python3", "-I", "-S", "-c", helper, action, std::to_string(limit)}));
     p.input = args[push ? 3 : 2] + '\0';
     std::string digest;
     if (push) {
@@ -189,6 +189,8 @@ int transfer(const std::string& action, const Args& args) {
         digest.copy(p.input.data() + digest_offset, digest_size);
     }
 
+    // Claim after local validation, immediately before starting the transport.
+    const auto slot = target.account.empty() ? nullptr : claim_account(target);
     const auto result = execute(p);
     if (push && result.code == 17) throw std::runtime_error("remote destination already exists");
     if (!push && result.code == 3)

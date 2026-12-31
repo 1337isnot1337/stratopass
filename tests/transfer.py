@@ -19,7 +19,7 @@ home = Path(os.environ["HOME"])
 (home / "called").touch()
 args = sys.argv[1:]
 split = args.index("--")
-assert len(args) == split + 3 and args[split + 1] == "codex-dev_1.test"
+assert len(args) == split + 3 and args[split + 1] == os.environ["EXPECTED_HOST"]
 assert "-T" in args and args[args.index("-S") + 1] == "none"
 options = [value for key, value in zip(args, args[1:split]) if key == "-o"]
 for option in ("BatchMode=yes", "StrictHostKeyChecking=yes", "ForwardAgent=no",
@@ -66,25 +66,27 @@ sys.exit(255 if mode == "disconnect" else 0)
 '''
 
 
-def run(action, *args, success=False, mode="", no_ssh=False):
+def run(action, *args, success=False, mode="", no_ssh=False, expected_host="codex-dev_1.test"):
     marker = root / "called"
     marker.unlink(missing_ok=True)
     result = subprocess.run([cli, action, *args], cwd=root, capture_output=True, timeout=10,
-                            env=dict(HOME=tmp, PATH=tmp, MODE=mode, STRATO_STATE=str(root / "state")))
+                            env=dict(HOME=tmp, PATH=tmp, MODE=mode, EXPECTED_HOST=expected_host,
+                                     STRATO_STATE=str(root / "state")))
     assert (result.returncode == 0) == success and result.returncode >= 0, result
     if no_ssh:
         assert not marker.exists(), result
+    elif success:
+        assert marker.exists(), result
+        assert not result.stderr, result
     if mode.endswith("-input"):
         assert marker.read_text() == "rejected", result
-    if success:
-        assert marker.exists(), result
     assert not list(root.rglob("injected")), result
     assert not list(root.rglob(".sf-*")), result
     return result.stdout
 
 
 with tempfile.TemporaryDirectory() as tmp:
-    root = Path(tmp)
+    root = Path(tmp).resolve()
     remote = root / "remote"
     remote.mkdir()
     ssh = root / "ssh"
@@ -139,3 +141,22 @@ with tempfile.TemporaryDirectory() as tmp:
         assert (root / (name + ".copy")).read_bytes() == data
         for result in (remote / name, root / (name + ".copy")):
             assert result.stat().st_mode & 0o077 == 0
+
+    # Leave no default ssh on PATH. Both aliases must use their configured executable.
+    transport = ssh.rename(root / "account ssh")
+    accounts = {"builder": "codex", "edge": "ssh"}
+    for alias, provider in accounts.items():
+        run("accounts", "add", alias, "--provider", provider, "--bin", transport,
+            "-w", alias + "-host", success=True, no_ssh=True)
+
+    for alias in accounts:
+        for action, source, dest in (("push", root, remote), ("pull", remote, root)):
+            name = f"{alias} {action}"
+            data = name.encode() + b"\x00\xff\n"
+            (source / name).write_bytes(data)
+            output = run(action, "--account", alias, name, name + ".copy",
+                         success=True, expected_host=alias + "-host")
+            assert output == hashlib.sha256(data).hexdigest().encode() + b"\n", output
+            assert (dest / (name + ".copy")).read_bytes() == data
+            # Neither transfer path should survive in job metadata or logs.
+            assert not any((root / "state" / "jobs").glob("*"))

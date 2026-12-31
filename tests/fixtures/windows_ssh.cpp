@@ -1,5 +1,7 @@
 // Offline ssh.exe stand-in. Inspect the remote command without executing it.
 #include <algorithm>
+#include <filesystem>
+#include <string>
 #include <string_view>
 #include <windows.h>
 
@@ -20,6 +22,34 @@ int main(int argc, char **argv) {
         if (std::find(argv + 1, end, option) == end) return 82;
 
     const std::string_view host = argv[argc - 2], command = argv[argc - 1];
+    if (host == "ssh-files.invalid" || host == "codex-files.invalid") {
+        const bool push = command.ends_with(" 'push' '16777216'");
+        if (!std::filesystem::path(argv[0]).is_absolute() ||
+            !command.starts_with("exec 'python3' '-I' '-S' '-c' ") ||
+            (!push && !command.ends_with(" 'pull' '16777216'")))
+            return 90;
+
+        // The wire format pairs a SHA-256 hex digest with bytes 0 through 255.
+        constexpr auto digest = "40aff2e9d2d8922e47afd4648e6967497158785fbd1da870e7110266bf944880"sv;
+        std::string packet(digest);
+        for (int i = 0; i < 256; ++i) packet.push_back(static_cast<char>(i));
+        std::string request = "/work/" + std::string(host) + " file" + '\0';
+        if (push) request += packet;
+        std::string_view remaining = request;
+        char bytes[512];
+        DWORD count = 0;
+        for (;;) {
+            if (!::ReadFile(::GetStdHandle(STD_INPUT_HANDLE), bytes, sizeof(bytes), &count, nullptr)) {
+                if (::GetLastError() != ERROR_BROKEN_PIPE) return 91;
+                break;
+            }
+            if (!count) break;
+            if (!remaining.starts_with(std::string_view(bytes, count))) return 92;
+            remaining.remove_prefix(count);
+        }
+        if (!remaining.empty()) return 93;
+        return emit(STD_OUTPUT_HANDLE, push ? digest : std::string_view(packet)) ? 0 : 94;
+    }
     if (host == "script.invalid") {
         if (!command.starts_with("exec '/bin/sh' '-c' ") ||
             command.find("exec </dev/null") == command.npos ||

@@ -69,6 +69,7 @@ std::optional<std::string> find_receipt(const std::string &text,
                                         const std::string &id, bool allow_echo = false); // find candidate in decorated output
 Outcome run_dock(const Job &, const Save &);
 Outcome run_raft(const Job &, const Save &);
+Args ssh_args(const Job &);
 Outcome run_ssh(const Job &, const Save &);
 Outcome run_colab(const Job &, const Save &);
 Outcome run_codex(const Job &, const Save &);

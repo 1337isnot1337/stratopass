@@ -1,0 +1,96 @@
+"""Offline POSIX checks that account failures block both transfer directions."""
+import fcntl
+import json
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+
+
+cli = Path(sys.argv[1]).resolve(strict=True)
+with tempfile.TemporaryDirectory(prefix="stratopass transfer ") as tmp:
+    root = Path(tmp).resolve()
+    env = dict(HOME=str(root), PATH=str(root), STRATO_STATE=str(root / "state"),
+               STRATO_ACCOUNTS=str(root / "accounts.json"), STRATO_CONFIG=str(root / "config.json"))
+    trace = root / "calls"
+    client = root / "configured ssh"
+    adapter = root / "quota"
+    (root / "src").write_bytes(b"payload")
+    # Record attempts even if a transport failure would give the same exit code.
+    for tool, mark in ((client, "C"), (root / "ssh", "S")):
+        tool.write_text(f'#!/bin/sh\nprintf {mark} >> "$HOME/calls"\nexit 99\n')
+        tool.chmod(0o700)
+    adapter.write_text(r'''#!/bin/sh
+set -eu
+printf Q >> "$HOME/calls"
+IFS= read -r reply < "$HOME/reply"
+printf '%s\n' "$reply"
+''')
+    adapter.chmod(0o700)
+
+    def invoke(*args, code=0, calls=""):
+        trace.write_text("")
+        result = subprocess.run([cli, *args], cwd=root, env=env, stdin=subprocess.DEVNULL,
+                                capture_output=True, timeout=10)
+        assert result.returncode == code, result
+        assert trace.read_text() == calls, (args, trace.read_text(), calls)
+        return result.stdout
+
+    def reject(name, calls=""):
+        for action in ("push", "pull"):
+            out = invoke(action, "--account", name, "src", "dest", code=125, calls=calls)
+            assert not out and not (root / "dest").exists(), (action, name)
+
+    reject("missing")
+    for provider, target in (("colab-ssh", ["-w", "host"]), ("codex-agent", [])):
+        invoke("accounts", "add", "other", "--provider", provider, "--bin", client, *target)
+        reject("other")
+        invoke("accounts", "remove", "other")
+
+    invoke("accounts", "add", "edge", "--provider", "ssh", "-w", "host", "--bin", client)
+    invoke("accounts", "disable", "edge")
+    reject("edge")
+    invoke("accounts", "enable", "edge")
+    client.chmod(0o600)
+    reject("edge")  # An unusable configured binary must not fall back to PATH.
+    client.chmod(0o700)
+
+    invoke("accounts", "add", "cloud", "--provider", "codex", "-w", "cloud-host", "--bin", client)
+    locks = root / "shared"
+    locks.mkdir(mode=0o700)
+    ready = dict(state="ready", busy=False, age_s=1, remaining_pct={"weekly": 50}, identity="a" * 64)
+
+    def quota(row):
+        (root / "reply").write_text(json.dumps(dict(edge=row, cloud=row)) + "\n")
+
+    quota(ready)
+    invoke("accounts", "quota", adapter, "--pin", "--lock-dir", locks, calls="Q")
+    accounts = json.loads(invoke("accounts", "--json", calls="Q"))
+    for name in ("edge", "cloud"):
+        assert accounts[name]["state"] == "ready", accounts
+        for directory in (root / ".slots", locks):
+            with (directory / f"{name}.lock").open("r+b") as slot:
+                fcntl.flock(slot, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                reject(name)
+
+    # Transfers have no job directory. A caller's cancel file must not stop quota or SSH.
+    (root / "cancel").touch()
+    reject("cloud", calls="QC")  # The mock transport deliberately exits 99.
+    (root / "cancel").unlink()
+
+    # Hold edge's pin throughout SSH. A nested pull via cloud must stop before a second probe.
+    env["TEST_CLI"] = str(cli)
+    client.write_text(r'''#!/bin/sh
+printf C >> "$HOME/calls"
+if [ -z "$NESTED" ]; then
+    NESTED=1 "$TEST_CLI" pull --account cloud src dest
+    [ "$?" -eq 125 ] && printf B >> "$HOME/calls"
+fi
+exit 99
+''')
+    invoke("push", "--account", "edge", "src", "dest", code=125, calls="QCB")
+
+    for row in (dict(ready, age_s=901), dict(ready, identity="b" * 64)):
+        quota(row)
+        for name in ("edge", "cloud"):
+            reject(name, calls="Q")

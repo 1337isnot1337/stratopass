@@ -187,6 +187,8 @@ stratopass push -w my-codex inputs.csv inputs.csv
 stratopass pull -w my-codex results.csv results.csv
 ```
 
+For a saved `ssh` or `codex` account, replace `-w my-codex` with `--account NAME`. Transfers use its SSH binary, host, quota checks and exclusive slot. They print the verified digest and create no job record. If a push is unconfirmed, check the destination on that same host before retrying.
+
 Only send data authorized for the target. Commands, scripts and output can appear in process listings, shell or provider histories, remote repositories and logs. Keep secrets out of them. Protect local job data under `$XDG_STATE_HOME/stratopass` (default `~/.local/state/stratopass`) or `%LOCALAPPDATA%\StratoPass\state` on Windows, or set `STRATO_STATE` to a private directory. Output remains there until you remove it.
 
 ## Profiles and batches

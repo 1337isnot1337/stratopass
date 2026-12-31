@@ -106,11 +106,42 @@ std::string shell_join(const Args &args) {
     return result;
 }
 
-Outcome run_ssh(const Job &j, const Save &save) {
+Args ssh_args(const Job &j) {
     constexpr auto allowed = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_.-";
     if (j.workspace.empty() || j.workspace.find_first_of("_.-") == 0 ||
         j.workspace.find_first_not_of(allowed) != std::string::npos)
-        return {"blocked", {}, "SSH requires a named host alias"};
+        throw std::invalid_argument("SSH requires a named host alias");
+    // Preserve the profile's proxy, identity and host-key settings. Replace
+    // its interactive login command with our own non-interactive session.
+    return {j.bin.empty() ? "ssh" : j.bin,
+            "-T",
+            "-S",
+            "none",
+            "-o",
+            "BatchMode=yes",
+            "-o",
+            "ForwardAgent=no",
+            "-o",
+            "ClearAllForwardings=yes",
+            "-o",
+            "ForwardX11=no",
+            "-o",
+            "StrictHostKeyChecking=yes",
+            "-o",
+            "ConnectTimeout=30",
+            "-o",
+            "RemoteCommand=none",
+            "-o",
+            "SessionType=default",
+            "-o",
+            "ForkAfterAuthentication=no",
+            "-o",
+            "StdinNull=no",
+            "--",
+            j.workspace};
+}
+
+Outcome run_ssh(const Job &j, const Save &save) {
     if (j.script.empty() && (j.argv.empty() || j.argv.front().empty()))
         return {"blocked", {}, "SSH requires a command or script"};
     if (j.dir.empty()) return {"blocked", {}, "missing SSH job directory"};
@@ -130,6 +161,7 @@ Outcome run_ssh(const Job &j, const Save &save) {
     p.timeout = j.timeout + grace;
     p.cancel_file = j.dir / "cancel";
     try {
+        p.args = ssh_args(j);
 #ifdef _WIN32
         // Leave bare names such as "ssh" to the process launcher's PATH search.
         if (j.bin.find_first_of("/\\") != std::string::npos) {
@@ -190,34 +222,6 @@ ${1%.}"' '/bin/sh')sh";
             if (remote.size() >= 128 * 1024)
                 return {"blocked", {}, "quoted command too long, use --script"};
         }
-        // Preserve the profile's proxy, identity and host-key settings. Replace
-        // its interactive login command with our own non-interactive session.
-        p.args = {j.bin.empty() ? "ssh" : j.bin,
-                  "-T",
-                  "-S",
-                  "none",
-                  "-o",
-                  "BatchMode=yes",
-                  "-o",
-                  "ForwardAgent=no",
-                  "-o",
-                  "ClearAllForwardings=yes",
-                  "-o",
-                  "ForwardX11=no",
-                  "-o",
-                  "StrictHostKeyChecking=yes",
-                  "-o",
-                  "ConnectTimeout=30",
-                  "-o",
-                  "RemoteCommand=none",
-                  "-o",
-                  "SessionType=default",
-                  "-o",
-                  "ForkAfterAuthentication=no",
-                  "-o",
-                  "StdinNull=no",
-                  "--",
-                  j.workspace};
         p.args.push_back(std::move(remote));
         save({{"state", "submitting"}});
     } catch (const std::exception &e) {
