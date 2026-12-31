@@ -134,9 +134,11 @@ Outcome watch_claude(const Job& j, Proc p, const std::string& cli, const std::st
     p.unset.insert(p.unset.end(), {"TMUX", "TMUX_PANE", "BASH_ENV", "ENV", "CLAUDECODE"});
     const auto help = execute(p);
     const auto text = normalized_help(help.out);
+    const auto option = text.find("--cloud [description|session_id|url]");
+    const auto cloud = option == std::string::npos ? std::string_view{} :
+        std::string_view(text).substr(option, text.find(" -", option) - option);
     if (help.code || help.cancelled || help.truncated || help.timed_out ||
-        text.find("--cloud [description|session_id|url]") == std::string::npos ||
-        text.find("attach to an existing") == std::string::npos ||
+        cloud.find("or attach to an existing") == std::string_view::npos ||
         text.find("--ax-screen-reader") == std::string::npos ||
         text.find("--safe-mode") == std::string::npos)
         return manual_collection(j, "Could not confirm attachment support in the Claude CLI.");
@@ -152,10 +154,13 @@ Outcome watch_claude(const Job& j, Proc p, const std::string& cli, const std::st
             if (auto receipt = find_receipt(screen, j.id, true))
                 return import_receipt(j, *receipt);
         }
-        for (const auto* marker : {"Attaching to an existing cloud session is not", "Do you trust",
-                                   "trust this folder", "trust the files", "Please run /login",
-                                   "Sign in to Claude", "not enabled for your account"})
-            if (screen.find(marker) != std::string::npos)
+        auto notice = normalized_help(screen);
+        for (auto& c : notice)
+            if (c >= 'A' && c <= 'Z') c += 'a' - 'A';
+        for (const auto* marker : {"attaching to an existing cloud session is not", "do you trust",
+                                   "trust this folder", "trust the files", "please run /login",
+                                   "sign in to claude", "not enabled for your account"})
+            if (notice.find(marker) != std::string::npos)
                 return manual_collection(j, "Claude blocked automatic attachment or requires interaction.");
         std::this_thread::sleep_for(delay);
         delay = std::min(delay * 2, 2000ms);

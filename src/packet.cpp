@@ -48,10 +48,25 @@ std::string python_source(const Job& j) {
         }
         source += "a=" + decoded_bytes(packed) + ".split(b'\\0')\n";
     }
+    std::string pass;
     if (!j.script.empty()) {
-        source += "import tempfile\nscript=tempfile.NamedTemporaryFile()\n"
-                  "script.write(" + decoded_bytes(read_file(j.script, 1024 * 1024)) + ")\n"
-                  "script.flush()\na[:0]=['/bin/sh',script.name]\n";
+        const auto body = read_file(j.script, 1024 * 1024);
+        // The VM may have no writable temporary directory. Small scripts fit
+        // in one exec argument. Keep stdin at EOF and $1 at the first user arg.
+        if (body.size() < 96 * 1024) {
+            source += "a[:0]=['/bin/sh','-c'," + decoded_bytes(body) + ",'stratopass']\n";
+        } else {
+            // Avoid Linux's per-argument size limit for larger scripts.
+            source += R"py(try:
+ f=os.fdopen(os.memfd_create('script'),'wb')
+ path='/proc/self/fd/'+str(f.fileno())
+except (AttributeError,OSError):
+ import tempfile
+ f=tempfile.NamedTemporaryFile()
+ path=f.name
+f.write()py" + decoded_bytes(body) + ")\nf.seek(0)\na[:0]=['/bin/sh',path]\n";
+            pass = ",pass_fds=(f.fileno(),)";
+        }
     }
     source += "n=" + std::to_string(j.tail) + "\n"
               "end=now()+" + std::to_string(j.timeout) + "\n";
@@ -67,7 +82,7 @@ std::string python_source(const Job& j) {
                   " buf[i]+=x\n del buf[i][:-n]\n";
     }
     return source + R"py(try:
-    p=sp.Popen(a,stdin=sp.DEVNULL,stdout=-1,stderr=-1,start_new_session=True)py" + cwd + R"py()
+    p=sp.Popen(a,stdin=sp.DEVNULL,stdout=-1,stderr=-1,start_new_session=True)py" + cwd + pass + R"py()
 except OSError as e:
     keep(1,(e.strerror+'\n').encode())
     rc=127 if e.errno==2 else 126

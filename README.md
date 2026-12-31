@@ -10,10 +10,10 @@
 <p align="center">
   <a href="https://github.com/1337isnot1337/stratopass/releases/latest"><img src="https://img.shields.io/github/v/release/1337isnot1337/stratopass?style=flat-square&amp;color=187ddc" alt="Latest release"></a>
   <a href="https://github.com/1337isnot1337/stratopass/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/1337isnot1337/stratopass/ci.yml?branch=main&amp;style=flat-square&amp;label=tests" alt="Tests"></a>
-  <a href="https://github.com/1337isnot1337/stratopass/blob/main/docs/reference.md#install-on-linux"><img src="https://img.shields.io/badge/Linux-x86__64-187ddc?style=flat-square" alt="Linux x86-64"></a>
+  <a href="https://github.com/1337isnot1337/stratopass/blob/main/docs/reference.md#install"><img src="https://img.shields.io/badge/Linux%20%C2%B7%20macOS%20%C2%B7%20Windows-187ddc?style=flat-square" alt="Linux, macOS and Windows"></a>
 </p>
 
-Your coding agent gets the program’s output and exit code. On a connected Codex workspace, each command runs over SSH without another model call.
+Your coding agent gets stdout, stderr and the exit code. With SSH enabled on a Codex workspace, each command runs directly, with no extra model call.
 
 ## Set up
 
@@ -25,7 +25,7 @@ Set up https://github.com/1337isnot1337/stratopass using llms.txt
 
 Your agent installs the CLI and runs a small test if a workspace is connected. You may need to sign in or enable access once.
 
-Gemini supports direct commands through Antigravity (experimental). Claude requires you to copy the result back.
+Gemini runs commands through Antigravity. Claude can return results automatically when session attachment is available. Both integrations are experimental.
 
 <p align="center">
   <a href="https://github.com/1337isnot1337/stratopass/blob/main/llms.txt">Agent setup</a> ·

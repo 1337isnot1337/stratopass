@@ -123,7 +123,14 @@ printf 'script stderr' >&2
 exit 37
 )sh");
     j.argv = odd;
+    if (sf::python_source(j).find("tempfile") != std::string::npos)
+        throw std::runtime_error("small scripts must work on read-only VMs");
     check(j, 37, exact, "script stderr");
+
+    j.id = "large-script";
+    sf::atomic_write(j.script, "#" + std::string(200000, 'x') + "\nprintf '%s' \"$1\"\n");
+    j.argv = {"large argument"};
+    check(j, 0, "large argument", "");
 
     j.id = "tails";
     j.script.clear();

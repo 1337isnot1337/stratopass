@@ -29,6 +29,9 @@ if tool == "claude":
         print("  --ax-screen-reader  Use screen reader mode")
         if mode == "legacy-help":
             print("  --cloud [description]  Create a cloud session with the given description")
+        elif mode == "unrelated-help":
+            print("  --cloud [description|session_id|url]  Cannot attach to an existing session")
+            print("  --other  Start another tool or attach to an existing one")
         elif mode == "wrapped-help":
             print("  --cloud [description|session_id|url]  Create a cloud session with the given")
             print("                                        description, or attach to an")
@@ -64,6 +67,8 @@ elif action == ["capture-pane", "-p", "-J"]:
     (root / "captured").touch()
     if mode == "unsupported":
         print("Error: Attaching to an existing cloud session is not supported in this version.")
+    elif mode == "login":
+        print("PLEASE run\n   /login")
     elif mode != "disconnected":
         data = json.loads(receipt.read_bytes())
         if mode == "wrong-id":
@@ -93,6 +98,8 @@ def check(mode):
         (tools / "git").symlink_to(shutil.which("git"))
         (tools / "python3").symlink_to(sys.executable)
         for name in ("claude", "tmux"):
+            if name == "tmux" and mode == "no-tmux":
+                continue
             tool = tools / name
             tool.write_text(f"#!{sys.executable} -I\nsession = {session!r}\n" + fake)
             tool.chmod(0o700)
@@ -116,7 +123,7 @@ def check(mode):
             assert recovery in job["message"] and recovery.encode() in result.stderr, (mode, job)
             assert job["url"].encode() in result.stderr, (mode, result)
             # Distinguish the fallback paths without pinning the full diagnostic.
-            hint = {"legacy-help": "support", "unsupported": "interaction",
+            hint = {"legacy-help": "support", "unsupported": "interaction", "login": "interaction",
                     "disconnected": "tmux"}.get(mode)
             if hint:
                 assert hint in job["message"].lower(), (mode, job)
@@ -132,7 +139,7 @@ def check(mode):
         claude = [c[1:] for c in calls if c[0] == "claude"]
         assert ["--help"] in claude and sum("--cloud" in c for c in claude) == 1, claude
         tmux = [c[1:] for c in calls if c[0] == "tmux"]
-        if mode == "legacy-help":
+        if mode in ("legacy-help", "unrelated-help", "no-tmux"):
             assert not tmux, tmux
             return
         assert (root / "started").exists() and (root / "captured").exists(), (mode, tmux)
@@ -145,5 +152,5 @@ def check(mode):
 
 
 for case in ("valid", "wrapped-help", "echo", "conflict", "truncated-echo", "legacy-help", "unsupported",
-             "wrong-id", "bad-digest", "disconnected"):
+             "wrong-id", "bad-digest", "disconnected", "login", "unrelated-help", "no-tmux"):
     check(case)
