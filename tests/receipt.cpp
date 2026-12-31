@@ -1,6 +1,7 @@
 #include "sf.hpp"
 
 #include <cstdlib>
+#include <random>
 #include <iostream>
 #include <limits>
 #include <system_error>
@@ -17,9 +18,9 @@ void check(bool ok, const std::string& reason) {
 struct TempDir {
     fs::path path;
     TempDir() {
-        auto name = (fs::temp_directory_path() / "sf-receipt-XXXXXX").string();
-        check(::mkdtemp(name.data()) != nullptr, "mkdtemp failed");
-        path = name;
+        auto name = "sf-receipt-" + std::to_string(std::random_device{}());
+        path = fs::temp_directory_path() / name;
+        check(fs::create_directory(path), "create temp directory");
     }
     ~TempDir() {
         std::error_code ec;

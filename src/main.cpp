@@ -451,13 +451,17 @@ int worker(const Args &args) {
     j.id = args[0];
     j.dir = job_root() / j.id;
     private_dir(j.dir);
-    std::wstring path(32768, L'\0');
-    DWORD count = GetFinalPathNameByHandleW(handle, path.data(), static_cast<DWORD>(path.size()), 0);
-    if (!count || count >= path.size()) throw Error("cannot identify worker lock");
-    path.resize(count);
-    auto expected = (j.dir / "worker.lock").lexically_normal().make_preferred().wstring();
-    if (path.starts_with(L"\\\\?\\")) path.erase(0, 4);
-    if (_wcsicmp(path.c_str(), expected.c_str())) throw Error("worker lock mismatch");
+    // Match volume and file identity, including when Windows supplies a short
+    // path or a different spelling of the same local path to the worker.
+    const auto actual = windows_host::inspect_handle(handle);
+    windows_host::Handle expected;
+    expected.handle = ::CreateFileW((j.dir / "worker.lock").c_str(), 0,
+                                    FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
+                                    OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+    const auto info = windows_host::inspect_handle(expected.handle);
+    if (actual.dwVolumeSerialNumber != info.dwVolumeSerialNumber ||
+        actual.nFileIndexLow != info.nFileIndexLow || actual.nFileIndexHigh != info.nFileIndexHigh)
+        throw Error("worker lock mismatch");
     auto m = metadata(j.dir);
     if (m.at("state") != "queued") throw Error("job already started");
     auto request = json::parse(read_file(j.dir / "request", 1024 * 1024));

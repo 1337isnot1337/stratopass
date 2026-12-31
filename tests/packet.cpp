@@ -1,4 +1,5 @@
 #include "sf.hpp"
+#include <unistd.h>
 
 #include <chrono>
 #include <cstdlib>

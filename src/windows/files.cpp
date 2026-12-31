@@ -95,8 +95,15 @@ void write_file(const fs::path &path, const std::string &data, bool replace) {
 std::string read_file(const fs::path &path, size_t limit) {
     const auto full = checked_path(path);
     File file;
-    file.handle = ::CreateFileW(full.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE,
-                                nullptr, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+    // A freshly renamed metadata file can still be held by the writer
+    // for the few instructions before its exclusive handle closes.
+    for (int attempt=0;;++attempt) {
+        file.handle = ::CreateFileW(full.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE,
+                                    nullptr, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+        if (file.handle != INVALID_HANDLE_VALUE || ::GetLastError() != ERROR_SHARING_VIOLATION ||
+            attempt == 4) break;
+        ::Sleep(1u << attempt);
+    }
     if (file.handle == INVALID_HANDLE_VALUE) fail("open", full);
     BY_HANDLE_FILE_INFORMATION info{};
     if (!::GetFileInformationByHandle(file.handle, &info)) fail("file information", full);

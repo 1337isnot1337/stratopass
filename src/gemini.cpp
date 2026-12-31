@@ -163,20 +163,33 @@ bool ready(const Terminal &terminal, bool bash, const std::string &id, std::stri
         status = line;
     }
     if (paste.empty()) return true;
-    if (prompt && status.substr(2) == paste) return true;
-    if (!prompt && status.find("! " + std::string(paste)) != status.npos) return true;
-    // The wrapper is printable ASCII on one line, so bytes == characters.
-    // A lost or incomplete paste must never produce an Enter keystroke.
-    auto start = status.rfind("[Pasted text #");
-    if ((prompt && start != 2) || start == status.npos || start < 2 ||
-        status.substr(start - 2, 2) != "! ")
-        return false;
+    if (!prompt) {
+        // Legacy banner layout. Require exactly one complete Bash input row.
+        std::string_view input;
+        for (auto rest = status; !rest.empty();) {
+            auto end = rest.find('\n');
+            auto row = rest.substr(0, end);
+            row.remove_prefix(std::min(row.size(), row.find_first_not_of(" \t")));
+            row = row.substr(0, row.find_last_not_of(" \r\t") + 1);
+            if (row.starts_with("! ")) {
+                if (!input.empty()) return false;
+                input = row;
+            }
+            if (end == rest.npos) break;
+            rest.remove_prefix(end + 1);
+        }
+        status = input;
+    }
+    if (!status.starts_with("! ")) return false;
+    if (status.substr(2) == paste) return true;
+    // The wrapper is printable ASCII, so bytes equal characters.
+    if (!status.starts_with("! [Pasted text #")) return false;
+    constexpr size_t start = 2;
     auto label = status.substr(start + std::string_view("[Pasted text #").size());
     auto end = label.find_first_not_of("0123456789");
     if (end == 0 || end == label.npos) return false;
     const auto expected = " " + std::to_string(paste.size()) + " chars]";
-    if (prompt) return label.substr(end) == expected;
-    return label.substr(end).starts_with(expected);
+    return label.substr(end) == expected;
 }
 
 // -J joins tmux soft wraps. agy may still hard-wrap a JSON string with

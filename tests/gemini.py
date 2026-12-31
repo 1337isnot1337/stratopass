@@ -191,3 +191,7 @@ check("extra-prefix", [compact(">"), compact("!"), compact("! stale ! [Pasted te
 check("changed-mode", [compact(">"), compact("!"), collapsed], paste)
 stale = compact("! [Pasted text #1 $N chars]").rsplit("\n", 1)[0]
 check("back-to-chat", [compact(">"), compact("!"), stale + "\n  > [Pasted text #1 $N chars]"], paste)
+
+check("success", [compact(">"), compact("!"), compact("! $COMMAND")], submit, 0)
+check("stale-suffix", [remote, bash, "! $COMMAND stale\n" + bash], paste)
+check("stale-label", [remote, bash, "! [Pasted text #1 $N chars] extra\n" + bash], paste)

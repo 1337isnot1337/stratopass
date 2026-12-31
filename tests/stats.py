@@ -10,7 +10,7 @@ binary = Path(sys.argv[1]).resolve()
 
 with tempfile.TemporaryDirectory() as tmp:
     store = Path(tmp) / "state"
-    env = dict(HOME=tmp, PATH=os.defpath, STRATO_STATE=str(store))
+    env = dict(os.environ, HOME=tmp, STRATO_STATE=str(store))
 
     def cli(*args, expected=0):
         result = subprocess.run([binary, *args], cwd=tmp, env=env, timeout=15,
@@ -22,8 +22,8 @@ with tempfile.TemporaryDirectory() as tmp:
     assert empty["overall"]["jobs"] == 0 and empty["providers"] == {}, empty
     assert empty["overall"]["wall_ms"]["mean"] is None, empty
 
-    cli("run", "--provider", "local", "--", "true")
-    cli("run", "--provider", "local", "--", "false", expected=1)
+    cli("run", "--provider", "local", "--", sys.executable, "-I", "-c", "pass")
+    cli("run", "--provider", "local", "--", sys.executable, "-I", "-c", "raise SystemExit(1)", expected=1)
     report = json.loads(cli("stats", "--json"))
     overall = report["overall"]
     assert report["providers"] == {"local": overall}, report
