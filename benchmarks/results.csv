@@ -84,3 +84,9 @@ cf66ec0,gemini,nonzero,failed,23,8260.0,true
 849bfb3,gemini,unicode,done,0,7431.32,true
 849bfb3,gemini,stderr,done,0,7438.28,true
 849bfb3,gemini,stdin_eof,done,0,7445.11,true
+a82f313,codex-agent,stdin-script,failed,23,37627.79,true
+a82f313,gemini,stdin-script,failed,23,7544.23,true
+f314104,codex-agent,argv,done,0,51067.07,true
+f314104,codex-agent,stdin-script,failed,23,47765.67,true
+f314104,gemini,binary,done,0,7556.01,true
+f314104,gemini,stdin-script,failed,23,7362.42,true

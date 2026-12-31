@@ -2,7 +2,7 @@
 
 First use can download the tokenizer vocabulary. The default sample measures
 the hello request and expected receipt. Use --extended to compare repetitive
-and deterministic random arguments at four per-stream output limits.
+and deterministic random ASCII arguments at four per-stream output limits.
 Neither mode measures billing, server instructions, reasoning or tool traffic.
 """
 import argparse
@@ -33,6 +33,8 @@ def sample(binary, argv=("/bin/sh", "-c", r"printf 'hello\n'"), stdout=b"hello\n
             [binary, "run", "--provider", "codex-agent", "--json", "--timeout", "120",
              "--tail", str(tail), "--", *argv],
             env=env, cwd=directory, stdin=subprocess.DEVNULL, capture_output=True, timeout=10)
+        if not result.stdout:
+            raise RuntimeError("CLI rejected the sample before producing any job metadata")
         job = json.loads(result.stdout)
         if result.returncode != 125 or job["state"] != "unknown":
             raise RuntimeError("Unexpected Codex capture result")
@@ -60,12 +62,12 @@ def count(request, receipt):
 
 
 def extended(binary):
-    # Equal-size POSIX byte arguments. NUL cannot appear in argv.
+    # Codex requires readable UTF-8 arguments. Keep each stream exactly 4096 bytes.
     size = 4096
-    random = hashlib.shake_256(b"stratopass-prompt-v1").digest(2 * size).replace(b"\0", b"\x01")
+    random = base64.b64encode(hashlib.shake_256(b"stratopass-prompt-v2").digest(3 * size // 2))
     cases = {}
     for name, out, err in (("repeated", b"A" * size, b"B" * size),
-                           ("random", random[:size], random[size:])):
+                           ("random_ascii", random[:size], random[size:])):
         argv = ["/bin/sh", "-c", 'printf %s "$1"; printf %s "$2" >&2', "sh", out, err]
         for tail in (0, 64, 512, size):
             request, receipt = sample(binary, argv, out, err, tail)
@@ -82,7 +84,7 @@ def extended(binary):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary", type=Path)
-    parser.add_argument("--extended", action="store_true", help="compare input compression and output limits")
+    parser.add_argument("--extended", action="store_true", help="compare repetitive and random ASCII data at four output limits")
     args = parser.parse_args()
     binary = args.binary.resolve()
     print(json.dumps(extended(binary) if args.extended else count(*sample(binary))))

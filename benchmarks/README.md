@@ -22,6 +22,8 @@ The [Linux x64 build](https://github.com/1337isnot1337/stratopass/actions/runs/5
 
 With plaintext programs at [`36f5570`](https://github.com/1337isnot1337/stratopass/actions/runs/53041105212), both Codex checks passed again. The argument test took 40.93 s and the shell script took 41.81 s. The launch film shows a separate Gemini run. A C++20 program round-tripped 4,096 integers through hexadecimal text. It wrote `4,096 checks passed` to stdout, wrote nothing to stderr and exited 0. The film shortens the wait.
 
+The [v0.3.2 build](https://github.com/1337isnot1337/stratopass/actions/runs/53046184486) passed four live checks. Both providers preserved all four literal arguments of a piped script, including the empty string and `$HOME`. The script saw EOF on stdin, wrote the expected bytes to each stream and exited 23. It took 47.77 seconds on Codex and 7.36 seconds on Gemini. Codex also passed the argument test and Gemini passed the binary test. Use `--case stdin-script` to repeat just the piped script.
+
 The median covers `run` through completion, excluding subsequent log reads. These targets and suites differ. To reproduce a run, select the appropriate command below. Each sends real jobs.
 
 ```sh
@@ -40,17 +42,19 @@ After the fix, the same probe on `4940536` verified both compressed fields, the 
 
 Direct SSH sends no model request per program after workspace setup. The table shows visible `codex-agent` request tokens, with byte counts in parentheses where recorded. The offline comparison used `tiktoken` 0.14.0 with `o200k_base`, a fixed job ID, a 120-second timeout and a 512-byte tail.
 
-| Request | v0.1.0 | v0.2.0 | `cf66ec0` | v0.3.1 |
-| --- | ---: | ---: | ---: | ---: |
-| Shell hello | 440 (1,400 B) | 419 (1,298 B) | 405 (1,145 B) | 386 (1,139 B) |
-| `/bin/echo` without arguments | — | 401 | 383 | 377 (1,116 B) |
-| 100 one-byte arguments | 751 (2,066 B) | 435 (1,345 B) | 421 | 577 (1,516 B) |
-| 1 KiB repetitive script | 1,322 (2,818 B) | 556 (1,528 B) | 542 | 838 (2,288 B) |
-| Latency report script | 978 (2,282 B) | 752 (1,812 B) | 738 | 611 (1,796 B) |
+| Request | v0.1.0 | v0.2.0 | `cf66ec0` | v0.3.1 | v0.3.2 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Shell hello | 440 (1,400 B) | 419 (1,298 B) | 405 (1,145 B) | 386 (1,139 B) | 381 (1,117 B) |
+| `/bin/echo` without arguments | — | 401 | 383 | 377 (1,116 B) | 372 (1,094 B) |
+| 100 one-byte arguments | 751 (2,066 B) | 435 (1,345 B) | 421 | 577 (1,516 B) | 572 (1,494 B) |
+| 1 KiB repetitive script | 1,322 (2,818 B) | 556 (1,528 B) | 542 | 838 (2,288 B) | 838 (2,288 B) |
+| Latency report script | 978 (2,282 B) | 752 (1,812 B) | 738 | 611 (1,796 B) | 611 (1,796 B) |
 
 In v0.3.1, Codex can inspect the UTF-8 program and arguments directly. This costs fewer tokens for the latency report. Highly repetitive scripts and long lists of short arguments used fewer tokens in the older compressed format. Keep scripts short or use direct SSH for large inputs.
 
-The expected v0.2.0 hello receipt adds 120 tokens. Request counts exclude receipts, server instructions, tools, reasoning and network framing. Live Codex jobs returned no usable token counts, so billed usage remains unknown.
+The expected v0.3.2 hello receipt adds 120 tokens. For two 4 KiB streams of deterministic random ASCII, the expected receipt costs 7,567 tokens at `--tail 4096`, 1,047 at `--tail 512`, 242 at `--tail 64` and 111 at `--tail 0`. Smaller tails discard earlier output. Reproduce those estimates with `prompt_size.py --extended` and the binary path.
+
+Request counts exclude receipts, server instructions, tools, reasoning and network framing. Live Codex jobs returned no usable token counts, so billed usage remains unknown.
 
 Run the single-prompt check once to cache the vocabulary, then run the offline matrix. Both commands use a fake Codex executable.
 

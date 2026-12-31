@@ -1,6 +1,6 @@
 # Offline resource benchmarks
 
-On pushes, CI compares the packaged Linux x86-64 candidate with the checksum-verified v0.2.0 release on the same runner. The scripts use temporary local state and contact no providers.
+On pushes, CI compares the packaged Linux x86-64 candidate with checksum-verified v0.2.0 and v0.3.1 releases on the same runner. The scripts use temporary local state and contact no providers.
 
 To reproduce the comparison, use a quiet Linux host with Python 3 and GNU time at `/usr/bin/time`. From the repository root, set `baseline` and `candidate` to the absolute paths of the two trusted executables, then run the scripts in order.
 
@@ -35,6 +35,33 @@ Each suite discards one warmup and varies execution order over three measured ro
 State bytes count file contents, excluding fixtures and filesystem overhead. SSH timings include the local workload and relay. Wire bytes count the command, stdin and both output streams before SSH framing, encryption or compression. The simulation measures no network latency.
 
 ## Release measurements
+
+### Repeated scripts, transfers and saved logs
+
+The [v0.3.2 candidate verification](https://github.com/1337isnot1337/stratopass/actions/runs/53046184486/job/164259473900) compared both binaries on one Linux x64 runner. Timing and memory figures are medians of three samples after warmup.
+
+| Workload | v0.3.1 | v0.3.2 |
+| --- | ---: | ---: |
+| Plan 256 jobs sharing a 1 MiB script, wall time | 152.67 ms | 3.04 ms |
+| Same plan, CPU time | 152.46 ms | 2.95 ms |
+| Stage a 1 MiB foreground SSH script on disk | 1 MiB | 0 B |
+| Collect a 291-byte receipt, wall time | 5.16 ms | 3.64 ms |
+| Same collection, minor page faults | 1,385 | 359 |
+| Push 16 MiB to a mock SSH receiver, peak CLI RSS | 40,420 KiB | 24,384 KiB |
+| Replay 10 MiB of saved logs, output bytes | 10,485,760 | 1,024 with `--tail 512` |
+
+Batch planning reuses a snapshot of the script. Actual job execution and VM startup are outside that measurement. Log replay with a tail reads the end of each stream and preserves both full files on disk. The SSH fixtures measure local processing only.
+
+To reproduce, set `baseline` to v0.3.1 and `candidate` to v0.3.2.
+
+```sh
+for suite in collect scripts transfer batch_scripts log_tail
+do
+    python3 "benchmarks/$suite.py" "$baseline" "$candidate" || exit 1
+done
+```
+
+### Earlier releases
 
 The [v0.3.0 verification job](https://github.com/1337isnot1337/stratopass/actions/runs/53039646323/job/164237145321) compared both packaged binaries on one Linux x64 runner. Times are medians of three measured rounds after warmup.
 
