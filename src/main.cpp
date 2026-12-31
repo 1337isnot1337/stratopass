@@ -50,7 +50,7 @@ const std::map<std::string, Provider> providers{{"ssh", {"ssh", "direct", true, 
                                                 {"claude", {"claude", "agent", false, run_claude}},
                                                 {"local", {"", "local", false, run_local}}};
 
-constexpr auto usage = R"(StratoPass 0.3.0  |  Run programs on cloud workspaces in your subscription
+constexpr auto usage = R"(StratoPass 0.3.1  |  Run programs on cloud workspaces in your subscription
 
   stratopass run     [options] -- PROGRAM [ARG ...]
   stratopass submit  [options] -- PROGRAM [ARG ...]
@@ -241,6 +241,15 @@ Request parse(const Args &args, json *preflight = nullptr) {
         if (r.body.find('\0') != r.body.npos) throw Error("NUL in shell script");
     }
     if (it != args.end()) j.argv.assign(it + 1, args.end());
+    if (j.provider == "codex-agent") {
+        // Reject invalid text before creating a job or contacting the provider.
+        try {
+            if (!r.body.empty()) (void)json(r.body).dump();
+            (void)json(j.argv).dump();
+        } catch (const json::type_error&) {
+            throw Error("Codex agent scripts and arguments require UTF-8 text");
+        }
+    }
     if (j.script.empty() && (j.argv.empty() || j.argv.front().empty()))
         throw Error("expected -- PROGRAM [ARG ...] or --script FILE");
     return r;
@@ -677,7 +686,7 @@ int command(const std::string &action, Args args) {
         return 0;
     }
     if (action == "--version") {
-        std::cout << "stratopass 0.3.0\n";
+        std::cout << "stratopass 0.3.1\n";
         return 0;
     }
     if (action == "run" || action == "submit") return start(parse(args), action == "submit");

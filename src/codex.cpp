@@ -30,6 +30,25 @@ bool thread_uuid(std::string_view id) {
     return true;
 }
 
+bool reported_decline(const std::string& message) {
+    if (message.size() > 65536 || message.find('\0') != std::string::npos) return false;
+    // Count keys before the parser can overwrite a conflicting claim.
+    size_t keys = 0;
+    auto count_keys = [&](int depth, json::parse_event_t event, json&) {
+        if (depth == 1 && event == json::parse_event_t::key) ++keys;
+        return true;
+    };
+    const auto answer = json::parse(message, count_keys, false);
+    if (!answer.is_object() || answer.size() != keys || answer.contains("job") ||
+        answer.contains("exit") || answer.contains("stdout") || answer.contains("stderr"))
+        return false;
+    const auto error = answer.find("error");
+    const auto executed = answer.find("executed");
+    return error != answer.end() && error->is_string() &&
+           !error->get_ref<const std::string&>().empty() &&
+           executed != answer.end() && executed->is_boolean() && !executed->get<bool>();
+}
+
 #ifdef _WIN32
 std::string utf8(std::wstring_view text) {
     const int length = static_cast<int>(text.size());
@@ -209,9 +228,15 @@ Outcome run_codex(const Job& j, const Save& save) {
             return {"unknown", {}, "Codex completion could not be confirmed"};
         // Only the completed final answer is eligible. A provider may add
         // Markdown fences, but conflicting receipts must still fail closed.
-        auto receipt = find_receipt(message,j.id);
-        if (!receipt) return {"unknown", {}, "No unique verified Codex receipt"};
-        return import_receipt(j, *receipt);
+        if (auto receipt = find_receipt(message, j.id)) {
+            // An execution claim alongside a receipt can contradict it.
+            if (message.find("\"executed\"") == std::string::npos)
+                return import_receipt(j, *receipt);
+            return {"unknown", {}, "Conflicting Codex response; verify the original session"};
+        }
+        if (reported_decline(message))
+            return {"unknown", {}, "Codex reported it declined execution; verify the original session"};
+        return {"unknown", {}, "No unique verified Codex receipt"};
     } catch (const std::exception&) {
         // Parser and transport exceptions can contain prompt or event data.
         if (!submitted) return {"blocked", {}, "Could not prepare Codex submission"};

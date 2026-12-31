@@ -60,6 +60,12 @@ elif mode == "ambiguous":
     text += json.dumps(dict(json.loads(receipt), exit=98))
 if mode == "no-receipt":
     text = "private-event"
+elif mode in ("declined", "declined-first", "declined-last"):
+    text = json.dumps(dict(error="private-reason", executed=False))
+    if mode == "declined-first":
+        text += "\n" + receipt
+    elif mode == "declined-last":
+        text = receipt + "\n" + text
 elif mode == "corrupt":
     text = json.dumps(dict(json.loads(receipt), stdout_sha256="0" * 64))
 item = dict(type="agent_message", text=text)
@@ -113,6 +119,10 @@ def check(mode, args, state, code, *, script=None, stdout=b"", stderr=b""):
         if mode == "timeout":
             options.extend(["--timeout","1"])
         if mode == "environment":
+            (root / "non-utf8").write_bytes(b"private-script\xff")
+            invalid_text = run("run", "--provider", "codex-agent", "--script", "non-utf8")
+            assert invalid_text.returncode and b"UTF-8" in invalid_text.stderr
+            assert b"private-script" not in invalid_text.stderr and not (root / "calls").exists()
             invalid = run("run", "--provider", "codex-agent", "--env", "--model", "--", *args)
             assert invalid.returncode == 125 and not (root / "calls").exists(), invalid
             env["EXPECTED_ENV_ID"] = "env_0123456789abcdef0123456789abcdef"
@@ -158,10 +168,14 @@ def check(mode, args, state, code, *, script=None, stdout=b"", stderr=b""):
         assert not Path(workspace).exists()
         visible = result.stdout + result.stderr + listing.stdout + listing.stderr
         saved = b"".join(p.read_bytes() for p in store.rglob("*") if p.is_file())
-        for secret in (b"private-event", b"private-diagnostic", b"private-arg", b"private-script"):
+        for secret in (b"private-event", b"private-diagnostic", b"private-arg", b"private-script",
+                       b"private-reason"):
             assert secret not in visible and secret not in saved, (mode, secret)
         if state == "unknown":
-            assert result.returncode != 0, result
+            assert result.returncode == 125 and job["exit"] is None, (mode, result, job)
+            if mode == "declined":
+                message = "Codex reported it declined execution; verify the original session"
+                assert job["message"] == message and message.encode() in result.stderr, mode
             assert not list(store.rglob("receipt.json")) and b"unverified" not in saved
             return
         assert result.returncode == code, result
@@ -175,7 +189,8 @@ def check(mode, args, state, code, *, script=None, stdout=b"", stderr=b""):
 
 
 for mode in ("ambiguous", "no-ack", "no-thread", "commentary-only", "no-receipt", "corrupt",
-             "failed-turn", "incomplete", "transport-error", "malformed"):
+             "failed-turn", "incomplete", "transport-error", "malformed",
+             "declined", "declined-first", "declined-last"):
     check(mode, ["/bin/echo", "unverified"], "unknown", 0, stdout=b"unverified\n")
 
 check("timeout", ["/bin/sleep", "5"], "failed", 124)

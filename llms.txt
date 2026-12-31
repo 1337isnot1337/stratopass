@@ -1,10 +1,10 @@
-# StratoPass 0.3.0 agent setup
+# StratoPass 0.3.1 agent setup
 
 Report the version, remote test result and missing steps. Preserve user settings and files. Never guess hosts, sign in automatically, copy credentials or accept trust prompts. Get explicit approval before incurring charges.
 
 ## Check first
 
-Check PATH and the default location for a trusted binary. If `stratopass --version` prints `stratopass 0.3.0`, skip installation. Use the verified path throughout.
+Check PATH and the default location for a trusted binary. If `stratopass --version` prints `stratopass 0.3.1`, skip installation. Use the verified path throughout.
 
 - Unix uses `$HOME/.local/bin/stratopass`.
 - PowerShell uses `& "$env:LOCALAPPDATA\StratoPass\bin\stratopass.exe"`.
@@ -16,18 +16,18 @@ Download one installer (x64 or ARM64) in a fresh private temporary directory. No
 Linux or macOS (Bash)
 
 ```bash
-curl -q -fsSL --proto '=https' --proto-redir '=https' -o install.sh https://raw.githubusercontent.com/1337isnot1337/stratopass/v0.3.0/scripts/install.sh
+curl -q -fsSL --proto '=https' --proto-redir '=https' -o install.sh https://raw.githubusercontent.com/1337isnot1337/stratopass/v0.3.1/scripts/install.sh
 cat install.sh
 ```
 
 Windows (check for PowerShell 7 with `Get-Command pwsh` first)
 
 ```powershell
-Invoke-WebRequest -Uri 'https://raw.githubusercontent.com/1337isnot1337/stratopass/v0.3.0/scripts/install.ps1' -OutFile install.ps1
+Invoke-WebRequest -Uri 'https://raw.githubusercontent.com/1337isnot1337/stratopass/v0.3.1/scripts/install.ps1' -OutFile install.ps1
 Get-Content -LiteralPath install.ps1
 ```
 
-After review, run `bash install.sh` or `pwsh -NoProfile -File .\install.ps1`. Both verify the archive against v0.3.0 SHA256SUMS and check the binary version. Stop on errors. Remove your temporary files and verify `stratopass --version`.
+After review, run `bash install.sh` or `pwsh -NoProfile -File .\install.ps1`. Both verify the archive against v0.3.1 SHA256SUMS and check the binary version. Stop on errors. Remove your temporary files and verify `stratopass --version`.
 
 ## Verify access
 
@@ -50,10 +50,10 @@ Profiles use `$STRATO_CONFIG` or `$XDG_CONFIG_HOME/stratopass/config.json` (defa
 
 Save an alias on request with `stratopass accounts add NAME --provider ssh -w ALIAS`. Use `stratopass run --account NAME -- PROGRAM ARG...`. Providers `ssh` and `codex` save full output by default. Add `--capture N` before `--` for the last N bytes per stream (requires remote Python 3).
 
-Use `submit` then `wait JOB_ID` for long jobs. Review the past day's jobs with `stratopass health --since 86400`. Inspect unknown jobs before retrying. Never fall back to local compute.
+Use `submit` then `wait JOB_ID` for long jobs. Review the past day's jobs with `stratopass health --since 86400`. Check unknown jobs in the original session. Honor refusals and never retry automatically. Never fall back to local compute.
 
 Use `--provider colab-ssh -w SESSION` for existing sessions. Allocating a Colab runtime needs approval. Gemini uses `--provider gemini -w UUID` with an initialized Antigravity session, agy 1.6.4+, tmux and Python 3 (WSL on Windows).
 
 Use `codex-agent` or `claude` only for requested model calls. Claude requires Git, sign-in and cloud uploads. Automatic collection requires tmux and session attachment on Linux or macOS. For `awaiting_receipt` or an `unknown` job with a matching receipt, import the session's final JSON with `stratopass collect JOB_ID receipt.json` using the original local ID.
 
-For builds, providers, transfers and batches see https://github.com/1337isnot1337/stratopass/blob/v0.3.0/docs/reference.md
+For builds, providers, transfers and batches see https://github.com/1337isnot1337/stratopass/blob/v0.3.1/docs/reference.md

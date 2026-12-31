@@ -166,6 +166,9 @@ int health(ScanJobs scan, const Args &args) {
                         {"kind", labels[kind]},
                         {"exit", code ? json(*code) : json(nullptr)}};
         if (!account.empty()) failure["account"] = account;
+        if (provider == "codex-agent" && state == "unknown" &&
+            field(job, "message") == "Codex reported it declined execution; verify the original session")
+            failure["reason"] = "provider_declined";
         if (kind == Unknown || kind == AwaitingReceipt) {
             const auto &remote = field(job, "remote_id");
             failure["has_remote_id"] =
@@ -219,6 +222,7 @@ int health(ScanJobs scan, const Args &args) {
                 std::cout << " account=" << row.at("account").get<std::string>();
             std::cout << ' ' << row.at("kind").get<std::string>() << " exit=" << row.at("exit");
             if (row.contains("has_remote_id")) std::cout << " has_remote_id=" << row.at("has_remote_id");
+            if (row.contains("reason")) std::cout << " reason=" << row.at("reason").get<std::string>();
             std::cout << '\n';
         }
         if (limited) std::cout << "Showing the 10 most recent failures.\n";

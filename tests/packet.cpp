@@ -9,6 +9,7 @@
 #include <sys/wait.h>
 #endif
 #include <system_error>
+#include <vector>
 
 namespace {
 namespace fs = std::filesystem;
@@ -41,10 +42,16 @@ void check(const sf::Job& j, int code, const std::string& out, const std::string
     stream("stdout", out);
     stream("stderr", err);
 
-    const sf::Args commands[] = {
+    std::vector<sf::Args> commands = {
         {"python3", "-I", "-c", sf::python_source(j)},
         {"/bin/sh", "-c", sf::remote_command(j)},
     };
+    if (j.provider == "codex-agent") {
+        const auto prompt = sf::make_prompt(j);
+        const auto start = prompt.find("python3 -I - <<");
+        if (start == std::string::npos) throw std::runtime_error("missing Codex heredoc");
+        commands.push_back({"/bin/sh", "-c", prompt.substr(start)});
+    }
     // A remote worker cannot access the original script.
     if (!j.script.empty()) fs::remove(j.script);
     for (const auto& args : commands) {
@@ -143,6 +150,22 @@ exit 37
     sf::atomic_write(j.script, R"sh(-/ 2>/dev/null || printf '%s' "$1")sh");
     j.argv = {"-arg"};
     check(j, 0, "-arg", "");
+
+    // The inner PY must not terminate the prompt's shell heredoc.
+    auto readable = j;
+    readable.id = "utf8-script";
+    readable.provider = "codex-agent";
+    readable.argv = {"two words"};
+    sf::atomic_write(readable.script,
+                     "IFS= read -r line <<'PY'\n"
+                     "東京\tC:\\temp\\file $HOME\n"
+                     "PY\n"
+                     "printf 'this-is-readable:%s\\n' \"$line\"\n"
+                     "printf '%s' \"$1\" >&2\n");
+    const auto prompt = sf::make_prompt(readable);
+    if (prompt.find("this-is-readable") == std::string::npos || prompt.find("東京") == std::string::npos)
+        throw std::runtime_error("Codex prompt obscured a printable UTF-8 script");
+    check(readable, 0, "this-is-readable:東京\tC:\\temp\\file $HOME\n", "two words");
 
     j.id = "large-script";
     sf::atomic_write(j.script, "#" + std::string(200000, 'x') + "\nprintf '%s' \"$1\"\n");

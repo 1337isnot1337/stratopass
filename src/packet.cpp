@@ -34,9 +34,14 @@ std::string python_source(const Job& j) {
         source = "import os\nif os.environ.get('CLAUDE_CODE_REMOTE') != 'true': raise SystemExit(125)\n";
     source += "import os,json,hashlib,subprocess as sp,select,base64 as b\n"
               "from time import monotonic as now\n";
+    // A JSON string is also a quoted Python string here. Its escaped line
+    // breaks keep even nested shell heredocs inside the outer PY delimiter.
+    const bool readable = j.provider == "codex-agent";
     // Splitting empty bytes yields one empty argument. A script can also have none.
     if (j.argv.empty()) {
         source += "a=[]\n";
+    } else if (readable) {
+        source += "a=list(map(str.encode," + json(j.argv).dump() + "))\n";
     } else {
         std::string packed;
         for (size_t i = 0; i < j.argv.size(); ++i) {
@@ -54,13 +59,14 @@ std::string python_source(const Job& j) {
     std::string pass;
     if (!j.script.empty()) {
         const auto body = read_file(j.script, 1024 * 1024);
+        const auto script = readable ? json(body).dump() + ".encode()" : decoded_bytes(body);
         // The VM may have no writable temporary directory. Small scripts fit
         // in one exec argument. Keep stdin at EOF and $1 at the first user arg.
         if (body.size() < 96 * 1024) {
-            source += "a[:0]=['/bin/sh','-c','--'," + decoded_bytes(body) + ",'stratopass']\n";
+            source += "a[:0]=['/bin/sh','-c','--'," + script + ",'stratopass']\n";
         } else {
             // Avoid Linux's per-argument size limit for larger scripts.
-            source += "body=" + decoded_bytes(body) + R"py(
+            source += "body=" + script + R"py(
 fds=()
 try:
  with os.fdopen(os.memfd_create('script'),'wb') as script:

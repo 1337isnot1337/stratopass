@@ -17,14 +17,15 @@ $exe = Join-Path $prefix 'bin\stratopass.exe'
 $savedEnv = @{}
 
 function Invoke-InstallCheck([string]$Target, [string]$ExpectedError, [string]$PathEntry,
-                             [string]$FixtureHash, [string]$Mode = 'offline') {
+                             [string]$FixtureHash, [string]$Mode = 'offline',
+                             [string]$OldHash = '820ac9f4f64f79d5c2a0dffbb6c3072f50703eaa49ac9c5e954ce3be6739fd6a') {
     $output = pwsh -NoProfile -NonInteractive -Command {
-        param($Path, $Source, $Destination, $Entry, $SampleHash, $Mode)
+        param($Path, $Source, $Destination, $Entry, $SampleHash, $Mode, $OldHash)
         function Invoke-WebRequest {
             param([switch]$UseBasicParsing, [string]$Uri, [string]$OutFile, [int]$TimeoutSec)
             if ($Mode -ne 'download') { throw 'Unexpected download' }
             $name = [IO.Path]::GetFileName($OutFile)
-            if ($Uri -cne "https://github.com/1337isnot1337/stratopass/releases/download/v0.3.0/$name") {
+            if ($Uri -cne "https://github.com/1337isnot1337/stratopass/releases/download/v0.3.1/$name") {
                 throw "Unexpected URL $Uri"
             }
             [IO.File]::Copy((Join-Path $Source $name), $OutFile)
@@ -35,7 +36,7 @@ function Invoke-InstallCheck([string]$Target, [string]$ExpectedError, [string]$P
                 param([string]$LiteralPath, [IO.Stream]$InputStream, [string]$Algorithm)
                 $actual = Microsoft.PowerShell.Utility\Get-FileHash @PSBoundParameters
                 if ($actual.Hash -eq $SampleHash) {
-                    return [pscustomobject]@{Hash = '820ac9f4f64f79d5c2a0dffbb6c3072f50703eaa49ac9c5e954ce3be6739fd6a'}
+                    return [pscustomobject]@{Hash = $OldHash}
                 }
                 return $actual
             }
@@ -50,7 +51,7 @@ function Invoke-InstallCheck([string]$Target, [string]$ExpectedError, [string]$P
             Write-Output $_.Exception.Message
             exit 1
         }
-    } -Args $installer, $release, $Target, $PathEntry, $FixtureHash, $Mode
+    } -Args $installer, $release, $Target, $PathEntry, $FixtureHash, $Mode, $OldHash
     if ($ExpectedError) {
         if ($LASTEXITCODE -eq 0 -or ($output -join ' ') -notmatch $ExpectedError) {
             throw "Expected '$ExpectedError' when installing into $Target. Got $output"
@@ -110,7 +111,7 @@ try {
     if ($messages -contains $hint) { throw 'Redundant PATH hint for equivalent directory' }
     if ((Get-FileHash -LiteralPath $exe).Hash -ne $hash) { throw 'Reinstall changed the executable' }
     $reported = @(& $exe --version)
-    if ($LASTEXITCODE -ne 0 -or $reported.Count -ne 1 -or $reported[0] -cne 'stratopass 0.3.0') {
+    if ($LASTEXITCODE -ne 0 -or $reported.Count -ne 1 -or $reported[0] -cne 'stratopass 0.3.1') {
         throw "Unexpected installed version. Got $reported"
     }
 
@@ -129,13 +130,23 @@ try {
     if ((Get-FileHash -LiteralPath $exe).Hash -ne $hash) { throw 'Upgrade did not install the new release' }
     if (Get-ChildItem -LiteralPath $bin -Filter '.stratopass-*' -Force) { throw 'Left a staging directory' }
 
+    # A v0.3.0 install is recognized only on its original architecture.
+    $prior = @{
+        'x86_64' = '8a28fc058e34fcbcc426a8e76727d420e1768272012bffa0343a92a2042dc77c'
+        'arm64' = '26d8b399df6c4da6f1fe7ed1910df1f2ede596bd653b5e6695de01917596c9d0'
+    }
+    [IO.File]::WriteAllText($exe, 'unrelated executable')
+    Invoke-InstallCheck $prefix 'Refusing to replace' -FixtureHash $fixture -OldHash $prior[$otherArch]
+    $null = Invoke-InstallCheck $prefix -FixtureHash $fixture -OldHash $prior[$arch]
+    if ((Get-FileHash -LiteralPath $exe).Hash -ne $hash) { throw 'v0.3.0 upgrade failed' }
+
     # Offline sources must not prime the verified-download cache.
     Invoke-InstallCheck $prefix 'Unexpected download' -Mode cached
     $online = Join-Path $root 'downloaded'
     $onlineExe = Join-Path $online 'bin\stratopass.exe'
     $null = Invoke-InstallCheck $online -Mode download
     $messages = Invoke-InstallCheck $online -Mode cached
-    if ($messages -notcontains "Installed stratopass 0.3.0 at $onlineExe") { throw 'Missing cached install result' }
+    if ($messages -notcontains "Installed stratopass 0.3.1 at $onlineExe") { throw 'Missing cached install result' }
     if ((Get-FileHash -LiteralPath $onlineExe).Hash -ne $hash) { throw 'Cached installation changed' }
 
     # Even the correct plaintext hash cannot substitute for the protected receipt.

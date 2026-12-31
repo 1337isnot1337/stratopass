@@ -142,3 +142,17 @@ with tempfile.TemporaryDirectory() as tmp:
     assert "codex-agent" in mixed["hint"] and "stratopass collect" in mixed["hint"]
     assert "ssh" not in mixed["hint"] and "claude" not in mixed["hint"]
     assert mixed["recent_failures"][-1]["has_remote_id"] is True
+
+    # Only the fixed Codex decline message is safe to classify. Never echo provider prose.
+    declined = "Codex reported it declined execution; verify the original session"
+    record(6, "unknown", 6, provider="codex-agent", message=declined)
+    record(7, "unknown", 7, provider="codex-agent", message=declined + " canary")
+    record(8, "unknown", 8, provider="codex", message=declined)
+    record(9, "blocked", 9, provider="codex-agent", message=declined)
+    record(10, "failed", 10, provider="codex-agent", message=declined, exit=None)
+    raw = health("--json")
+    reasons = [row for row in json.loads(raw)["recent_failures"] if "reason" in row]
+    assert len(reasons) == 1 and reasons[0]["id"] == f"{6:016x}"
+    assert reasons[0]["kind"] == "unknown" and reasons[0]["reason"] == "provider_declined"
+    text = health()
+    assert text.count("reason=provider_declined") == 1 and declined not in raw + text
