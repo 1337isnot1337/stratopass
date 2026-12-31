@@ -7,6 +7,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import time
 
 
 cli = Path(sys.argv[1]).resolve(strict=True)
@@ -127,7 +128,18 @@ time.sleep(30)
             assert not out and b"job still active" in err, (out, err)
             assert metadata("status", active_id, "--json") == running
         finally:
-            request = metadata("cancel", active_id, "--json")
+            # Hold an ordinary reader without FILE_SHARE_DELETE through the
+            # first attempted publication of the cancelled worker's final state.
+            job_dir = store / "jobs" / active_id
+            with (job_dir / "meta.json").open("rb") as reader:
+                request = metadata("cancel", active_id, "--json")
+                deadline = time.monotonic() + 4
+                while not any(job_dir.glob(".sf-*")):
+                    if time.monotonic() >= deadline:
+                        raise AssertionError("worker did not stage the final metadata")
+                    time.sleep(0.002)
+                time.sleep(0.025)
+                assert json.load(reader)["state"] == "running"
             cancelled = metadata("wait", active_id, "--json", code=130)
         assert request["cancel_requested"] is True, request
         assert (cancelled["id"], cancelled["state"], cancelled["exit"]) == (

@@ -50,7 +50,17 @@ void publish(HANDLE file, const fs::path &path, bool replace) {
     info->RootDirectory = nullptr;
     info->FileNameLength = static_cast<DWORD>(bytes);
     std::memcpy(info->FileName, path.c_str(), bytes + sizeof(wchar_t));
-    if (!::SetFileInformationByHandle(file, FileRenameInfo, info, size)) fail("publish file", path);
+    // A waiter or scanner can hold the previous metadata file open during
+    // replacement. Retry only the rename on the original, already flushed
+    // handle. A transfer creating a new destination must never retry a race.
+    for (DWORD delay = 1;; delay *= 2) {
+        if (::SetFileInformationByHandle(file, FileRenameInfo, info, size)) return;
+        const auto error = ::GetLastError();
+        if (!replace || delay > 128 ||
+            (error != ERROR_SHARING_VIOLATION && error != ERROR_ACCESS_DENIED))
+            fail("publish file", path, error);
+        ::Sleep(delay);
+    }
 }
 
 void write_file(const fs::path &path, std::string_view data, bool replace) {
