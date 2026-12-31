@@ -71,7 +71,7 @@ def invoke(args, stdin=None):
     return subprocess.run(args, capture_output=True, timeout=960, **source)
 
 
-def run_case(command, case, iteration, account=None, provider=None):
+def run_case(command, case, iteration, account=None, provider=None, capture=None):
     row = {"case": case.name, "iteration": iteration, "state": "unknown", "usage": {}}
     started = time.monotonic()
     try:
@@ -105,7 +105,11 @@ def run_case(command, case, iteration, account=None, provider=None):
             mismatches.append("logs")
         else:
             for stream in ("stdout", "stderr"):
-                if getattr(logs, stream) != getattr(case, stream) or job.get(stream + "_dropped", 0):
+                expected = getattr(case, stream)
+                dropped = max(0, len(expected) - capture) if capture is not None else 0
+                observed = job.get(stream + "_dropped", 0 if capture is None else None)
+                if (type(observed) is not int or observed != dropped or
+                        getattr(logs, stream) != expected[dropped:]):
                     mismatches.append(stream)
     except (OSError, ValueError, subprocess.TimeoutExpired):
         mismatches.append("logs")
@@ -142,11 +146,15 @@ def main():
     parser.add_argument("--extended", action="store_true", help="add 40 edge cases")
     parser.add_argument("--case", action="append", dest="names", metavar="NAME",
                         help="run only this case, repeat for multiple names (stdin-script is opt-in)")
+    parser.add_argument("--capture", type=int, metavar="N",
+                        help="check the last N bytes and exact dropped counts on a remote provider")
     parser.add_argument("--limit", type=int, help="maximum cases per repeat")
     parser.add_argument("--repeat", type=int, default=1)
     args = parser.parse_args()
     if args.repeat < 1:
         parser.error("--repeat must be positive")
+    if args.capture is not None and not 0 <= args.capture <= 1048576:
+        parser.error("--capture must be between 0 and 1048576")
     if args.account is not None:
         if args.workspace:
             parser.error("an account already selects a workspace")
@@ -157,7 +165,14 @@ def main():
         target_args = ["--account", args.account]
     else:
         target_args = ["--provider", args.provider]
-    command = [args.binary, "run", "--json", *target_args, "--timeout", "120", "--tail", "512"]
+    command = [args.binary, "run", "--json", *target_args, "--timeout", "120"]
+    if args.capture is None:
+        command += ["--tail", "512"]
+    elif args.provider == "local":
+        parser.error("--capture requires a remote provider")
+    else:
+        option = "--capture" if args.provider in ("ssh", "codex") else "--tail"
+        command += [option, str(args.capture)]
     if args.workspace:
         command += ["-w", args.workspace]
     rows = []
@@ -178,11 +193,14 @@ def main():
             suite = suite[:args.limit]
         planned = len(suite) * args.repeat
         for i in range(planned):
-            row = run_case(command, suite[i % len(suite)], 1 + i // len(suite), args.account, args.provider)
+            row = run_case(command, suite[i % len(suite)], 1 + i // len(suite),
+                           args.account, args.provider, args.capture)
             rows.append(row)
             if "mismatches" not in row or "logs" in row["mismatches"]:
                 break
     report = summarize(args.provider, planned, rows)
+    if args.capture is not None:
+        report["capture_bytes_per_stream"] = args.capture
     if any(r["state"] == "target_changed" for r in rows):
         report["usage"]["status"] = "unavailable"
     print(json.dumps(report, separators=(",", ":")))

@@ -8,6 +8,8 @@ python3 benchmarks/verify.py build/stratopass --provider codex -w my-codex
 
 This submits ten small programs. It compares stdout and stderr as bytes and checks the exit status. Use `--limit 1` for a first probe or `--extended` to run 50 cases. Each attempt is a separate job. The extended set includes signal termination, control bytes and exit codes 254 and 255. Use `--provider local` without `-w` to check the harness on your machine. Direct execution uses no model turn per program. The benchmark records reported token counts separately from missing data.
 
+To check truncated results on a remote target, add `--capture 8 --case stdin-script`. The harness verifies the retained bytes on each stream, the exact omitted-byte counts and exit 23. It uses SSH capture on direct SSH and the provider's output limit on other remote adapters. Use `--capture 0` to check status and counts with empty streams.
+
 ### Measurements on 2026-12-31
 
 [Individual results](https://github.com/1337isnot1337/stratopass/blob/main/benchmarks/results.csv) include attempts across revisions. A match requires the expected exit status and byte-for-byte stdout and stderr. A test that expects a nonzero exit can pass with a job state of `failed`.

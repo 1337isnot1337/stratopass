@@ -22,9 +22,11 @@ def logs(stdout=b"", stderr=b""):
     return CompletedProcess([], 0, stdout, stderr)
 
 
-def report(provider, limit, responses, *, repeat=1, success=False, names=()):
+def report(provider, limit, responses, *, repeat=1, success=False, names=(), capture=None):
     argv = ["verify.py", "fake-stratopass", "--provider", provider, "--limit", str(limit),
             "--repeat", str(repeat)]
+    if capture is not None:
+        argv.extend(["--capture", str(capture)])
     for name in names:
         argv.extend(["--case", name])
     output = StringIO()
@@ -38,6 +40,9 @@ def report(provider, limit, responses, *, repeat=1, success=False, names=()):
         args = call.args[0]
         if response.stdout.startswith(b'{"id":'):
             assert args[:2] == ["fake-stratopass", "run"] and "--json" in args
+            if capture is not None:
+                option = "--capture" if provider in ("codex", "ssh") else "--tail"
+                assert args[args.index(option) + 1] == str(capture), args
             job_id = json.loads(response.stdout)["id"]
         else:
             assert args == ["fake-stratopass", "logs", job_id]
@@ -123,3 +128,19 @@ with patch("sys.argv", ["verify.py", "fake", "--account", "private-alias", "--li
     result = json.loads(output.getvalue())
     assert result["passed"] == 0 and result["usage"]["status"] == "unavailable"
     assert result["results"][0]["state"] == "target_changed"
+
+# The CLI exit, exact binary suffix and exact number of omitted bytes all matter.
+for provider in ("ssh", "codex", "codex-agent", "gemini"):
+    bounded = report(provider, 1, [
+        job("e", stdout_dropped=3, stderr_dropped=1), logs(b"\n", b"\0"),
+    ], names=("binary",), capture=1, success=True)
+    assert bounded["capture_bytes_per_stream"] == 1 and bounded["passed"] == 1
+zero = report("codex-agent", 1, [
+    job("f", 23, stdout_dropped=6, stderr_dropped=5), logs(),
+], names=("nonzero",), capture=0, success=True)
+assert zero["passed"] == 1
+for wrong in (True, None, 0, 2):
+    bad = report("ssh", 1, [
+        job("g", stdout_dropped=3, stderr_dropped=wrong), logs(b"\n", b"\0"),
+    ], names=("binary",), capture=1)
+    assert bad["results"][0]["mismatches"] == ["stderr"]
