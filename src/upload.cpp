@@ -1,6 +1,7 @@
 #include "transfer_stream.hpp"
 
 #include <algorithm>
+#include <utility>
 #ifdef _WIN32
 #include "windows_host.hpp"
 #include <system_error>
@@ -111,12 +112,34 @@ struct Upload::Impl {
         }
         return {buffer, used};
     }
+
+    void verify_source() const {
+        if ((original.size && original.size != remaining) || stamp() != original)
+            throw std::runtime_error("upload source changed");
+    }
 };
 
 Upload::Upload(const fs::path& path, size_t limit) : impl(std::make_unique<Impl>()) {
     impl->open_source(path);
     impl->original = impl->stamp();
     if (impl->original.size > limit) throw std::runtime_error("upload exceeds size limit");
+
+    // Keep a complete first block as the snapshot, including an empty file.
+    if (impl->original.size <= sizeof impl->buffer) {
+        const auto wanted = std::min(limit, sizeof impl->buffer);
+        const auto bytes = impl->block(wanted);
+        char extra;
+        if (bytes.size() < wanted || !impl->read_some(&extra, 1)) {
+            impl->remaining = bytes.size();
+            impl->verify_source();
+            impl->digest = sha256(bytes);
+            return;
+        }
+        if (wanted == limit) throw std::runtime_error("upload exceeds size limit");
+        if (impl->original.size) throw std::runtime_error("upload source changed");
+        // A source reporting zero size can still span multiple blocks.
+        impl->rewind_source();
+    }
 
     StreamDigest digest;
     while (impl->remaining < limit) {
@@ -131,9 +154,7 @@ Upload::Upload(const fs::path& path, size_t limit) : impl(std::make_unique<Impl>
     // A regular file may grow or report zero size despite containing data.
     if (impl->remaining == limit && impl->read_some(impl->buffer, 1))
         throw std::runtime_error("upload exceeds size limit");
-    if ((impl->original.size && impl->original.size != impl->remaining) ||
-        impl->stamp() != impl->original)
-        throw std::runtime_error("upload source changed");
+    impl->verify_source();
     impl->digest = digest.finish();
     impl->rewind_source();
 }
@@ -143,6 +164,7 @@ Upload::~Upload() = default;
 const std::string& Upload::digest() const { return impl->digest; }
 
 std::string_view Upload::next() {
+    if (impl->hashes.empty()) return {impl->buffer, std::exchange(impl->remaining, 0)};
     if (impl->failed) throw std::runtime_error("upload already failed");
     impl->failed = true;
     const auto wanted = std::min(sizeof impl->buffer, impl->remaining);

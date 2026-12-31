@@ -373,20 +373,35 @@ Capture execute(const Proc& p, std::string_view stdin_bytes) {
     auto exit_delay = 1ms;
     std::optional<Fd> pidfd;
     for (;;) {
-        if (cancelled()) {
-            result.cancelled = true;
-            result.code = 130;
-            break;
-        }
-        // A producer can reuse its buffer once the last partial send has completed.
-        if (input.parent.value >= 0 && remaining.empty()) {
-            if (p.next_input) remaining = p.next_input();
-            if (remaining.empty()) input.parent.close();
-        }
-        // Descendants holding either pipe can still produce output. Keep the
-        // group cancellable until both EOFs, even if the leader already exited.
         const bool outputs_closed = output.parent.value < 0 && error.parent.value < 0;
-        if (outputs_closed && child.exited(result.code)) break;
+        const bool refill = input.parent.value >= 0 && remaining.empty() && p.next_input;
+        Clock::time_point now;
+        const auto finished = [&] {
+            if (cancelled()) {
+                result.cancelled = true;
+                result.code = 130;
+                return true;
+            }
+            if ((outputs_closed || refill) && child.exited(result.code)) {
+                if (outputs_closed) return true;
+                // Stop feeding an exited leader, but keep draining both pipes.
+                // Descendants holding them remain subject to cancellation and timeout.
+                input.parent.close();
+            }
+            now = Clock::now();
+            if (now < deadline) return false;
+            result.timed_out = true;
+            result.code = 124;
+            return true;
+        };
+        if (finished()) break;
+        if (refill && input.parent.value >= 0) {
+            // Reuse the producer's buffer only after its last partial send.
+            // Reading a block can take time. Recheck before sending or polling.
+            remaining = p.next_input();
+            if (finished()) break;
+        }
+        if (remaining.empty()) input.parent.close();
 #ifdef SYS_pidfd_open
         // Only request a notification if EOF beat the leader's exit. Watching
         // an exited leader earlier would spin while descendants hold the pipes.
@@ -396,12 +411,6 @@ Capture execute(const Proc& p, std::string_view stdin_bytes) {
             if (fd.value <= STDERR_FILENO) fd.close();
         }
 #endif
-        const auto now = Clock::now();
-        if (now >= deadline) {
-            result.timed_out = true;
-            result.code = 124;
-            break;
-        }
         const int exit_fd = pidfd ? pidfd->value : -1;
         pollfd fds[] = {{input.parent.value, POLLOUT, 0},
                         {output.parent.value, POLLIN, 0},

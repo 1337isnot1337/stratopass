@@ -36,6 +36,25 @@ int main() try {
     TempDir temp;
     const auto path = fs::path(temp.path) / "source";
     constexpr size_t max_chunk = 128 * 1024;
+
+    // A single block is a complete snapshot, even at the buffer boundary.
+    for (const auto size : {size_t{3}, max_chunk}) {
+        std::string bytes(size, '\0');
+        bytes.front() = 'a';
+        bytes.back() = '\xff';
+        const auto expected = sf::sha256(bytes);
+        for (bool replace : {false, true}) {
+            sf::atomic_write(path, bytes);
+            sf::Upload upload(path, max_chunk + 1);
+            check(upload.digest() == expected, "wrong snapshot digest");
+            if (replace) sf::atomic_write(path, std::string(size, '!'));
+            else write_byte(path, 0);
+            check(upload.next() == bytes, "single-block upload lost original bytes");
+            check(upload.next().empty() && upload.next().empty(), "snapshot EOF did not persist");
+            check(upload.digest() == expected, "snapshot digest changed after mutation");
+        }
+    }
+
     const auto original = std::string(max_chunk, '\0') + std::string(max_chunk + 17, '\xff');
     const auto digest = sf::sha256(original);
 

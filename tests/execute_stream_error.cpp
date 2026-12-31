@@ -12,6 +12,25 @@
 namespace {
 struct CallbackError : std::exception {};
 
+void pre_cancelled() {
+    sf::Proc p;
+    // The marker already exists, and an attempted launch would fail with ENOTDIR.
+    p.cancel_file = "/dev/null";
+    p.args = {"/dev/null/never-launched"};
+    bool called = false;
+    p.next_input = [&]() -> std::string_view {
+        called = true;
+        return {};
+    };
+    p.stdout_sink = [&](std::string_view) { called = true; };
+
+    const auto result = sf::execute(p);
+    if (called) throw std::runtime_error("pre-cancelled process invoked a stream callback");
+    if (!result.cancelled || result.code != 130 || result.timed_out || result.launch_failed ||
+        !result.out.empty() || !result.err.empty())
+        throw std::runtime_error("expected cancellation before launch");
+}
+
 [[noreturn]] void fail_stream() {
     // Observe the child without reaping it. execute owns its PID until cleanup.
     siginfo_t info{};
@@ -52,6 +71,7 @@ void check(bool fail_input) {
 } // namespace
 
 int main() try {
+    pre_cancelled();
     check(true);
     check(false);
     return 0;

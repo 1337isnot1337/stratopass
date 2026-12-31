@@ -103,10 +103,15 @@ exit 99
     client.write_text(r'''#!/bin/sh
 printf C >> "$HOME/calls"
 while [ "$#" -gt 0 ] && [ "$1" != "--" ]; do shift; done
-[ "$#" -eq 3 ] && [ "$2" = cloud-host ] && [ -z "$NESTED" ] || exit 98
-NESTED=1 "$TEST_CLI" push --account edge src nested </dev/null
-[ "$?" -eq 125 ] || exit 97
-printf B >> "$HOME/calls"
+[ "$#" -eq 3 ] && [ -z "$NESTED" ] || exit 98
+case "$2" in
+    host) printf E >> "$HOME/calls" ;;
+    cloud-host)
+        NESTED=1 "$TEST_CLI" push --account edge src nested </dev/null
+        [ "$?" -eq 125 ] || exit 97
+        printf B >> "$HOME/calls" ;;
+    *) exit 98 ;;
+esac
 cd "$HOME/remote" || exit 96
 PATH="$PYTHON_DIR:/usr/bin:/bin" exec /bin/sh -c "$3"
 ''')
@@ -114,6 +119,16 @@ PATH="$PYTHON_DIR:/usr/bin:/bin" exec /bin/sh -c "$3"
     out = invoke(*pull, calls="QCB")
     assert out == hashlib.sha256(data).hexdigest().encode() + b"\n", out
     assert (root / "download").read_bytes() == data
+
+    # A digest-only stream must survive a round trip through both pinned aliases.
+    (root / "empty").touch()
+    digest = hashlib.sha256(b"").hexdigest().encode() + b"\n"
+    out = invoke("push", "--account", "edge", "empty", "empty", calls="QCE")
+    assert out == digest, out
+    assert (remote / "empty").read_bytes() == b""
+    out = invoke("pull", "--account", "cloud", "empty", "copy", calls="QCB")
+    assert out == digest, out
+    assert (root / "copy").read_bytes() == b""
     assert not any((root / "state" / "jobs").glob("*"))
 
     # Reject an existing destination before invoking either quota or SSH.
