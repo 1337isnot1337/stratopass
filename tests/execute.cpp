@@ -9,7 +9,9 @@
 #include <sstream>
 #include <stdexcept>
 #include <string>
+#ifdef __linux__
 #include <sys/prctl.h>
+#endif
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -63,9 +65,9 @@ int pump() {
     return tail == in ? 0 : 3;
 }
 
-void streams(const fs::path& dir) {
+void streams(const fs::path& dir, const char* self) {
     sf::Proc p;
-    p.args = {"/proc/self/exe", "pump"};
+    p.args = {self, "pump"};
     p.input = payload('I') + payload('I');
     p.limit = block + 3;
     p.out_file = dir / "stdout";
@@ -82,8 +84,9 @@ void streams(const fs::path& dir) {
     p.args = {"/bin/sh", "-c", "exec 0<&-; printf ok; printf err >&2; exit 23"};
     p.limit = 0;
     sigset_t broken_pipe;
-    ::sigemptyset(&broken_pipe);
-    ::sigaddset(&broken_pipe, SIGPIPE);
+    // Darwin provides these as function-like macros.
+    sigemptyset(&broken_pipe);
+    sigaddset(&broken_pipe, SIGPIPE);
     check(std::signal(SIGPIPE, SIG_DFL) != SIG_ERR, "set SIGPIPE");
     check(::sigprocmask(SIG_UNBLOCK, &broken_pipe, nullptr) == 0, "unblock SIGPIPE");
     r = sf::execute(p);
@@ -131,8 +134,14 @@ void stop(const fs::path& dir, bool cancel) {
     std::istringstream ids(r.out);
     check((ids >> leader >> sleeper) && leader > 1 && sleeper > 1, "missing child PIDs");
     check(::waitpid(leader, nullptr, WNOHANG) == -1 && errno == ECHILD, "unreaped child");
+#ifdef __linux__
     int status;
     check(::waitpid(sleeper, &status, 0) == sleeper && WIFSIGNALED(status), "surviving descendant");
+#else
+    // The system reaps the orphan. Allow it to disappear after the group signal.
+    for (int i = 0; i < 200 && ::kill(sleeper, 0) == 0; ++i) ::usleep(10000);
+    check(::kill(sleeper, 0) == -1 && errno == ESRCH, "surviving descendant");
+#endif
     check(r.cancelled == cancel && r.timed_out != cancel && r.code == (cancel ? 130 : 124),
           "wrong cancellation or timeout result");
 }
@@ -142,10 +151,12 @@ int main(int argc, char** argv) try {
     if (argc == 2 && std::string(argv[1]) == "pump") return pump();
     ::alarm(25);
     TempDir dir;
-    streams(dir.path);
+    streams(dir.path, argv[0]);
     environment(dir.path);
+#ifdef __linux__
     // Adopt the orphan to distinguish a killed descendant from one still running.
     check(::prctl(PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0) == 0, "set child subreaper");
+#endif
     stop(dir.path, false);
     stop(dir.path, true);
     return 0;

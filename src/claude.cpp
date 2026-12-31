@@ -1,9 +1,25 @@
 #include "sf.hpp"
 
+#include <algorithm>
 #include <regex>
 #include <set>
 #include <string_view>
+#include <chrono>
+#include <thread>
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#include <cwchar>
+#include <memory>
+#else
+#include "terminal.hpp"
 #include <unistd.h>
+#ifdef __APPLE__
+#include <crt_externs.h>
+#endif
+#endif
 
 namespace sf {
 namespace {
@@ -14,6 +30,58 @@ struct Workspace {
         fs::remove_all(path, ignored);
     }
 };
+
+#ifdef _WIN32
+std::string env_utf8(std::wstring_view text) {
+    const int length = static_cast<int>(text.size());
+    const int size = ::WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, text.data(), length,
+                                           nullptr, 0, nullptr, nullptr);
+    if (!size) throw std::runtime_error("Invalid Windows environment text");
+    std::string bytes(static_cast<size_t>(size), '\0');
+    if (!::WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, text.data(), length,
+                               bytes.data(), size, nullptr, nullptr))
+        throw std::runtime_error("Cannot encode Windows environment text");
+    return bytes;
+}
+#endif
+
+void configure_environment(Proc& p) {
+    p.unset = {"ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL",
+               "CLAUDE_CODE_REMOTE", "OLDPWD"};
+#ifdef _WIN32
+    p.environment = {{"GIT_CONFIG_NOSYSTEM", "1"}, {"GIT_CONFIG_GLOBAL", "NUL"},
+                     {"GIT_CEILING_DIRECTORIES", env_utf8(p.cwd.parent_path().native())},
+                     {"NO_COLOR", "1"}, {"PWD", env_utf8(p.cwd.native())}};
+    // Match the case-insensitive environment used by the Windows launcher.
+    // It removes inherited names before applying the overrides above.
+    std::unique_ptr<wchar_t, decltype(&::FreeEnvironmentStringsW)> block(
+        ::GetEnvironmentStringsW(), ::FreeEnvironmentStringsW);
+    if (!block) throw std::runtime_error("Cannot read Windows environment");
+    for (auto entry = block.get(); *entry; entry += std::wcslen(entry) + 1) {
+        const std::wstring_view var(entry);
+        const auto eq = var.find(L'=');
+        if (eq != var.npos && eq >= 4 &&
+            ::CompareStringOrdinal(entry, 4, L"GIT_", 4, TRUE) == CSTR_EQUAL)
+            p.unset.push_back(env_utf8(var.substr(0, eq)));
+    }
+#else
+    p.environment = {{"GIT_CONFIG_NOSYSTEM", "1"}, {"GIT_CONFIG_GLOBAL", "/dev/null"},
+                     {"GIT_CEILING_DIRECTORIES", p.cwd.parent_path().string()},
+                     {"NO_COLOR", "1"}, {"PWD", p.cwd.string()}};
+#ifdef __APPLE__
+    auto entry = *::_NSGetEnviron();
+#else
+    auto entry = ::environ;
+#endif
+    for (; entry && *entry; ++entry) {
+        std::string_view var(*entry);
+        if (var.starts_with("GIT_")) {
+            std::string key(var.substr(0, var.find('=')));
+            if (!p.environment.contains(key)) p.unset.push_back(key);
+        }
+    }
+#endif
+}
 
 // Claude prints a session label, a link, or both. Ignore query strings and
 // require every recognized identifier to agree before saving a canonical URL.
@@ -26,6 +94,49 @@ std::string session_id(const std::string& text) {
         ids.insert((*it)[1].str());
     return ids.size() == 1 ? *ids.begin() : "";
 }
+#ifndef _WIN32
+// An attached session is observed only. Never type, confirm a trust dialog,
+// send another prompt, teleport a checkout or interpret a launch as a result.
+std::optional<Outcome> watch_claude(const Job& j, Proc p, const std::string& cli,
+                                    const std::string& id) {
+    using namespace std::chrono_literals;
+    // Older clients interpret --cloud arguments as task descriptions.
+    // Insist on the documented attach syntax, and only a canonical ID.
+    static const std::regex canonical(R"((session|cse)_[A-Za-z0-9]{16,96})");
+    if (!std::regex_match(id, canonical)) return {};
+    p.args = {cli, "--help"};
+    p.timeout = 5;
+    p.limit = 256 * 1024;
+    p.unset.insert(p.unset.end(), {"TMUX", "TMUX_PANE", "BASH_ENV", "ENV", "CLAUDECODE"});
+    const auto help = execute(p);
+    if (help.code || help.cancelled || help.truncated || help.timed_out ||
+        help.out.find("--cloud [description|session_id|url]") == std::string::npos ||
+        help.out.find("attach to an existing") == std::string::npos ||
+        help.out.find("--ax-screen-reader") == std::string::npos ||
+        help.out.find("--safe-mode") == std::string::npos)
+        return {};
+    p.limit = 4 * 1024 * 1024;
+    Terminal terminal(std::move(p));
+    terminal.call({"new-session", "-d", "-x", "4096", "-y", "80", cli,
+                   "--safe-mode", "--ax-screen-reader", "--cloud", id});
+    auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(j.timeout) + 45s;
+    auto delay = 200ms;
+    while (std::chrono::steady_clock::now() < deadline && !fs::exists(j.dir / "cancel")) {
+        auto screen = terminal.screen();
+        if (screen.find(j.id) != std::string::npos) {
+            if (auto receipt = find_receipt(screen, j.id, true))
+                return import_receipt(j, *receipt);
+        }
+        for (const auto* marker : {"Attaching to an existing cloud session is not", "Do you trust",
+                                   "trust this folder", "trust the files", "Please run /login",
+                                   "Sign in to Claude", "not enabled for your account"})
+            if (screen.find(marker) != std::string::npos) return {};
+        std::this_thread::sleep_for(delay);
+        delay = std::min(delay * 2, 2000ms);
+    }
+    return {};
+}
+#endif
 } // namespace
 
 Outcome run_claude(const Job& j, const Save& save) {
@@ -44,18 +155,7 @@ Outcome run_claude(const Job& j, const Save& save) {
         Workspace workspace{path};
         Proc p;
         p.cwd = path;
-        p.environment = {{"GIT_CONFIG_NOSYSTEM", "1"}, {"GIT_CONFIG_GLOBAL", "/dev/null"},
-                         {"GIT_CEILING_DIRECTORIES", path.parent_path().string()},
-                         {"NO_COLOR", "1"}, {"PWD", path.string()}};
-        p.unset = {"ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL",
-                   "CLAUDE_CODE_REMOTE", "OLDPWD"};
-        for (auto entry = environ; *entry; ++entry) {
-            std::string_view var(*entry);
-            if (var.starts_with("GIT_")) {
-                std::string key(var.substr(0, var.find('=')));
-                if (!p.environment.contains(key)) p.unset.push_back(key);
-            }
-        }
+        configure_environment(p);
         p.args = {"git", "init", "-q", "--template=", "--initial-branch=main"};
         if (execute(p).code != 0)
             return {"blocked", {}, "Cannot initialize the isolated Claude workspace. Check Git."};
@@ -95,8 +195,16 @@ Outcome run_claude(const Job& j, const Save& save) {
         if (id.empty()) return unknown;
 
         const auto url = "https://claude.ai/code/" + id;
-        save({{"remote_id", id}, {"url", url}, {"state", "awaiting_receipt"}});
-        return {"awaiting_receipt", {}, "Collect the final JSON receipt from " + url};
+        save({{"remote_id", id}, {"url", url}, {"state", "running"}});
+#ifndef _WIN32
+        try {
+            if (auto result = watch_claude(j, p, cli.string(), id)) return *result;
+        } catch (const std::exception&) {
+            // tmux, attachment or verification failed after acknowledgement.
+            // Retain manual recovery without dispatching the program again.
+        }
+#endif
+        return {"awaiting_receipt", {}, "Automatic collection unavailable. Use collect with the final JSON."};
     } catch (const std::exception&) {
         if (submitting) return unknown;
         return {"blocked", {}, "Unable to prepare the isolated Claude submission."};

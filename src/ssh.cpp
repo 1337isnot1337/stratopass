@@ -1,9 +1,16 @@
 #include "sf.hpp"
 
-#include <fcntl.h>
 #include <limits>
 #include <string_view>
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#else
+#include <fcntl.h>
 #include <unistd.h>
+#endif
 
 namespace sf {
 namespace {
@@ -24,6 +31,29 @@ exit "$rc")sh";
 
 int take_status(const fs::path &path) {
     char bytes[sizeof("stratopass-status=255") - 1];
+#ifdef _WIN32
+    // Keep the same exclusive handle from validation through truncation.
+    const HANDLE file = ::CreateFileW(path.c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr,
+                                      OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+    if (file == INVALID_HANDLE_VALUE) return -1;
+    BY_HANDLE_FILE_INFORMATION info{};
+    LARGE_INTEGER offset{}, start{};
+    constexpr auto length = static_cast<DWORD>(sizeof(bytes));
+    offset.QuadPart = -static_cast<LONGLONG>(length);
+    DWORD count = 0;
+    int code = -1;
+    if (::GetFileType(file) == FILE_TYPE_DISK && ::GetFileInformationByHandle(file, &info) &&
+        !(info.dwFileAttributes & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DIRECTORY)) &&
+        info.nNumberOfLinks == 1 && ::SetFilePointerEx(file, offset, &start, FILE_END) &&
+        ::ReadFile(file, bytes, length, &count, nullptr) && count == length) {
+        const std::string_view record(bytes, sizeof(bytes));
+        if (record == "stratopass-status=254") code = 254;
+        if (record == "stratopass-status=255") code = 255;
+        if (code >= 0 && (!::SetFilePointerEx(file, start, nullptr, FILE_BEGIN) || !::SetEndOfFile(file)))
+            code = -1;
+    }
+    return ::CloseHandle(file) ? code : -1;
+#else
     constexpr auto length = static_cast<off_t>(sizeof(bytes));
     const int fd = ::open(path.c_str(), O_RDWR | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
     if (fd < 0) return -1;
@@ -37,6 +67,7 @@ int take_status(const fs::path &path) {
     }
     ::close(fd);
     return code;
+#endif
 }
 } // namespace
 
@@ -74,9 +105,13 @@ Outcome run_ssh(const Job &j, const Save &save) {
     if (j.script.empty() && (j.argv.empty() || j.argv.front().empty()))
         return {"blocked", {}, "SSH requires a command or script"};
     if (j.dir.empty()) return {"blocked", {}, "missing SSH job directory"};
+#ifdef _WIN32
+    if (j.bin.find('\0') != std::string::npos) return {"blocked", {}, "SSH executable unavailable"};
+#else
     if (j.bin.find('\0') != std::string::npos ||
         (j.bin.find('/') != std::string::npos && ::access(j.bin.c_str(), X_OK) != 0))
         return {"blocked", {}, "SSH executable unavailable"};
+#endif
 
     // Leave time for connection setup, remote TERM/KILL escalation and exit status.
     constexpr int grace = 40;
@@ -89,6 +124,14 @@ Outcome run_ssh(const Job &j, const Save &save) {
     p.err_file = j.dir / "stderr";
     p.limit = 0;
     try {
+#ifdef _WIN32
+        // Leave bare names such as "ssh" to the process launcher's PATH search.
+        if (j.bin.find_first_of("/\\") != std::string::npos) {
+            const fs::path bin(std::u8string(j.bin.begin(), j.bin.end()));
+            std::error_code ec;
+            if (!fs::is_regular_file(bin, ec)) return {"blocked", {}, "SSH executable unavailable"};
+        }
+#endif
         if (fs::exists(p.cancel_file)) return {"unknown", {}, "SSH cancelled before launch"};
 
         // GNU timeout manages a process group by default. Deliver one quoted

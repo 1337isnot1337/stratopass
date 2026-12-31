@@ -19,12 +19,15 @@ with (root / "calls").open("a") as calls:
     print(Path.cwd(), file=calls)
 assert sys.argv[1:] == ["exec", "--cloud", "--json", "--effort", "low",
                        "--skip-git-repo-check", "-"]
-assert not any(Path.cwd().iterdir()) and Path(os.environ["PWD"]) == Path.cwd()
+# The adapter canonicalizes the workspace even when /tmp is a symlink.
+cwd = Path.cwd()
+assert not any(cwd.iterdir()) and Path(os.environ["PWD"]) == cwd
+assert Path(os.environ["GIT_CEILING_DIRECTORIES"]) == cwd.parent
 assert not {"GIT_DIR", "GIT_WORK_TREE", "OLDPWD", "OPENAI_API_KEY", "CODEX_API_KEY",
             "OPENAI_BASE_URL", "CODEX_THREAD_ID"}.intersection(os.environ)
 
 prompt = sys.stdin.read()
-assert "caller-private" not in prompt and str(root) not in prompt
+assert "caller-private" not in prompt and str(root) not in prompt and os.environ["HOME"] not in prompt
 _, marker, packet = prompt.partition("python3 -I - <<'PY'\n")
 packet, end, rest = packet.partition("\nPY\n")
 assert marker and end and not rest

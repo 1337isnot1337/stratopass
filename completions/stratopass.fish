@@ -19,6 +19,9 @@ end
 
 complete -c stratopass -f
 set -l top 'test (count (commandline -opc)) -eq 1'
+complete -c stratopass -n "$top" -a help -d 'Show help'
+complete -c stratopass -n "$top" -s h -l help -d 'Show help'
+complete -c stratopass -n "$top" -l version -d 'Show the version'
 complete -c stratopass -n "$top" -a run -d 'Run a job and wait for it'
 complete -c stratopass -n "$top" -a submit -d 'Start a detached job'
 complete -c stratopass -n "$top" -a list -d 'List jobs'
@@ -30,7 +33,7 @@ complete -c stratopass -n "$top" -a status -d 'Check job status'
 complete -c stratopass -n "$top" -a result -d 'Show a job result'
 complete -c stratopass -n "$top" -a logs -d 'Show job logs'
 complete -c stratopass -n "$top" -a cancel -d 'Cancel a job'
-complete -c stratopass -n "$top" -a collect -d 'Import a job receipt from a file'
+complete -c stratopass -n "$top" -a collect -d 'Import a job receipt from a file or standard input'
 complete -c stratopass -n "$top" -a push -d 'Copy a local file to a workspace'
 complete -c stratopass -n "$top" -a pull -d 'Copy a workspace file to a local path'
 
@@ -39,16 +42,44 @@ complete -c stratopass -n '__stratopass_command push pull; and test (count (comm
 complete -c stratopass -n '__stratopass_command push; and test (count (commandline -opc)) -eq 4; and test (commandline -opc)[3] = -w' -F
 complete -c stratopass -n '__stratopass_command pull; and test (count (commandline -opc)) -eq 5; and test (commandline -opc)[3] = -w' -F
 
+# Consume complete option/value pairs so a path named "claude" or "-w"
+# cannot change the available providers. Leave a pending option completable.
+function __stratopass_can_offer
+    set -l words (commandline -opc)[3..-1]
+    while test (count $words) -ge 2
+        switch $words[1]
+            case --json --dry-run
+                set -e words[1]
+                continue
+            case --provider --profile
+                test "$argv[1]" = provider; and return 1
+                if test "$words[1]" = --provider; and contains -- "$words[2]" colab codex-agent claude local
+                    return 1
+                end
+            case -w --workspace
+                test "$argv[1]" = workspace; and return 1
+        end
+        set -e words[1..2]
+    end
+    return 0
+end
+
+function __stratopass_providers
+    printf '%s\n' codex ssh dock raft gemini colab-ssh
+    __stratopass_can_offer workspace; and printf '%s\n' colab codex-agent claude local
+end
+
 set -l run '__stratopass_command run submit'
-complete -c stratopass -n "$run" -l provider -x -a 'dock raft ssh gemini colab colab-ssh codex codex-agent claude local' -d 'Execution provider'
-complete -c stratopass -n "$run" -s w -l workspace -x -d 'Provider workspace'
-complete -c stratopass -n "$run" -l profile -x -d 'Configuration profile'
+set -l provider "$run; and __stratopass_can_offer provider"
+complete -c stratopass -n "$provider" -l provider -x -a '(__stratopass_providers)' -d 'Execution provider'
+complete -c stratopass -n "$run; and __stratopass_can_offer workspace" -s w -l workspace -x -d 'Provider workspace'
+complete -c stratopass -n "$provider" -l profile -x -d 'Configuration profile'
 complete -c stratopass -n "$run" -l timeout -x -d 'Timeout in seconds'
 complete -c stratopass -n "$run" -l tail -x -d 'Bytes to retain per output stream'
 complete -c stratopass -n "$run" -l cwd -x -a '(__fish_complete_directories)' -d 'Working directory'
 complete -c stratopass -n "$run" -l script -rF -d 'Local script file'
 complete -c stratopass -n "$run" -a -- -d 'Pass the program and arguments'
-complete -c stratopass -n '__stratopass_command run submit list stats' -l json -d 'Print JSON'
+complete -c stratopass -n '__stratopass_command run submit list stats doctor' -l json -d 'Print JSON'
 complete -c stratopass -n "$run" -l dry-run -d 'Validate without running'
 
 complete -c stratopass -n '__stratopass_command batch; and test (count (commandline -opc)) -eq 2' -F
@@ -59,8 +90,9 @@ complete -c stratopass -n "$batch" -l dry-run -d 'Validate without running'
 
 set -l job '__stratopass_command wait status result logs cancel collect'
 complete -c stratopass -n "$job; and test (count (commandline -opc)) -eq 2" -a '(__stratopass_job_ids)' -d 'Job ID'
-complete -c stratopass -n '__stratopass_command collect; and test (count (commandline -opc)) -eq 3' -F
-complete -c stratopass -n '__stratopass_command status; and test (count (commandline -opc)) -eq 3' -l json -d 'Print JSON'
+complete -c stratopass -n '__stratopass_command collect; and test (count (commandline -opc)) -eq 3' -F -a '-' -d 'Read receipt from standard input'
+complete -c stratopass -n '__stratopass_command collect; and test (count (commandline -opc)) -eq 4' -l json -d 'Print JSON'
+complete -c stratopass -n '__stratopass_command wait status result logs cancel; and test (count (commandline -opc)) -eq 3' -l json -d 'Print JSON'
 
 # Avoid invoking completions for the wrapped program, which may query a provider.
 function __stratopass_program

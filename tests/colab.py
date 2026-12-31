@@ -15,7 +15,8 @@ from pathlib import Path
 assert sys.argv[1:4] == ["run", "--timeout", "0"]
 [packet] = map(Path, sys.argv[4:])
 assert packet.is_absolute() and packet.name == "job.py"
-assert Path(os.environ["STRATO_STATE"]) in packet.resolve().parents
+state = Path(os.environ["STRATO_STATE"])
+assert state.is_absolute() and state.resolve(strict=True) in packet.resolve(strict=True).parents
 assert packet.parent.stat().st_mode & 0o077 == 0
 assert packet.stat().st_mode & 0o077 == 0
 
@@ -52,6 +53,11 @@ def check(mode, state, code=None):
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
         store = root / "state"
+        if mode == "success":
+            # Exercise a symlinked parent like macOS /var on every platform.
+            (root / "physical").mkdir()
+            (root / "alias").symlink_to(root / "physical", target_is_directory=True)
+            store = root / "alias" / "state"
         (root / "python3").symlink_to(sys.executable)
         colab = root / "colab"
         colab.write_text(fake)

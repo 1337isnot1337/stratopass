@@ -1,0 +1,136 @@
+"""Exercise automatic Claude receipt collection with a read-only fake terminal."""
+import json
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+
+
+binary = Path(sys.argv[1]).resolve()
+session = "session_01ABCDEFGHIJKLMNOPQRSTUV"
+fake = r'''
+import json, os, subprocess, sys
+from pathlib import Path
+
+root = Path(__file__).parent.parent
+mode = (root / "mode").read_text()
+receipt = root / "receipt"
+tool = Path(__file__).name
+args = sys.argv[1:]
+with (root / "trace").open("a") as trace:
+    print(json.dumps([tool, *args]), file=trace)
+
+if tool == "claude":
+    if args == ["auth", "status", "--json"]:
+        print('{"loggedIn":true,"authMethod":"claude.ai"}')
+    elif args == ["--help"]:
+        print("  --safe-mode  Disable customizations")
+        print("  --ax-screen-reader  Use screen reader mode")
+        if mode == "legacy-help":
+            print("  --cloud [description]  Create a cloud session with the given description")
+        else:
+            print("  --cloud [description|session_id|url]  Create a cloud session with the given "
+                  "description, or attach to an existing one by session ID or claude.ai/code URL")
+    else:
+        assert args[:-1] == ["--safe-mode", "--effort", "low", "--cloud"]
+        assert "python3 -I -B stratopass_job.py" in args[-1]
+        assert not receipt.exists() and "CLAUDE_CODE_REMOTE" not in os.environ
+        assert {p.name for p in Path.cwd().iterdir()} == {".git", "stratopass_job.py"}
+        data = subprocess.check_output([sys.executable, "-I", "-B", "stratopass_job.py"],
+                                       env=dict(os.environ, CLAUDE_CODE_REMOTE="true"), timeout=4)
+        assert json.loads(data)["exit"] == 23
+        receipt.write_bytes(data)
+        print("Session ID:", session)
+    sys.exit()
+
+assert tool == "tmux" and args[:4] == ["-u", "-f", "/dev/null", "-S"]
+socket = Path(args[4])
+action = args[5:]
+if action[0] == "new-session":
+    assert socket.is_absolute() and not (socket.parent.stat().st_mode & 0o077)
+    assert action[:6] == ["new-session", "-d", "-x", "4096", "-y", "80"]
+    assert Path(action[6]).name == "claude"
+    assert action[7:] == ["--safe-mode", "--ax-screen-reader", "--cloud", session]
+    (root / "started").touch()
+elif action == ["capture-pane", "-p", "-J"]:
+    if (root / "captured").exists():
+        sys.exit(1)  # A rejected or disconnected pane disappears on the next poll.
+    (root / "captured").touch()
+    if mode == "unsupported":
+        print("Error: Attaching to an existing cloud session is not supported in this version.")
+    elif mode != "disconnected":
+        data = json.loads(receipt.read_bytes())
+        if mode == "wrong-id":
+            data["job"] = ("1" if data["job"][0] == "0" else "0") + data["job"][1:]
+        elif mode == "bad-digest":
+            data["stderr_sha256"] = "0" * 64
+        line = json.dumps(data, separators=(",", ":"))
+        print(line)
+        # The same pane may contain both the tool output and Claude's final reply.
+        if mode == "echo":
+            print(line)
+        elif mode == "conflict":
+            print(json.dumps(dict(data, exit=0), separators=(",", ":")))
+        elif mode == "truncated-echo":
+            print(line[:-1])
+elif action != ["kill-server"]:
+    sys.exit(99)
+'''
+
+
+def check(mode):
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        tools = root / "bin"
+        tools.mkdir()
+        (root / "mode").write_text(mode)
+        (tools / "git").symlink_to(shutil.which("git"))
+        (tools / "python3").symlink_to(sys.executable)
+        for name in ("claude", "tmux"):
+            tool = tools / name
+            tool.write_text(f"#!{sys.executable} -I\nsession = {session!r}\n" + fake)
+            tool.chmod(0o700)
+        env = dict(HOME=tmp, PATH=str(tools), STRATO_STATE=str(root / "state"))
+
+        def cli(*args):
+            return subprocess.run([binary, *args], cwd=root, env=env, stdin=subprocess.DEVNULL,
+                                  capture_output=True, timeout=8)
+
+        out, err = b"out\0\xff\n", b"\xfeerr\0"
+        program = f"import os; os.write(1, {out!r}); os.write(2, {err!r}); raise SystemExit(23)"
+        result = cli("run", "--provider", "claude", "--timeout", "5", "--",
+                     sys.executable, "-I", "-c", program)
+        [job] = json.loads(cli("list", "--json").stdout)
+        assert job["remote_id"] == session and job["url"] == "https://claude.ai/code/" + session, job
+        manual = mode not in ("valid", "echo")
+        if manual:
+            assert job["state"] == "awaiting_receipt" and job["exit"] is None, (mode, job)
+            assert result.returncode != 0 and not result.stdout, (mode, result)
+            result = cli("collect", job["id"], root / "receipt")
+            job = json.loads(cli("status", job["id"], "--json").stdout)
+        assert job["state"] == "failed" and job["exit"] == 23, (mode, job)
+        assert bool(job.get("manual")) == manual, (mode, job)
+        assert (result.returncode, result.stdout, result.stderr) == (23, out, err), (mode, result)
+        logs = cli("logs", job["id"])
+        assert (logs.returncode, logs.stdout, logs.stderr) == (0, out, err), (mode, logs)
+
+        calls = [json.loads(line) for line in (root / "trace").read_text().splitlines()]
+        claude = [c[1:] for c in calls if c[0] == "claude"]
+        assert ["--help"] in claude and sum("--cloud" in c for c in claude) == 1, claude
+        tmux = [c[1:] for c in calls if c[0] == "tmux"]
+        if mode == "legacy-help":
+            assert not tmux, tmux
+            return
+        assert (root / "started").exists() and (root / "captured").exists(), (mode, tmux)
+        assert all(c[:5] == tmux[0][:5] for c in tmux), tmux
+        actions = [c[5:] for c in tmux]
+        assert actions[0][0] == "new-session" and actions[-1] == ["kill-server"], actions
+        # Reject all input, including approval keys, even if the caller ignored an error.
+        captures = actions[1:-1]
+        assert 1 <= len(captures) <= 2 and all(c == ["capture-pane", "-p", "-J"] for c in captures), actions
+
+
+for case in ("valid", "echo", "conflict", "truncated-echo", "legacy-help", "unsupported",
+             "wrong-id", "bad-digest", "disconnected"):
+    check(case)

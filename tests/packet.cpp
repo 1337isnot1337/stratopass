@@ -3,8 +3,10 @@
 #include <chrono>
 #include <cstdlib>
 #include <iostream>
+#ifdef __linux__
 #include <sys/prctl.h>
 #include <sys/wait.h>
+#endif
 #include <system_error>
 
 namespace {
@@ -25,7 +27,7 @@ struct TempDir {
 };
 
 void check(const sf::Job& j, int code, const std::string& out, const std::string& err,
-           bool expect_orphan = false) {
+           [[maybe_unused]] bool expect_orphan = false) {
     sf::json expected = {{"job", j.id}, {"exit", code}};
     auto stream = [&](const std::string& name, const std::string& bytes) {
         const auto limit = static_cast<size_t>(j.tail);
@@ -53,12 +55,14 @@ void check(const sf::Job& j, int code, const std::string& out, const std::string
         const auto context = j.id + " via " + args.front();
         const auto start = std::chrono::steady_clock::now();
         const auto result = sf::execute(p);
+#ifdef __linux__
         if (expect_orphan) {
             // The wrapper reaps the leader. Only its orphaned sleeper remains.
             int status;
             if (::waitpid(-1, &status, 0) < 0 || !WIFSIGNALED(status))
                 throw std::runtime_error(context + " did not kill the descendant");
         }
+#endif
         const auto elapsed = std::chrono::steady_clock::now() - start;
         if (code == 124 && (elapsed < 900ms || elapsed >= 4s))
             throw std::runtime_error(context + " missed the one-second deadline");
@@ -137,9 +141,11 @@ sys.stderr.buffer.write(b'y' * 90000 + b'err\x80\0')
     j.argv = {"/bin/sh", "-c", "printf closed; exec sleep 6 >&- 2>&-"};
     check(j, 124, "closed", "");
 
+#ifdef __linux__
     // Adopt and reap the sleeper even if a broken wrapper lets it run to completion.
     if (::prctl(PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0) != 0)
         throw std::runtime_error("set child subreaper failed");
+#endif
     j.id = "inherited-pipes";
     j.argv = {"python3", "-I", "-c", R"py(
 import os, time

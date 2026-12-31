@@ -98,7 +98,7 @@ std::string decode_tail(const json& r, const std::string& name, size_t limit) {
 }
 } // namespace
 
-std::optional<std::string> find_receipt(const std::string& input, const std::string& id) {
+std::optional<std::string> find_receipt(const std::string& input, const std::string& id, bool allow_echo) {
     if (input.size() > response_limit) return std::nullopt;
     const auto text = terminal_text(input);
 
@@ -125,7 +125,12 @@ std::optional<std::string> find_receipt(const std::string& input, const std::str
             if (text[start] != '{' || i - start < 2 * 64) continue;
             auto candidate = unbox(text, start, i);
             if (parse_receipt(candidate, id).is_null()) continue;
-            if (match) return std::nullopt;
+            // Claude can display both the tool output and an identical final reply.
+            if (match) {
+                if (!allow_echo || *match != candidate) return std::nullopt;
+                allow_echo = false;
+                continue;
+            }
             match = std::move(candidate);
         }
     }

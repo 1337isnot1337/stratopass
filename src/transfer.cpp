@@ -1,14 +1,20 @@
 #include "sf.hpp"
 
+#include <iostream>
+#ifndef _WIN32
 #include <cerrno>
 #include <fcntl.h>
-#include <iostream>
 #include <random>
 #include <system_error>
 #include <unistd.h>
 #include <utility>
+#endif
 
 namespace sf {
+#ifdef _WIN32
+void write_new_file(const fs::path& path, const std::string& data);
+#endif
+
 namespace {
 constexpr size_t limit = 16 * 1024 * 1024;
 constexpr size_t digest_size = 64;
@@ -19,14 +25,20 @@ constexpr auto helper = R"py(
 import hashlib, os, secrets, stat, sys
 
 action, limit = sys.argv[1], int(sys.argv[2])
-path, sep, body = sys.stdin.buffer.read(4096 + 64 + limit + 1).partition(b"\0")
-if not sep or not 0 < len(path) < 4096:
+request_limit = 4096 + (64 + limit if action == "push" else 0)
+request = sys.stdin.buffer.read(request_limit + 1)
+end = request.find(b"\0", 0, 4096)
+if end <= 0:
     sys.exit(1)
+path = request[:end]
+body = memoryview(request)[end + 1:]
 
 if action == "push":
+    if not 64 <= len(body) <= 64 + limit:
+        sys.exit(1)
     data = body[64:]
     digest = hashlib.sha256(data).hexdigest().encode()
-    if len(data) > limit or body[:64] != digest:
+    if body[:64] != digest:
         sys.exit(1)
     parent, name = os.path.split(path)
     os.chdir(parent or b".")
@@ -58,6 +70,7 @@ else:
     sys.stdout.buffer.write(data)
 )py";
 
+#ifndef _WIN32
 // Publish by hard link in the same directory. Even a dangling symlink or a
 // competing writer appearing during the transfer must win over our new file.
 void publish(const fs::path& path, const std::string& data) {
@@ -67,7 +80,14 @@ void publish(const fs::path& path, const std::string& data) {
     };
     const auto parent = path.has_parent_path() ? path.parent_path() : fs::path(".");
     const auto name = path.filename();
-    Fd dir{::open(parent.c_str(), O_DIRECTORY | O_PATH | O_CLOEXEC)};
+#if defined(O_PATH)
+    constexpr int access_mode = O_PATH;
+#elif defined(O_SEARCH)
+    constexpr int access_mode = O_SEARCH;
+#else
+    constexpr int access_mode = O_RDONLY;
+#endif
+    Fd dir{::open(parent.c_str(), access_mode | O_DIRECTORY | O_CLOEXEC)};
     if (dir.fd < 0) throw std::system_error(errno, std::generic_category(), "open destination directory");
     std::random_device rng;
     const auto temp = ".sf-" + std::to_string(rng()) + "-" + std::to_string(rng());
@@ -91,6 +111,7 @@ void publish(const fs::path& path, const std::string& data) {
     if (::unlinkat(dir.fd, temp.c_str(), 0) < 0)
         throw std::system_error(errno, std::generic_category(), "remove transfer file");
 }
+#endif
 } // namespace
 
 int transfer(const std::string& action, const Args& args) {
@@ -106,8 +127,18 @@ int transfer(const std::string& action, const Args& args) {
         if (args[i].empty() || args[i].size() >= 4096 || args[i].find('\0') != std::string::npos)
             throw std::invalid_argument("invalid transfer path");
     }
+#ifdef _WIN32
+    // Decode only the local UTF-8 path. Remote names still use POSIX separators.
+    const auto& arg = args[push ? 2 : 3];
+    const fs::path local{std::u8string(arg.begin(), arg.end())};
+    const auto invalid = [](const auto& name) {
+        return name.empty() || name == "." || name == "..";
+    };
+    if (push ? invalid(args[3].substr(args[3].rfind('/') + 1)) : invalid(local.filename()))
+#else
     const auto name = fs::path(args[3]).filename();
     if (name.empty() || name == "." || name == "..")
+#endif
         throw std::invalid_argument("expected a destination filename");
 
     // Let OpenSSH resolve the explicit alias. No file name reaches a shell.
@@ -123,10 +154,20 @@ int transfer(const std::string& action, const Args& args) {
     p.input = args[push ? 3 : 2] + '\0';
     std::string digest;
     if (push) {
-        const auto data = read_file(args[2], limit);
+#ifdef _WIN32
+        auto data = read_file(local, limit);
+#else
+        auto data = read_file(args[2], limit);
+#endif
         digest = sha256(data);
         p.input += digest;
-        p.input += data;
+        // Reuse the file buffer when the header fits without growing it.
+        if (data.capacity() - data.size() >= p.input.size()) {
+            data.insert(0, p.input);
+            p.input.swap(data);
+        } else {
+            p.input += data;
+        }
     }
 
     auto result = execute(p);
@@ -141,7 +182,11 @@ int transfer(const std::string& action, const Args& args) {
         digest = result.out.substr(0, digest_size);
         result.out.erase(0, digest_size);
         if (digest != sha256(result.out)) throw std::runtime_error("SSH pull checksum mismatch");
+#ifdef _WIN32
+        write_new_file(local, result.out);
+#else
         publish(args[3], result.out);
+#endif
     }
     std::cout << digest << '\n';
     return 0;

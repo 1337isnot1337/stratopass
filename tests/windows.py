@@ -1,0 +1,130 @@
+"""Offline native Windows CLI checks. Pass the absolute path to stratopass.exe."""
+
+import ctypes
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+
+
+cli = Path(sys.argv[1]).resolve(strict=True)
+local = ["--provider", "local", "--", sys.executable, "-I", "-c"]
+
+with tempfile.TemporaryDirectory(prefix="stratopass win ") as tmp:
+    root = Path(tmp)
+    store = root / "job state"
+    env = {key: os.environ[key] for key in ("SYSTEMROOT", "WINDIR", "COMSPEC", "PATH", "PATHEXT")
+           if key in os.environ}
+    env.update(HOME=tmp, USERPROFILE=tmp, APPDATA=tmp, LOCALAPPDATA=tmp, TEMP=tmp, TMP=tmp,
+               STRATO_STATE=str(store), STRATO_CONFIG=str(root / "config.json"))
+
+    def invoke(*args, code=0):
+        result = subprocess.run([cli, *args], cwd=root, env=env, stdin=subprocess.DEVNULL,
+                                capture_output=True, timeout=15)
+        assert result.returncode == code, result
+        return result.stdout, result.stderr
+
+    def metadata(*args, code=0):
+        out, err = invoke(*args, code=code)
+        assert not err, err
+        return json.loads(out)
+
+    plan = metadata("run", "--provider", "codex", "-w", "offline.invalid",
+                    "--dry-run", "--json", "--", "echo", "test")
+    assert (plan["provider"], plan["workspace"], plan["state"]) == (
+        "codex", "offline.invalid", "planned"), plan
+    assert not list(store.rglob("*.json"))
+    invoke("run", "--provider", "local", "--", code=125)
+
+    # Exercise Windows quote/backslash rules, empty arguments and cmd.exe metacharacters.
+    literal = ["", "two words", 'a"b', r'one\"two', "space at end\\", "%STRATO_STATE%",
+               "a&b|c^d", "--json", "--", ""]
+    echo = "import sys;sys.stdout.buffer.write(b'\\0'.join(s.encode() for s in sys.argv[1:]))"
+    expected = b"\0".join(s.encode() for s in literal)
+    assert invoke("run", *local, echo, *literal) == (expected, b"")
+    assert store.is_dir()
+
+    # LF, CRLF and Ctrl-Z must survive the Windows CRT and log replay verbatim.
+    binary = r"""
+import sys
+sys.stdout.buffer.write(b'\x00\xff\n\x1aout')
+sys.stderr.buffer.write(b'\x80\r\n\x00err\n')
+sys.exit(7)
+"""
+    streams = (b"\x00\xff\n\x1aout", b"\x80\r\n\x00err\n")
+    job = metadata("run", "--json", *local, binary, code=7)
+    assert (job["state"], job["exit"]) == ("failed", 7), job
+    status = metadata("status", job["id"], "--json")
+    assert (status["id"], status["state"], status["exit"]) == (job["id"], "failed", 7), status
+    assert invoke("result", job["id"], code=7) == streams
+    assert invoke("logs", job["id"]) == streams
+
+    # The detached worker must retain its lock after the submitter closes its
+    # handles. Check both process exit propagation and byte-for-byte replay.
+    submitted = metadata("submit", "--json", "--timeout", "10", *local, echo, *literal)
+    done = metadata("wait", submitted["id"], "--json")
+    assert (done["id"], done["state"], done["exit"]) == (submitted["id"], "done", 0), done
+    assert invoke("result", submitted["id"]) == (expected, b"")
+
+    queued = metadata("submit", "--json", "--timeout", "10", *local, binary)
+    assert (queued["state"], queued["exit"]) == ("queued", None), queued
+    job_id = queued["id"]
+    assert invoke("wait", job_id, code=7) == streams
+    failed = metadata("status", job_id, "--json")
+    assert (failed["id"], failed["state"], failed["exit"]) == (job_id, "failed", 7), failed
+    assert invoke("logs", job_id) == streams
+
+    # Signal a per-test Windows event after both writes. Cancelling a queued
+    # job alone would miss a broken lock handoff or process termination.
+    hold = r"""
+import ctypes, sys, time
+sys.stdout.buffer.write(b'out\x00\xff\n')
+sys.stdout.buffer.flush()
+sys.stderr.buffer.write(b'err\x1a\r\n')
+sys.stderr.buffer.flush()
+kernel = ctypes.windll.kernel32
+kernel.OpenEventW.restype = ctypes.c_void_p
+event = ctypes.c_void_p(kernel.OpenEventW(2, False, sys.argv[1]))  # EVENT_MODIFY_STATE
+if not event or not kernel.SetEvent(event):
+    raise ctypes.WinError()
+kernel.CloseHandle(event)
+time.sleep(30)
+"""
+    kernel = ctypes.windll.kernel32
+    kernel.CreateEventW.restype = ctypes.c_void_p
+    ready = ctypes.c_void_p(kernel.CreateEventW(None, True, False, root.name))
+    if not ready:
+        raise ctypes.WinError()
+    try:
+        pending = metadata("submit", "--json", "--timeout", "12", *local, hold, root.name)
+        active_id = pending["id"]
+        try:
+            if kernel.WaitForSingleObject(ready, 8000) != 0:
+                raise TimeoutError(f"Worker did not signal readiness: {active_id}")
+            running = metadata("status", active_id, "--json")
+            assert (running["state"], running["exit"]) == ("running", None), running
+        finally:
+            request = metadata("cancel", active_id, "--json")
+            cancelled = metadata("wait", active_id, "--json", code=130)
+        assert request["cancel_requested"] is True, request
+        assert (cancelled["id"], cancelled["state"], cancelled["exit"]) == (
+            active_id, "cancelled", 130), cancelled
+        partial = (b"out\x00\xff\n", b"err\x1a\r\n")
+        assert invoke("result", active_id, code=130) == partial
+        assert invoke("logs", active_id) == partial
+    finally:
+        kernel.CloseHandle(ready)
+
+    manifest = root / "batch jobs.json"
+    rows = [[*local, "raise SystemExit(9)"], [*local, echo, *literal], [*local, "raise SystemExit(3)"]]
+    manifest.write_text(json.dumps(rows), encoding="utf-8")
+    jobs = metadata("batch", manifest, "--jobs", "2", "--json", code=9)
+    assert [(j["state"], j["exit"]) for j in jobs] == [
+        ("failed", 9), ("done", 0), ("failed", 3)], jobs
+    assert invoke("result", jobs[1]["id"]) == (expected, b"")
+
+    timed = metadata("run", "--json", "--timeout", "1", *local,
+                     "import time;time.sleep(8)", code=124)
+    assert (timed["state"], timed["exit"]) == ("failed", 124), timed

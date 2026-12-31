@@ -3,8 +3,21 @@
 #include <cstdlib>
 #include <sstream>
 #include <string_view>
-#include <unistd.h>
 #include <utility>
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#include <cwchar>
+#include <memory>
+#include <random>
+#else
+#include <unistd.h>
+#ifdef __APPLE__
+#include <crt_externs.h>
+#endif
+#endif
 
 namespace sf {
 namespace {
@@ -18,11 +31,63 @@ bool thread_uuid(std::string_view id) {
     return true;
 }
 
-struct Workspace {
-    std::string path = "/tmp/stratopass-codex-XXXXXX";
-    Workspace() {
-        if (!::mkdtemp(path.data())) throw std::runtime_error("cannot create Codex workspace");
+#ifdef _WIN32
+std::string utf8(std::wstring_view text) {
+    const int length = static_cast<int>(text.size());
+    const int bytes = ::WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, text.data(), length,
+                                             nullptr, 0, nullptr, nullptr);
+    if (!bytes) throw std::runtime_error("invalid Windows text");
+    std::string result(static_cast<size_t>(bytes), '\0');
+    if (!::WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, text.data(), length,
+                               result.data(), bytes, nullptr, nullptr))
+        throw std::runtime_error("cannot encode Windows text");
+    return result;
+}
+#endif
+
+void strip_git_environment(Proc& p) {
+#ifdef _WIN32
+    std::unique_ptr<wchar_t, decltype(&::FreeEnvironmentStringsW)> block(
+        ::GetEnvironmentStringsW(), ::FreeEnvironmentStringsW);
+    if (!block) throw std::runtime_error("cannot read Windows environment");
+    for (auto entry = block.get(); *entry; entry += std::wcslen(entry) + 1) {
+        const std::wstring_view var(entry);
+        const auto eq = var.find(L'=');
+        if (eq != var.npos && eq >= 4 &&
+            ::CompareStringOrdinal(entry, 4, L"GIT_", 4, TRUE) == CSTR_EQUAL)
+            p.unset.push_back(utf8(var.substr(0, eq)));
     }
+#else
+#ifdef __APPLE__
+    auto entry = *::_NSGetEnviron();
+#else
+    auto entry = ::environ;
+#endif
+    for (; entry && *entry; ++entry) {
+        std::string_view var(*entry);
+        if (var.starts_with("GIT_")) p.unset.emplace_back(var.substr(0, var.find('=')));
+    }
+#endif
+}
+
+struct Workspace {
+    fs::path path;
+#ifdef _WIN32
+    explicit Workspace(const fs::path& job_dir) {
+        // Only a newly created directory inheriting the private job ACL is safe to remove.
+        if (job_dir.empty()) throw std::runtime_error("missing Codex job directory");
+        std::random_device random;
+        path = fs::absolute(job_dir) / (L".codex-" + std::to_wstring(random()) +
+                                        L"-" + std::to_wstring(random()));
+        if (!fs::create_directory(path)) throw std::runtime_error("cannot create Codex workspace");
+    }
+#else
+    Workspace() {
+        std::string temp = "/tmp/stratopass-codex-XXXXXX";
+        if (!::mkdtemp(temp.data())) throw std::runtime_error("cannot create Codex workspace");
+        path = temp;
+    }
+#endif
     ~Workspace() {
         std::error_code ignored;
         fs::remove_all(path, ignored);
@@ -39,21 +104,39 @@ Outcome run_codex(const Job& j, const Save& save) {
         p.cancel_file = j.dir / "cancel";
         if (fs::exists(p.cancel_file))
             return {"cancelled", {}, "Cancelled before Codex submission"};
-        const fs::path bin(j.bin);
-        if (bin.empty() || (bin.has_parent_path() && ::access(bin.c_str(), X_OK) != 0))
+        if (j.bin.empty() || j.bin.find('\0') != std::string::npos)
             return {"blocked", {}, "Codex CLI unavailable"};
-
-        // Start outside the caller's checkout, including when invoked by a Git hook.
-        Workspace workspace;
-        p.cwd = workspace.path;
-        p.environment = {{"PWD", workspace.path}, {"GIT_CEILING_DIRECTORIES", "/tmp"}};
-        p.unset = {"OLDPWD", "OPENAI_API_KEY", "CODEX_API_KEY", "OPENAI_BASE_URL", "CODEX_THREAD_ID"};
-        for (auto entry = environ; *entry; ++entry) {
-            std::string_view var(*entry);
-            if (var.starts_with("GIT_") && !var.starts_with("GIT_CEILING_DIRECTORIES="))
-                p.unset.emplace_back(var.substr(0, var.find('=')));
+        std::string program = j.bin;
+#ifdef _WIN32
+        fs::path bin(std::u8string(j.bin.begin(), j.bin.end()));
+        if (!bin.has_extension()) bin += L".exe";
+        const auto ext = bin.extension().native();
+        if (::CompareStringOrdinal(ext.c_str(), -1, L".exe", -1, TRUE) != CSTR_EQUAL &&
+            ::CompareStringOrdinal(ext.c_str(), -1, L".com", -1, TRUE) != CSTR_EQUAL)
+            return {"blocked", {}, "Codex CLI unavailable"};
+        if (bin.has_parent_path()) {
+            if (!fs::is_regular_file(bin)) return {"blocked", {}, "Codex CLI unavailable"};
+            program = utf8(fs::absolute(bin).native());
         }
-        p.args = {bin.has_parent_path() ? fs::absolute(bin).string() : j.bin, "exec", "--cloud",
+        Workspace workspace(j.dir);
+        p.cwd = workspace.path;
+        p.environment = {{"PWD", utf8(p.cwd.native())},
+                         {"GIT_CEILING_DIRECTORIES", utf8(p.cwd.parent_path().native())}};
+#else
+        const fs::path bin(j.bin);
+        if (bin.has_parent_path()) {
+            if (!fs::is_regular_file(bin) || ::access(bin.c_str(), X_OK) != 0)
+                return {"blocked", {}, "Codex CLI unavailable"};
+            program = fs::absolute(bin).string();
+        }
+        Workspace workspace;
+        p.cwd = fs::canonical(workspace.path);
+        p.environment = {{"PWD", p.cwd.string()}, {"GIT_CEILING_DIRECTORIES", p.cwd.parent_path().string()}};
+#endif
+        // execute() applies our directory and Git ceiling after removing inherited variables.
+        p.unset = {"OLDPWD", "OPENAI_API_KEY", "CODEX_API_KEY", "OPENAI_BASE_URL", "CODEX_THREAD_ID"};
+        strip_git_environment(p);
+        p.args = {program, "exec", "--cloud",
                   "--json", "--effort", "low", "--skip-git-repo-check", "-"};
         p.input = make_prompt(j);
         // Cloud limits the encoded text request to 64 MiB. Reject prompts that

@@ -8,6 +8,9 @@ import tempfile
 
 
 cli = Path(sys.argv[1]).resolve()
+gnu_timeout = shutil.which("timeout")
+if not gnu_timeout:
+    sys.exit("GNU timeout is required on PATH")
 alias = "codex-build"
 ssh = r'''#!/bin/sh
 set -eu
@@ -43,7 +46,7 @@ def check(case, state, code=None, *, explicit=False):
 
         # The isolated PATH contains no real providers. Trap any fallback, even
         # if an unavailable model client would normally just return exit 127.
-        (root / "timeout").symlink_to(shutil.which("timeout"))
+        (root / "timeout").symlink_to(Path(gnu_timeout).absolute())
         if case != "missing-ssh":
             install("ssh", ssh)
         if case != "missing-agents":

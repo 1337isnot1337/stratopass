@@ -8,12 +8,23 @@
 #include <iostream>
 #include <set>
 #include <sstream>
+#include <thread>
+#ifdef _WIN32
+#include "windows_host.hpp"
+#include "windows_submit.hpp"
+#include <bcrypt.h>
+#include <io.h>
+#include <clocale>
+constexpr int STDOUT_FILENO = 1, STDERR_FILENO = 2;
+#else
 #include <sys/file.h>
+#ifndef __APPLE__
 #include <sys/random.h>
+#endif
 #include <sys/stat.h>
 #include <sys/wait.h>
-#include <thread>
 #include <unistd.h>
+#endif
 
 namespace sf {
 namespace {
@@ -37,7 +48,7 @@ const std::map<std::string, Provider> providers{{"ssh", {"ssh", "direct", true, 
                                                 {"claude", {"claude", "agent", false, run_claude}},
                                                 {"local", {"", "local", false, run_local}}};
 
-constexpr auto usage = R"(StratoPass 0.1.0  |  Run programs on cloud workspaces in your subscription
+constexpr auto usage = R"(StratoPass 0.2.0  |  Run programs on cloud workspaces in your subscription
 
   stratopass run     [options] -- PROGRAM [ARG ...]
   stratopass submit  [options] -- PROGRAM [ARG ...]
@@ -48,7 +59,7 @@ constexpr auto usage = R"(StratoPass 0.1.0  |  Run programs on cloud workspaces 
   stratopass doctor|list|stats [--json]
 
   --provider NAME     codex (default), ssh, dock, raft, gemini, colab, colab-ssh
-                      codex-agent and claude use agent turns, claude needs collect
+                      codex-agent and claude use agent turns, claude may need collect
                       local runs on this machine only when explicitly selected
   -w, --workspace ID  SSH alias, Dock portal, Raft box, Gemini remote conversation
                       UUID, or existing Colab session for colab-ssh
@@ -78,6 +89,20 @@ std::string env(const char *key) {
 
 bool executable(const std::string &name) {
     if (name.empty()) return false;
+#ifdef _WIN32
+    auto check = [](fs::path path) {
+        std::error_code ec;
+        if (!path.has_extension()) path += ".exe";
+        return fs::is_regular_file(path, ec);
+    };
+    if (fs::path(name).has_parent_path()) return check(name);
+    std::istringstream dirs(env("PATH"));
+    for (std::string dir; std::getline(dirs, dir, ';');) {
+        if (dir.size() >= 2 && dir.front() == '"' && dir.back() == '"')
+            dir = dir.substr(1, dir.size() - 2);
+        if (!dir.empty() && check(fs::path(dir) / name)) return true;
+    }
+#else
     auto check = [](const fs::path &path) {
         std::error_code ec;
         return ::access(path.c_str(), X_OK) == 0 && fs::is_regular_file(path, ec);
@@ -86,6 +111,7 @@ bool executable(const std::string &name) {
     std::istringstream dirs(env("PATH"));
     for (std::string dir; std::getline(dirs, dir, ':');)
         if (!dir.empty() && check(fs::path(dir) / name)) return true;
+#endif
     return false;
 }
 
@@ -93,7 +119,11 @@ void doctor(bool machine) {
     json report = json::array();
     for (const auto &[name, p] : providers) {
         bool ready = name == "local" || executable(p.executable);
+#ifdef _WIN32
+        if (name == "gemini") ready = false;
+#else
         if (name == "gemini") ready &= executable("tmux") && executable("python3");
+#endif
         if (name == "claude") ready &= executable("git");
         report.push_back({{"provider", name},
                           {"mode", p.mode},
@@ -176,6 +206,7 @@ Request parse(const Args &args) {
     return r;
 }
 
+#ifndef _WIN32
 fs::path state_root() {
     auto path = env("STRATO_STATE");
     if (path.empty()) {
@@ -196,6 +227,7 @@ void private_dir(const fs::path &dir, bool create = false) {
         throw Error("missing or unsafe state directory (must be owned by you and mode 0700)");
 }
 
+#endif
 fs::path job_root() {
     const auto root = state_root();
     private_dir(root, true);
@@ -209,8 +241,16 @@ bool valid_id(const std::string &id) {
 
 std::string random_id() {
     std::array<unsigned char, 8> bytes{};
+#ifdef _WIN32
+    if (BCryptGenRandom(nullptr, bytes.data(), static_cast<ULONG>(bytes.size()),
+                        BCRYPT_USE_SYSTEM_PREFERRED_RNG) != 0)
+        throw Error("cannot generate job ID");
+#elif defined(__APPLE__)
+    ::arc4random_buf(bytes.data(), bytes.size());
+#else
     if (::getrandom(bytes.data(), bytes.size(), 0) != static_cast<ssize_t>(bytes.size()))
         throw Error("cannot generate job ID");
+#endif
     constexpr char hex[] = "0123456789abcdef";
     std::string id;
     for (auto b : bytes) {
@@ -220,6 +260,7 @@ std::string random_id() {
     return id;
 }
 
+#ifndef _WIN32
 struct Lock {
     int fd = -1;
     bool held = false;
@@ -236,6 +277,7 @@ struct Lock {
     ~Lock() { ::close(fd); }
 };
 
+#endif
 bool active(const json &m) {
     const auto &s = m.at("state");
     return s == "queued" || s == "submitting" || s == "running";
@@ -259,7 +301,11 @@ void finish(const fs::path &dir, json &m, const Outcome &o) {
         m["message"] = o.message;
     else
         m.erase("message");
-    ::unlink((dir / "script").c_str());
+    std::error_code ignored;
+    fs::remove(dir / "script", ignored);
+#ifdef _WIN32
+    fs::remove(dir / "request", ignored);
+#endif
     if (o.code && m.at("provider") != "local" && fs::exists(dir / "receipt.json")) {
         auto counts = json::parse(read_file(dir / "receipt.json", 4096));
         for (const auto *field : {"stdout_dropped", "stderr_dropped"})
@@ -299,6 +345,7 @@ json history() {
     return rows;
 }
 
+#ifndef _WIN32
 void replay(const fs::path &path, int dest) {
     int fd = ::open(path.c_str(), O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK);
     if (fd < 0 && errno == ENOENT) return;
@@ -327,6 +374,7 @@ void replay(const fs::path &path, int dest) {
     }
 }
 
+#endif
 int report(const fs::path &dir, const json &m, bool machine, bool logs = false) {
     if (machine)
         std::cout << m.dump() << '\n';
@@ -374,6 +422,7 @@ void work(Job &j, json &m) {
     finish(j.dir, m, o);
 }
 
+#ifndef _WIN32
 void detach() {
     if (::setsid() < 0) throw Error("cannot detach worker");
     int fd = ::open("/dev/null", O_RDWR);
@@ -383,14 +432,59 @@ void detach() {
     if (fd > 2) ::close(fd);
 }
 
-int start(Request r, bool submit) {
+#endif
+#ifdef _WIN32
+// The parent hands off the exclusive lock and only an opaque ID. The request
+// is stored in the private job directory and consumed before any execution.
+int worker(const Args &args) {
+    if (args.size() != 2 || !valid_id(args[0])) throw Error("invalid worker handoff");
+    uintptr_t n = 0;
+    auto end = args[1].data() + args[1].size();
+    auto result = std::from_chars(args[1].data(), end, n);
+    if (result.ec != std::errc{} || result.ptr != end || !n) throw Error("missing worker lock");
+    HANDLE handle = reinterpret_cast<HANDLE>(n);
+    DWORD flags = 0;
+    if (!GetHandleInformation(handle, &flags) || !(flags & HANDLE_FLAG_INHERIT) ||
+        !SetHandleInformation(handle, HANDLE_FLAG_INHERIT, 0))
+        throw Error("invalid worker lock");
+    Job j;
+    j.id = args[0];
+    j.dir = job_root() / j.id;
+    private_dir(j.dir);
+    std::wstring path(32768, L'\0');
+    DWORD count = GetFinalPathNameByHandleW(handle, path.data(), static_cast<DWORD>(path.size()), 0);
+    if (!count || count >= path.size()) throw Error("cannot identify worker lock");
+    path.resize(count);
+    auto expected = (j.dir / "worker.lock").lexically_normal().make_preferred().wstring();
+    if (path.starts_with(L"\\\\?\\")) path.erase(0, 4);
+    if (_wcsicmp(path.c_str(), expected.c_str())) throw Error("worker lock mismatch");
+    auto m = metadata(j.dir);
+    if (m.at("state") != "queued") throw Error("job already started");
+    auto request = json::parse(read_file(j.dir / "request", 1024 * 1024));
+    if (!fs::remove(j.dir / "request")) throw Error("request unavailable");
+    j.bin = request.at("bin");
+    j.argv = request.at("argv").get<Args>();
+    j.cwd = request.at("cwd");
+    j.workspace = request.at("workspace");
+    j.provider = m.at("provider");
+    j.timeout = m.at("timeout");
+    j.tail = m.at("tail");
+    if (m.at("script") == true) j.script = (j.dir / "script").string();
+    work(j, m);
+    return 0;
+}
+#endif
+int start(Request r, bool submit, json *result = nullptr) {
     auto &j = r.job;
     const auto &provider = providers.at(j.provider);
     json m = {{"provider", j.provider}, {"mode", provider.mode}, {"workspace", j.workspace},
               {"timeout", j.timeout},   {"tail", j.tail},        {"script", !j.script.empty()},
               {"argc", j.argv.size()},  {"state", "planned"},    {"exit", nullptr}};
     if (r.dry) {
-        std::cout << m.dump(r.machine ? -1 : 2) << '\n';
+        if (result)
+            *result = m;
+        else
+            std::cout << m.dump(r.machine ? -1 : 2) << '\n';
         return 0;
     }
     // Persist named SSH targets for reconciliation, never a free-form string.
@@ -401,24 +495,45 @@ int start(Request r, bool submit) {
         m.erase("workspace");
     j.id = random_id();
     j.dir = job_root() / j.id;
-    if (::mkdir(j.dir.c_str(), 0700)) throw Error("cannot create job");
+    if (!fs::create_directory(j.dir)) throw Error("cannot create job");
+#ifdef _WIN32
+    private_dir(j.dir);
+#endif
     Lock owner(j.dir / "worker.lock");
     if (!owner.held) throw Error("new job already locked");
     m.update({{"id", j.id}, {"state", "queued"}, {"created_ms", now()}});
     persist(j.dir, m);
+    auto deliver = [&] {
+        if (!result) return report(j.dir, m, r.machine);
+        *result = m;
+        return m.at("exit").is_number()       ? m.at("exit").get<int>()
+               : m.at("state") == "cancelled" ? 130
+                                              : 125;
+    };
     if (!j.script.empty()) {
         j.script = (j.dir / "script").string();
         try {
             atomic_write(j.script, r.body);
         } catch (...) {
             finish(j.dir, m, {"blocked", {}, "could not stage script"});
-            return report(j.dir, m, r.machine);
+            return deliver();
         }
     }
     if (!submit) {
         work(j, m);
-        return report(j.dir, m, r.machine);
+        return deliver();
     }
+#ifdef _WIN32
+    try {
+        atomic_write(
+            j.dir / "request",
+            json{{"argv", j.argv}, {"bin", j.bin}, {"cwd", j.cwd}, {"workspace", j.workspace}}.dump());
+        if (!launch_worker(j, owner.handle)) throw Error("cannot create worker");
+    } catch (...) {
+        finish(j.dir, m, {"blocked", {}, "could not create worker"});
+        return deliver();
+    }
+#else
     // Only the detached child retains the lock after the submitting CLI exits.
     auto pid = ::fork();
     if (pid < 0) {
@@ -439,6 +554,7 @@ int start(Request r, bool submit) {
             ::_exit(125);
         }
     }
+#endif
     std::cout << (r.machine ? m.dump() : j.id) << '\n';
     return 0;
 }
@@ -460,11 +576,20 @@ int command(const std::string &action, Args args) {
         return 0;
     }
     if (action == "--version") {
-        std::cout << "stratopass 0.1.0\n";
+        std::cout << "stratopass 0.2.0\n";
         return 0;
     }
     if (action == "run" || action == "submit") return start(parse(args), action == "submit");
-    if (action == "batch") return batch(args, fs::read_symlink("/proc/self/exe").string());
+#ifdef _WIN32
+    if (action == "_worker") return worker(args);
+#endif
+    if (action == "batch")
+        return batch(args, [](const Args &row, bool dry, json &output) {
+            auto req = parse(row);
+            req.dry = dry;
+            req.machine = true;
+            return start(std::move(req), false, &output);
+        });
     if (action == "push" || action == "pull") return transfer(action, args);
     bool machine = std::erase(args, "--json") > 0;
     if (action == "doctor" || action == "list" || action == "stats") {
@@ -534,10 +659,16 @@ int command(const std::string &action, Args args) {
 } // namespace sf
 
 int main(int argc, char **argv) {
+#ifdef _WIN32
+    std::setlocale(LC_ALL, ".UTF8");
+    for (int i = 0; i < 3; ++i)
+        _setmode(i, _O_BINARY);
+#else
     ::umask(0077);
     // Preserve the standard descriptor numbers even for detached callers.
     for (int i = 0; i < 3; ++i)
         if (::fcntl(i, F_GETFD) < 0 && ::open("/dev/null", O_RDWR) != i) return 125;
+#endif
     try {
         if (argc < 2) return sf::command("--help", {});
         return sf::command(argv[1], sf::Args(argv + 2, argv + argc));

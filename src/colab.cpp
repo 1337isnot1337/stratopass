@@ -3,23 +3,62 @@
 #include <climits>
 #include <cstdlib>
 #include <sstream>
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#include <random>
+#else
 #include <unistd.h>
+#endif
 
 namespace sf {
 namespace {
+std::string argument(const fs::path& path) {
+    const auto bytes = path.u8string();
+    return {bytes.begin(), bytes.end()};
+}
+
 // A CLI exit code alone cannot tell us whether submission took place.
-bool available(const std::string& bin) {
-    if (bin.empty() || bin.find('\0') != std::string::npos) return false;
+std::string colab_binary(const std::string& bin) {
+    if (bin.empty() || bin.find('\0') != std::string::npos) return {};
+#ifdef _WIN32
+    fs::path name(std::u8string(bin.begin(), bin.end()));
+    if (!name.has_extension()) name += L".exe";
+    const auto ext = name.extension().native();
+    if (::CompareStringOrdinal(ext.c_str(), -1, L".exe", -1, TRUE) != CSTR_EQUAL &&
+        ::CompareStringOrdinal(ext.c_str(), -1, L".com", -1, TRUE) != CSTR_EQUAL)
+        return {};
+    auto executable = [](const fs::path& path) {
+        std::error_code ec;
+        return fs::is_regular_file(path, ec) ? argument(fs::absolute(path)) : std::string{};
+    };
+    if (name.has_parent_path()) return executable(name);
+    std::wstring path(32768, L'\0');
+    const auto n = ::GetEnvironmentVariableW(L"PATH", path.data(), static_cast<DWORD>(path.size()));
+    if (!n || n >= path.size()) return {};
+    path.resize(n);
+    std::wistringstream dirs(path);
+    for (std::wstring dir; std::getline(dirs, dir, L';');) {
+        if (dir.size() >= 2 && dir.front() == L'"' && dir.back() == L'"')
+            dir = dir.substr(1, dir.size() - 2);
+        if (dir.empty()) continue;
+        auto found = executable(fs::path(dir) / name);
+        if (!found.empty()) return found;
+    }
+#else
     auto executable = [](const fs::path& path) {
         std::error_code ec;
         return fs::is_regular_file(path, ec) && ::access(path.c_str(), X_OK) == 0;
     };
-    if (bin.find('/') != std::string::npos) return executable(bin);
+    if (bin.find('/') != std::string::npos) return executable(bin) ? bin : std::string{};
     const char* path = std::getenv("PATH");
     std::istringstream dirs(std::string(path ? path : "/bin:/usr/bin") + ':');
     for (std::string dir; std::getline(dirs, dir, ':');)
-        if (executable(fs::path(dir) / bin)) return true;
-    return false;
+        if (executable(fs::path(dir) / bin)) return bin;
+#endif
+    return {};
 }
 } // namespace
 
@@ -30,24 +69,35 @@ Outcome run_colab(const Job& j, const Save& save) {
         p.cancel_file = j.dir / "cancel";
         if (fs::exists(p.cancel_file))
             return {"cancelled", 130, "Cancelled before Colab submission"};
-        if (!available(j.bin)) return {"blocked", {}, "Colab CLI unavailable"};
+        const auto bin = colab_binary(j.bin);
+        if (bin.empty()) return {"blocked", {}, "Colab CLI unavailable"};
 
+#ifdef _WIN32
+        // Inherit the private job directory's ACL and never reuse an existing directory.
+        if (j.dir.empty()) return {"blocked", {}, "Missing Colab job directory"};
+        std::random_device random;
+        const auto dir = fs::absolute(j.dir) / (L".colab-" + std::to_wstring(random()) +
+                                               L"-" + std::to_wstring(random()));
+        if (!fs::create_directory(dir))
+#else
         auto dir = fs::absolute(j.dir / ".colab-XXXXXX").string();
         if (!::mkdtemp(dir.data()))
+#endif
             return {"blocked", {}, "Cannot create private Colab directory"};
         struct Cleanup {
-            const std::string& dir;
+            fs::path dir;
             fs::path script;
             ~Cleanup() {
-                ::unlink(script.c_str());
-                ::rmdir(dir.c_str());
+                std::error_code ignored;
+                fs::remove(script, ignored);
+                fs::remove(dir, ignored);
             }
         } temp{dir, {}};
-        temp.script = fs::path(dir) / "job.py";
+        temp.script = temp.dir / "job.py";
         atomic_write(temp.script, python_source(j));
 
         // CPU is the CLI default. The wrapper times the command, so allow VM startup too.
-        p.args = {j.bin, "run", "--timeout", "0", temp.script.string()};
+        p.args = {bin, "run", "--timeout", "0", argument(temp.script)};
         p.timeout = j.timeout > INT_MAX - 120 ? INT_MAX : j.timeout + 120;
         p.limit = 4 * 1024 * 1024; // find_receipt input limit
         save({{"state", "submitting"}});

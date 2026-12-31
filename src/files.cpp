@@ -62,7 +62,14 @@ void atomic_write(const fs::path& p, const std::string& data) {
     const auto parent = p.has_parent_path() ? p.parent_path() : fs::path(".");
     // Pin the directory across creation, cleanup and replacement. Callers must
     // prevent untrusted writers from replacing our temporary entry before rename.
-    Fd dir(::open(parent.c_str(), O_PATH | O_DIRECTORY | O_CLOEXEC));
+#if defined(O_PATH)
+    constexpr int access_mode = O_PATH;
+#elif defined(O_SEARCH)
+    constexpr int access_mode = O_SEARCH;
+#else
+    constexpr int access_mode = O_RDONLY;
+#endif
+    Fd dir(::open(parent.c_str(), access_mode | O_DIRECTORY | O_CLOEXEC));
     if (dir.value < 0) fail("open directory", parent, errno);
 
     std::random_device entropy;

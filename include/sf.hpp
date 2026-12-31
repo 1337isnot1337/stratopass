@@ -60,7 +60,7 @@ Outcome
 import_receipt(const Job &j,
                const std::string &response); // throw on malformed, write stdout stderr only if valid
 std::optional<std::string> find_receipt(const std::string &text,
-                                        const std::string &id); // find candidate in decorated output
+                                        const std::string &id, bool allow_echo = false); // find candidate in decorated output
 Outcome run_dock(const Job &, const Save &);
 Outcome run_raft(const Job &, const Save &);
 Outcome run_ssh(const Job &, const Save &);
@@ -73,7 +73,8 @@ Outcome run_local(const Job &, const Save &);
 
 namespace sf {
 Job load_profile(const std::string &name);
-int batch(const Args &args, const std::string &self);
+using BatchRun = std::function<int(const Args&, bool, json&)>;
+int batch(const Args &args, const BatchRun &run);
 int stats(const json &jobs, bool as_json);
 int transfer(const std::string &action, const Args &args);
 } // namespace sf

@@ -1,4 +1,5 @@
 #include "sf.hpp"
+#include "terminal.hpp"
 
 #include <algorithm>
 #include <cerrno>
@@ -10,6 +11,9 @@
 #include <sys/stat.h>
 #include <thread>
 #include <unistd.h>
+#ifdef __APPLE__
+#include <crt_externs.h>
+#endif
 #include <utility>
 
 namespace sf {
@@ -66,7 +70,12 @@ Proc client(const fs::path &dir) {
                                                 "XDG_CACHE_HOME",
                                                 "XDG_RUNTIME_DIR",
                                                 "DBUS_SESSION_BUS_ADDRESS"};
-    for (char **e = environ; *e; ++e) {
+#ifdef __APPLE__
+    auto e = *::_NSGetEnviron();
+#else
+    auto e = environ;
+#endif
+    for (; e && *e; ++e) {
         std::string_view entry(*e);
         auto name = entry.substr(0, entry.find('='));
         if (std::find(std::begin(keep), std::end(keep), name) == std::end(keep))
@@ -75,44 +84,11 @@ Proc client(const fs::path &dir) {
     return p;
 }
 
-class Terminal {
-    Proc base;
-    fs::path temp;
-
-  public:
-    explicit Terminal(Proc p) : base(std::move(p)) {
-        char path[] = "/tmp/stratopass-XXXXXX";
-        if (!::mkdtemp(path)) throw std::runtime_error("Cannot create a private tmux directory");
-        temp = path;
-        base.args = {"tmux", "-u", "-f", "/dev/null", "-S", (temp / "socket").string()};
-    }
-    ~Terminal() {
-        try {
-            call({"kill-server"});
-        } catch (...) {
-        }
-        std::error_code ec;
-        fs::remove(temp / "socket", ec);
-        fs::remove(temp / "socket.lock", ec);
-        fs::remove(temp, ec);
-    }
-    std::string call(const Args &args, const std::string &input = {}) const {
-        Proc p = base;
-        p.args.insert(p.args.end(), args.begin(), args.end());
-        p.input = input;
-        auto r = execute(p);
-        if (r.code != 0 || r.timed_out || r.truncated)
-            throw std::runtime_error("Gemini terminal unavailable. Check tmux and agy sign-in");
-        return r.out;
-    }
-    std::string screen() const { return call({"capture-pane", "-p", "-J"}); }
-    const fs::path &directory() const { return base.cwd; }
-    bool idle(const std::string &id) const {
-        auto title = call({"display-message", "-p", "#{pane_title}"});
-        title.resize(title.find_last_not_of(" \t\r\n") + 1);
-        return title == "stratopass idle " + id;
-    }
-};
+bool idle(const Terminal &terminal, const std::string &id) {
+    auto title = terminal.call({"display-message", "-p", "#{pane_title}"});
+    title.resize(title.find_last_not_of(" \t\r\n") + 1);
+    return title == "stratopass idle " + id;
+}
 
 // agy's default title is optional and user-configurable. Request only
 // state + the active UUID for this process, with no persistent config edit.
@@ -147,7 +123,7 @@ bool ready(const Terminal &terminal, bool bash, const std::string &id, std::stri
         view.find("Send a message first") != std::string::npos)
         throw std::runtime_error(
             "Gemini requires an existing remote conversation with a completed first message");
-    if (view.find("Loading conversation") != std::string::npos || !terminal.idle(id)) return false;
+    if (view.find("Loading conversation") != std::string::npos || !idle(terminal, id)) return false;
     auto status = footer(view);
     // agy 1.6.7 shows a bare ! instead of a mode banner on some terminals.
     // Match the input line, never an exclamation point inside chat text.
@@ -310,7 +286,7 @@ Outcome run_gemini(const Job &job, const Save &save) {
                 if (auto receipt = find_receipt(view.substr(pos), job.id))
                     return import_receipt(job, *receipt);
             }
-            if (!expanded && can_expand && terminal.idle(id)) {
+            if (!expanded && can_expand && idle(terminal, id)) {
                 terminal.call({"send-keys", "C-o"});
                 expanded = true;
             }

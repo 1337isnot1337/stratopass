@@ -1,16 +1,47 @@
 #include "sf.hpp"
 
-#include <cerrno>
 #include <cstdlib>
-#include <fcntl.h>
 #include <set>
+#include <utility>
+
+#ifdef _WIN32
+#include <memory>
+#else
+#include <cerrno>
+#include <fcntl.h>
 #include <sys/stat.h>
 #include <system_error>
 #include <unistd.h>
-#include <utility>
+#endif
 
 namespace sf {
 namespace {
+constexpr std::size_t config_limit = 1024 * 1024;
+
+#ifdef _WIN32
+fs::path env_path(const wchar_t* key) {
+    wchar_t* value = nullptr;
+    if (::_wdupenv_s(&value, nullptr, key) != 0)
+        throw std::runtime_error("cannot read profile environment");
+    std::unique_ptr<wchar_t, decltype(&std::free)> owner(value, &std::free);
+    return owner ? owner.get() : L"";
+}
+
+fs::path config_path() {
+    if (auto path = env_path(L"STRATO_CONFIG"); !path.empty()) return path;
+    if (auto xdg = env_path(L"XDG_CONFIG_HOME"); xdg.is_absolute())
+        return xdg / "stratopass/config.json";
+    for (auto key : {L"HOME", L"USERPROFILE"}) {
+        if (auto home = env_path(key); home.is_absolute())
+            return home / ".config/stratopass/config.json";
+    }
+    throw std::runtime_error("set STRATO_CONFIG, XDG_CONFIG_HOME, HOME or USERPROFILE to locate profiles");
+}
+
+std::string read_config(const fs::path& path) {
+    return read_file(path, config_limit);
+}
+#else
 fs::path config_path() {
     if (const char* path = std::getenv("STRATO_CONFIG"); path && *path) return path;
     if (const char* xdg = std::getenv("XDG_CONFIG_HOME"); xdg && *xdg == '/')
@@ -41,9 +72,10 @@ std::string read_config(const fs::path& path) {
             throw fs::filesystem_error("read profile config", path, {errno, std::generic_category()});
         if (n == 0) return text;
         text.append(buffer, static_cast<size_t>(n));
-        if (text.size() > 1024 * 1024) throw std::runtime_error("profile config exceeds 1 MiB");
+        if (text.size() > config_limit) throw std::runtime_error("profile config exceeds 1 MiB");
     }
 }
+#endif
 
 json parse_config(const std::string& text) {
     // Reject duplicate keys instead of silently taking the last provider or bin.

@@ -72,9 +72,11 @@ int main() try {
     expect_failure([&] { sf::read_file(dir, 65536); }, "read accepted directory");
     fs::remove(fifo);
 
+#ifdef __linux__
     // procfs reports size zero even though this file contains data.
     check(!sf::read_file("/proc/self/comm", 256).empty(), "empty process name");
     expect_failure([] { sf::read_file("/proc/self/comm", 0); }, "read trusted zero stat size");
+#endif
 
     const auto file = dir / "data";
     std::string bytes(32769, '\0');

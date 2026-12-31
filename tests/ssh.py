@@ -9,6 +9,9 @@ import tempfile
 
 
 cli = Path(sys.argv[1]).resolve()
+gnu_timeout = shutil.which("timeout")
+if not gnu_timeout:
+    sys.exit("GNU timeout is required on PATH")
 fake = r'''#!/bin/sh
 set -eu
 : > "$HOME/called"
@@ -22,7 +25,7 @@ if [ -n "$DISCONNECT" ]; then
     exit "$DISCONNECT"
 fi
 cd "$HOME/remote"
-export PATH=/usr/bin:/bin
+export PATH="$HOME/remote:/usr/bin:/bin"
 exec /bin/sh -c "$3"
 '''
 
@@ -61,6 +64,7 @@ def check(argv, *, host="build", script=None, cwd=None, code=0, disconnect=None,
         store = root / "state"
         remote = root / "remote"
         remote.mkdir()
+        (remote / "timeout").symlink_to(Path(gnu_timeout).absolute())
         ssh = root / "ssh"
         ssh.write_text(fake)
         ssh.chmod(0o700)

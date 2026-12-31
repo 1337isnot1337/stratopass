@@ -11,8 +11,13 @@ Outcome run_local(const Job& j, const Save& save) {
         return {"blocked", std::nullopt, "Missing local command"};
 
     Proc p;
-    if (!j.script.empty())
+    if (!j.script.empty()) {
+#ifdef _WIN32
+        p.args = {"sh.exe", fs::absolute(j.script).generic_string()};
+#else
         p.args = {"/bin/sh", fs::absolute(j.script).string()};
+#endif
+    }
     p.args.insert(p.args.end(), j.argv.begin(), j.argv.end());
     p.cwd = j.cwd;
     p.timeout = j.timeout;

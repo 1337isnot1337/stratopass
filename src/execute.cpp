@@ -4,6 +4,9 @@
 #include <cerrno>
 #include <chrono>
 #include <csignal>
+#ifdef __APPLE__
+#include <crt_externs.h>
+#endif
 #include <fcntl.h>
 #include <poll.h>
 #include <spawn.h>
@@ -48,15 +51,33 @@ struct Channel {
     Fd parent, child;
     explicit Channel(bool input) {
         int ends[2];
-        // A socket for stdin permits MSG_NOSIGNAL without changing process signal handlers.
+        // A socket for stdin lets us suppress SIGPIPE without changing signal handlers.
+#ifdef __APPLE__
+        if (input) {
+            if (::socketpair(AF_UNIX, SOCK_STREAM, 0, ends) < 0) check(errno, "socketpair");
+        } else if (::pipe(ends) < 0) {
+            check(errno, "pipe");
+        }
+#else
         if (input) {
             if (::socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, ends) < 0)
                 check(errno, "socketpair");
         } else if (::pipe2(ends, O_CLOEXEC) < 0) {
             check(errno, "pipe2");
         }
+#endif
         parent.value = ends[input ? 1 : 0];
         child.value = ends[input ? 0 : 1];
+#ifdef __APPLE__
+        // Both ends are already owned if configuring either one fails.
+        for (int fd : ends)
+            if (::fcntl(fd, F_SETFD, FD_CLOEXEC) < 0) check(errno, "set close-on-exec");
+        if (input) {
+            const int enabled = 1;
+            if (::setsockopt(parent.value, SOL_SOCKET, SO_NOSIGPIPE, &enabled, sizeof enabled) < 0)
+                check(errno, "disable socket SIGPIPE");
+        }
+#endif
         parent.above_stdio();
         child.above_stdio();
         if (::fcntl(parent.value, F_SETFL, O_NONBLOCK) < 0) check(errno, "fcntl");
@@ -123,7 +144,12 @@ std::vector<char*> pointers(const Args& strings) {
 
 int launch(const Proc& p, int input, int out, int err, pid_t& pid) {
     std::map<std::string, std::string> vars;
-    for (auto entry = ::environ; *entry; ++entry) {
+#ifdef __APPLE__
+    const auto inherited = *::_NSGetEnviron();
+#else
+    const auto inherited = ::environ;
+#endif
+    for (auto entry = inherited; entry && *entry; ++entry) {
         std::string s(*entry);
         const auto eq = s.find('=');
         if (eq != std::string::npos) vars[s.substr(0, eq)] = s.substr(eq + 1);
@@ -136,17 +162,28 @@ int launch(const Proc& p, int input, int out, int err, pid_t& pid) {
     const auto argv = pointers(p.args);
 
     SpawnSetup setup;
-    check(::posix_spawnattr_setflags(&setup.attr, POSIX_SPAWN_SETPGROUP), "spawn flags");
+    short spawn_flags = POSIX_SPAWN_SETPGROUP;
+#ifdef __APPLE__
+    // Only the dup2 destinations survive, including during another worker's
+    // interval between creating its channels and setting FD_CLOEXEC.
+    spawn_flags |= POSIX_SPAWN_CLOEXEC_DEFAULT;
+#endif
+    check(::posix_spawnattr_setflags(&setup.attr, spawn_flags), "spawn flags");
     check(::posix_spawnattr_setpgroup(&setup.attr, 0), "spawn process group");
     auto* actions = &setup.actions;
-    if (!p.cwd.empty())
+    if (!p.cwd.empty()) {
+#if defined(__APPLE__) && __ENVIRONMENT_MAC_OS_X_VERSION_MIN_REQUIRED__ >= 260000
+        check(::posix_spawn_file_actions_addchdir(actions, p.cwd.c_str()), "spawn chdir");
+#else
         check(::posix_spawn_file_actions_addchdir_np(actions, p.cwd.c_str()), "spawn chdir");
+#endif
+    }
     check(::posix_spawn_file_actions_adddup2(actions, input, STDIN_FILENO), "spawn stdin");
     check(::posix_spawn_file_actions_adddup2(actions, out, STDOUT_FILENO), "spawn stdout");
     check(::posix_spawn_file_actions_adddup2(actions, err, STDERR_FILENO), "spawn stderr");
 #if defined(__GLIBC__) && (__GLIBC__ > 2 || __GLIBC_MINOR__ >= 34)
     check(::posix_spawn_file_actions_addclosefrom_np(actions, 3), "spawn closefrom");
-#else
+#elif !defined(__APPLE__)
     // Older libc lacks closefrom. All descriptors created here are atomically
     // CLOEXEC, so concurrent batch workers need no cross-thread cleanup.
     for (const auto& entry : fs::directory_iterator("/proc/self/fd")) {
@@ -198,7 +235,8 @@ struct Child {
             check(errno, "waitid");
         }
         if (!info.si_pid) return false;
-        code = info.si_code == CLD_EXITED ? info.si_status : 128 + info.si_status;
+        // Darwin can report a full-width exit value. Match the shell's low byte.
+        code = info.si_code == CLD_EXITED ? (info.si_status & 255) : 128 + info.si_status;
         return true;
     }
 };
@@ -276,6 +314,7 @@ Capture execute(const Proc& p) {
             pending -= static_cast<int>(n);
         }
     };
+    auto exit_delay = 1ms;
     for (;;) {
         const auto now = Clock::now();
         if (cancelled()) {
@@ -285,8 +324,8 @@ Capture execute(const Proc& p) {
         }
         // Descendants holding either pipe can still produce output. Keep the
         // group cancellable until both EOFs, even if the leader already exited.
-        if (output.parent.value < 0 && error.parent.value < 0 && child.exited(result.code))
-            break;
+        const bool outputs_closed = output.parent.value < 0 && error.parent.value < 0;
+        if (outputs_closed && child.exited(result.code)) break;
         if (now >= deadline) {
             result.timed_out = true;
             result.code = 124;
@@ -295,13 +334,23 @@ Capture execute(const Proc& p) {
         pollfd fds[] = {{input.parent.value, POLLOUT, 0},
                         {output.parent.value, POLLIN, 0},
                         {error.parent.value, POLLIN, 0}};
-        const auto wait = std::min(25ms, std::chrono::ceil<std::chrono::milliseconds>(deadline - now));
+        // EOF can precede a waitable exit by a few instructions. Retry quickly
+        // once all streams are closed, then back off for a still-running child.
+        auto wait = std::min(25ms, std::chrono::ceil<std::chrono::milliseconds>(deadline - now));
+        if (outputs_closed && input.parent.value < 0) {
+            wait = std::min(wait, exit_delay);
+            exit_delay = std::min(25ms, exit_delay * 2);
+        }
         if (::poll(fds, 3, static_cast<int>(wait.count())) < 0) {
             if (errno == EINTR) continue;
             check(errno, "poll");
         }
         if (fds[0].revents) {
+#ifdef __APPLE__
+            const auto n = ::send(input.parent.value, remaining.data(), remaining.size(), 0);
+#else
             const auto n = ::send(input.parent.value, remaining.data(), remaining.size(), MSG_NOSIGNAL);
+#endif
             if (n > 0) remaining.remove_prefix(static_cast<size_t>(n));
             else if (n == 0 || errno == EPIPE || errno == ECONNRESET) input.parent.close();
             else if (errno != EAGAIN && errno != EINTR) check(errno, "send stdin");

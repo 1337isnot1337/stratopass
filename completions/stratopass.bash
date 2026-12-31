@@ -90,7 +90,14 @@ _stratopass() {
                     done < <(compgen -d -- "$state/jobs/$cur")
                     return 0
                 elif [[ ${COMP_WORDS[1]} == collect && COMP_CWORD -eq 3 ]]; then
-                    compopt -o default
+                    # A receipt can also come from standard input.
+                    if [[ -z $cur || $cur == - ]]; then
+                        compopt -o filenames
+                        mapfile -t COMPREPLY < <(compgen -f -- "$cur")
+                        COMPREPLY+=(-)
+                    else
+                        compopt -o default
+                    fi
                     return 0
                 fi
                 if [[ ${COMP_WORDS[1]} == collect ]]; then
