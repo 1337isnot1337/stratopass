@@ -1,6 +1,5 @@
 """Offline Dock integration. Pass the path to the compiled CLI as argv[1]."""
 import json
-import os
 from pathlib import Path
 import subprocess
 import sys
@@ -14,13 +13,14 @@ JOB = TARGET + ":" + "ab" * 16
 FAKE = r'''#!/usr/bin/env python3
 import json
 from pathlib import Path
+import subprocess
 import sys
 
 root = Path(__file__).resolve().parent
 mode = (root / "mode").read_text()
 args = sys.argv[1:]
 with (root / "trace").open("a") as trace:
-    print(json.dumps(args), file=trace)
+    print(json.dumps(args[:11]), file=trace)
 name = "build.01"
 job = name + ":" + "ab" * 16
 if args == ["ls", "--json"]:
@@ -28,17 +28,23 @@ if args == ["ls", "--json"]:
                            transport="ssh" if mode == "alias" else "portal",
                            environment=None if mode == "empty" else "env_01")]))
 elif args[0] == "run":
-    assert any('"submitting"' in p.read_text() for p in root.rglob("*.json"))
+    assert len(args) == 12 and args[:11] == ["run", "-w", name, "-d", "--json", "--for",
+                                            "45s", "--", "python3", "-I", "-c"]
+    assert any(json.loads(p.read_text())["state"] == "submitting" for p in root.rglob("meta.json"))
     if mode == "lost":
         sys.exit(255)
+    if mode not in ("bad-id", "cancel", "mismatch", "wrapper-failed", "wrapper-timeout"):
+        # Dock combines both streams. The wrapper emits the user's bytes in its receipt.
+        output = subprocess.check_output(args[8:], cwd=root, stderr=subprocess.STDOUT, timeout=6)
+        (root / "packet").write_bytes(output)
     print(json.dumps(dict(workspace=name, job=job + "/" if mode == "bad-id" else job)))
 elif args == ["status", job, "--json"]:
     state, code = "completed", 0
     if mode == "mismatch":
         job = name + ":" + "ff" * 16
-    elif mode == "failed":
+    elif mode == "wrapper-failed":
         state, code = "failed", 7
-    elif mode == "timeout":
+    elif mode == "wrapper-timeout":
         state, code = "timed-out", 124
     elif mode == "cancel":
         (root / "ready").touch()
@@ -50,7 +56,22 @@ elif args == ["status", job, "--json"]:
 elif args == ["cancel", job]:
     (root / "cancelled").touch()
 elif args == ["logs", job]:
-    sys.stdout.buffer.write(b"both streams\x00\n")
+    output = (root / "packet").read_bytes()
+    if mode == "corrupt":
+        obj = json.loads(output)
+        obj["stderr_sha256"] = "0" * 64
+        output = json.dumps(obj).encode()
+    elif mode == "incomplete":
+        output = output[:-12]
+    elif mode == "extra-data":
+        output += b"corrupt suffix"
+    elif mode == "overflow":
+        output += b" " * (4 * 1024 * 1024)
+    elif mode == "empty-logs":
+        output = b""
+    sys.stdout.buffer.write(output)
+    if mode == "failed-logs":
+        sys.exit(255)
 else:
     sys.exit(99)
 '''
@@ -68,48 +89,70 @@ def trace():
 
 with tempfile.TemporaryDirectory() as tmp:
     root = Path(tmp)
-    env = dict(os.environ, HOME=tmp, STRATO_STATE=str(root / "state"),
-               PATH=tmp + os.pathsep + os.environ["PATH"])
+    env = dict(HOME=tmp, STRATO_STATE=str(root / "state"), PATH=tmp)
+    (root / "python3").symlink_to(sys.executable)
     (root / "dock").write_text(FAKE)
     (root / "dock").chmod(0o700)
-    argv = ["prog", "$HOME", "two words", "", "'quoted'", "--with", "openai"]
-    args = ["--json", "--provider", "dock", "-w", TARGET, "--timeout", "30", "--", *argv]
-    for mode, expected in [("alias", "blocked"), ("empty", "blocked"),
-                           ("lost", "unknown"), ("bad-id", "unknown"),
-                           ("mismatch", "unknown"), ("normal", "done"),
-                           ("failed", "failed"), ("timeout", "failed")]:
+    program = r"""
+import sys
+assert sys.argv[2:] == ["$HOME", "two words", "", "'quoted'", "--with", "openai"]
+sys.stdout.buffer.write(b"dropabc\0\xffOUT")
+sys.stderr.buffer.write(b"S\0\xfe")
+sys.exit(int(sys.argv[1]))
+"""
+    argv = ["$HOME", "two words", "", "'quoted'", "--with", "openai"]
+    opts = ["--json", "--provider", "dock", "-w", TARGET, "--timeout", "30"]
+    (root / "mode").write_text("oversize")
+    job = invoke("run", *opts, "--", "echo", "x" * 100000)
+    assert job["state"] == "blocked" and not (root / "trace").exists(), job
+
+    invalid_logs = ["corrupt", "incomplete", "extra-data", "overflow", "empty-logs", "failed-logs"]
+    cases = [("alias", "blocked", None), ("empty", "blocked", None),
+             ("lost", "unknown", None), ("bad-id", "unknown", None),
+             ("mismatch", "unknown", None), ("wrapper-failed", "unknown", None),
+             ("wrapper-timeout", "unknown", None), ("normal", "done", 0),
+             ("failed", "failed", 7), ("timeout", "failed", 124), ("exit-130", "failed", 130)]
+    for mode, expected, code in cases + [(m, "unknown", None) for m in invalid_logs]:
         (root / "mode").write_text(mode)
         (root / "trace").write_text("")
+        args = [*opts, "--tail", "8", "--", "python3", "-c", program, str(code or 0), *argv]
         job = invoke("run", *args)
-        assert job["state"] == expected, (mode, job)
+        assert (job["state"], job["exit"]) == (expected, code), (mode, job)
         calls = trace()
         submits = [call for call in calls if call[0] == "run"]
         if expected == "blocked":
             assert calls == [["ls", "--json"]], calls
             continue
-        assert submits == [["run", "-w", TARGET, "-d", "--json", "--for", "30s", "--", *argv]], calls
-        if expected == "unknown":
+        assert len(submits) == 1, calls
+        if mode in ("lost", "bad-id", "mismatch"):
             assert all(call[0] != "logs" for call in calls), calls
             continue
         status = invoke("status", job["id"], "--json")
         assert status["remote_id"] == JOB and status["state"] == expected, status
+        directory = root / "state" / "jobs" / job["id"]
+        if expected == "unknown":
+            assert "dock logs " + JOB in status["message"], status
+            assert not (directory / "receipt.json").exists()
+            if mode in invalid_logs:
+                assert calls[-1] == ["logs", JOB], calls
+            continue
         assert calls[-1] == ["logs", JOB], calls
-        assert any(job["id"] in p.parts and p.read_bytes() == b"both streams\x00\n"
-                   for p in root.rglob("stdout"))
+        assert (directory / "stdout").read_bytes() == b"abc\0\xffOUT"
+        assert (directory / "stderr").read_bytes() == b"S\0\xfe"
+        assert status["stdout_dropped"] == 4 and status["stderr_dropped"] == 0
 
     (root / "mode").write_text("normal")
     (root / "trace").write_text("")
     (root / "work dir").mkdir()
     (root / "script").write_text('printf "%s\\n" "${PWD##*/}" "$@"\n')
-    job = invoke("run", "--script", "script", "--cwd", "work dir", *args)
+    job = invoke("run", "--script", "script", "--cwd", "work dir", *opts, "--", *argv)
     assert job["state"] == "done", job
-    [submission] = [c for c in trace() if c[0] == "run"]
-    cmd = submission[submission.index("--") + 1:]
-    result = subprocess.run(cmd, cwd=root, timeout=5, capture_output=True, check=True, text=True)
-    assert result.stdout.splitlines() == ["work dir", *argv], result
+    out = root / "state" / "jobs" / job["id"] / "stdout"
+    assert out.read_text().splitlines() == ["work dir", *argv], job
 
     (root / "mode").write_text("cancel")
-    job = invoke("submit", *args)
+    (root / "trace").write_text("")
+    job = invoke("submit", *opts, "--", "true")
     deadline = time.monotonic() + 8
     while not (root / "ready").exists():
         assert time.monotonic() < deadline, job
@@ -117,5 +160,6 @@ with tempfile.TemporaryDirectory() as tmp:
     subprocess.run([CLI, "cancel", job["id"]], env=env, cwd=root, timeout=5, capture_output=True)
     subprocess.run([CLI, "wait", job["id"]], env=env, cwd=root, timeout=15, capture_output=True)
     result = invoke("status", job["id"], "--json")
-    assert result["state"] == "cancelled", result
+    assert (result["state"], result["exit"]) == ("cancelled", 130), result
     assert trace().count(["cancel", JOB]) == 1
+    assert ["logs", JOB] not in trace()

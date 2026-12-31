@@ -293,8 +293,9 @@ json history() {
             continue;
         } // incomplete or unsafe entry
     }
-    std::sort(rows.begin(), rows.end(),
-              [](const json &a, const json &b) { return a.value("created_ms", 0LL) > b.value("created_ms", 0LL); });
+    std::sort(rows.begin(), rows.end(), [](const json &a, const json &b) {
+        return a.value("created_ms", 0LL) > b.value("created_ms", 0LL);
+    });
     return rows;
 }
 
@@ -347,7 +348,7 @@ int report(const fs::path &dir, const json &m, bool machine, bool logs = false) 
 
 void summarize(const json &m) {
     std::cout << m.at("id").get<std::string>() << '\t' << m.at("provider").get<std::string>() << '\t'
-              << m.at("state").get<std::string>() << '\t' << m.value("exit",json(nullptr));
+              << m.at("state").get<std::string>() << '\t' << m.value("exit", json(nullptr));
     if (m.contains("remote_id")) std::cout << '\t' << m.at("remote_id").get<std::string>();
     std::cout << '\n';
 }
@@ -396,7 +397,8 @@ int start(Request r, bool submit) {
     constexpr auto alias_chars = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_.-";
     if ((j.provider != "codex" && j.provider != "ssh") ||
         j.workspace.find_first_not_of(alias_chars) != std::string::npos ||
-        j.workspace.find_first_of("_.-") == 0) m.erase("workspace");
+        j.workspace.find_first_of("_.-") == 0)
+        m.erase("workspace");
     j.id = random_id();
     j.dir = job_root() / j.id;
     if (::mkdir(j.dir.c_str(), 0700)) throw Error("cannot create job");
@@ -511,8 +513,8 @@ int command(const std::string &action, Args args) {
         Lock owner(dir / "worker.lock");
         if (!owner.held) throw Error("job still active");
         m = metadata(dir);
-        const std::set<std::string> receipt_providers{"codex-agent", "claude",    "gemini",
-                                                      "colab",       "colab-ssh", "raft"};
+        const std::set<std::string> receipt_providers{"codex-agent", "claude", "gemini", "colab",
+                                                      "colab-ssh",   "raft",   "dock"};
         if ((m.at("state") != "awaiting_receipt" && m.at("state") != "unknown") ||
             !receipt_providers.contains(m.at("provider").get<std::string>()))
             throw Error("job cannot accept a receipt");

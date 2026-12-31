@@ -42,7 +42,7 @@ The second program prints `hello` and exits with status 7. StratoPass passes eac
 | `gemini` | Full UUID of an initialized Antigravity remote session | Experimental remote Bash mode. Checks session and paste before pressing Enter |
 | `colab-ssh` | Existing Colab session name | Direct `colab ssh`. Leaves the session running |
 | `colab` | Omit | Direct `colab run`. Requests a temporary CPU runtime |
-| `dock` | Existing Codex portal | Detached [Dock](https://github.com/ekisu/dock) job. Dock combines both streams |
+| `dock` | Existing Codex portal | Detached [Dock](https://github.com/ekisu/dock) job. A receipt separates the two streams in the combined log |
 | `raft` | Existing `location:box-id` | Direct [CloudSSH](https://github.com/Microck/cloudssh) execution |
 | `codex-agent` | Omit | One Codex Cloud request per job, with automatic receipt capture |
 | `claude` | Omit | One [Claude Code cloud](https://code.claude.com/docs/en/claude-code-on-the-web) request. Collect the receipt manually |
@@ -79,9 +79,9 @@ stratopass collect JOB_ID receipt.json
 
 ## Output, files and privacy
 
-SSH and local jobs spool full output. Dock stores a combined log. Other adapters run a small Python 3 wrapper on the VM. The wrapper returns a receipt with the job ID, exit status, two Base64 streams, SHA-256 digests and byte counts omitted from the start of each stream. The default per-stream tail is 512 bytes for agent requests and 4,096 for other receipts. `--tail 0` keeps just the status, hashes and counts. Checksums detect transcription errors. A remote endpoint or agent can fabricate a receipt, so independently verify consequential results.
+SSH and local jobs spool full output. Other adapters run a small Python 3 wrapper on the VM. The wrapper returns a receipt with the job ID, exit status, two Base64 streams, SHA-256 digests and byte counts omitted from the start of each stream. The default per-stream tail is 512 bytes for agent requests and 4,096 for other receipts. `--tail 0` keeps just the status, hashes and counts. Checksums detect transcription errors. A remote endpoint or agent can fabricate a receipt, so independently verify consequential results.
 
-Pass `--script FILE` to send a shell script, up to 1 MiB before transport-specific limits. The script runs with `/bin/sh`. Ordinary program arguments refer to files already on the target. To move one regular file up to 16 MiB on an SSH workspace, use a new destination name. Transfers require Python 3 and hard-link support, verify the SHA-256 digest, and refuse to overwrite a destination.
+Pass `--script FILE` to send a shell script, up to 1 MiB before transport-specific limits. Dock needs an encoded request under 112 KiB. Gemini needs a shell command under 128 KiB after encoding. The script runs with `/bin/sh`. Ordinary program arguments refer to files already on the target. To move one regular file up to 16 MiB on an SSH workspace, use a new destination name. Transfers require Python 3 and hard-link support, verify the SHA-256 digest, and refuse to overwrite a destination.
 
 ```sh
 stratopass push -w my-codex inputs.csv inputs.csv
@@ -120,7 +120,7 @@ The CLI checks all rows offline before starting any. Reports stay in input order
 python3 benchmarks/verify.py build/stratopass --provider codex -w my-codex
 ```
 
-This submits ten small programs. It compares stdout and stderr as bytes and checks the exit status. Use `--limit 1` for a first probe. Use `--provider local` without `-w` to check the harness on your machine. Direct execution uses no model turn per program. The benchmark records reported token counts separately from missing data.
+This submits ten small programs. It compares stdout and stderr as bytes and checks the exit status. Use `--limit 1` for a first probe or `--extended` to run 50 cases. Each attempt is a separate job. The extended set includes signal termination, control bytes and exit codes 254 and 255. Use `--provider local` without `-w` to check the harness on your machine. Direct execution uses no model turn per program. The benchmark records reported token counts separately from missing data.
 
 <details>
 <summary>Citation</summary>

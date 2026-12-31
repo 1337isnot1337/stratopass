@@ -1,7 +1,6 @@
 #include "sf.hpp"
 
 #include <algorithm>
-#include <cstdlib>
 #include <cerrno>
 #include <chrono>
 #include <cstdio>
@@ -167,7 +166,8 @@ bool ready(const Terminal &terminal, bool bash, const std::string &id, std::stri
     const bool active = status.find("activated bash mode") != status.npos ||
                         (prompt && view.find("remote workspace") != view.npos);
     if (prompt && active) {
-        if (paste.empty()) return bash && (line == "!" || line == "! ");
+        if (paste.empty()) return bash && line == "!";
+        if (line == "!") return false;
         status = line;
     }
     if (!bash) return !active && view.find("remote workspace") != view.npos;
@@ -181,8 +181,10 @@ bool ready(const Terminal &terminal, bool bash, const std::string &id, std::stri
     if (start == status.npos || start < 2 || status.substr(start - 2, 2) != "! ") return false;
     auto label = status.substr(start + std::string_view("[Pasted text #").size());
     auto end = label.find_first_not_of("0123456789");
-    return end != 0 && end != label.npos &&
-           label.substr(end).starts_with(" " + std::to_string(paste.size()) + " chars]");
+    if (end == 0 || end == label.npos) return false;
+    const auto expected = " " + std::to_string(paste.size()) + " chars]";
+    if (prompt) return label.substr(end) == expected;
+    return label.substr(end).starts_with(expected);
 }
 
 // -J joins tmux soft wraps. agy may still hard-wrap a JSON string with

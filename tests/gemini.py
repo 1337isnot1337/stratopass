@@ -184,5 +184,5 @@ check("expand", [remote, bash, collapsed], [*submit, ["send-keys", "C-o"]], 0)
 def compact(prompt):
     return remote + "\n──────\n" + prompt + "\n──────\nremote"
 
-check("success", [compact(">"), compact("!"), compact("! [Pasted text #1 $N chars]")], submit, 0)
+check("success", [compact(">"), compact("!"), compact("!"), compact("! [Pasted text #1 $N chars]")], submit, 0)
 check("no-bash", [compact(">"), compact("> !")], [toggle])
