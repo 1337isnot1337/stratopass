@@ -169,35 +169,38 @@ struct LogStream {
     HANDLE output = INVALID_HANDLE_VALUE;
     std::uint64_t left = 0;
 
-    void open(const fs::path &path, int dest, int tail, bool strict) {
+    [[nodiscard]] bool open(const fs::path &path, int dest, int tail, bool strict) {
         file.handle = ::CreateFileW(path.c_str(), GENERIC_READ,
                                     FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
                                     OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
         if (file.handle == INVALID_HANDLE_VALUE) {
             const DWORD error = ::GetLastError();
-            if (!strict && (error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND)) return;
+            if (!strict && (error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND)) return true;
             throw std::runtime_error("cannot open job log");
         }
         const auto info = windows_host::inspect_handle(file.handle);
         // WriteFile bypasses CRT text translation on stdout and stderr.
         output = reinterpret_cast<HANDLE>(::_get_osfhandle(dest));
-        if (::GetFileType(output) == FILE_TYPE_DISK) {
+        for (int fd : {2, 1}) {
+            const auto sink = reinterpret_cast<HANDLE>(::_get_osfhandle(fd));
+            if (::GetFileType(sink) != FILE_TYPE_DISK) continue;
             BY_HANDLE_FILE_INFORMATION target{};
-            if (!::GetFileInformationByHandle(output, &target))
+            if (!::GetFileInformationByHandle(sink, &target))
                 throw std::runtime_error("cannot identify output file");
             if (info.dwVolumeSerialNumber == target.dwVolumeSerialNumber &&
                 info.nFileIndexHigh == target.nFileIndexHigh && info.nFileIndexLow == target.nFileIndexLow)
-                throw std::runtime_error("cannot replay a log onto itself");
+                return false;
         }
         const std::uint64_t size = (std::uint64_t(info.nFileSizeHigh) << 32) | info.nFileSizeLow;
         left = tail < 0 ? size : std::min(size, static_cast<std::uint64_t>(tail));
-        if (!left) return;
+        if (!left) return true;
         if (left < size) {
             LARGE_INTEGER offset{};
             offset.QuadPart = static_cast<LONGLONG>(size - left);
             if (!::SetFilePointerEx(file.handle, offset, nullptr, FILE_BEGIN))
                 throw std::runtime_error("cannot seek job log");
         }
+        return true;
     }
 
     void send() {

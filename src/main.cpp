@@ -50,7 +50,7 @@ const std::map<std::string, Provider> providers{{"ssh", {"ssh", "direct", true, 
                                                 {"claude", {"claude", "agent", false, run_claude}},
                                                 {"local", {"", "local", false, run_local}}};
 
-constexpr auto usage = R"(StratoPass 0.3.3  |  Run programs on cloud workspaces in your subscription
+constexpr auto usage = R"(StratoPass 0.3.4  |  Run programs on cloud workspaces in your subscription
 
   stratopass run     [options] -- PROGRAM [ARG ...]
   stratopass submit  [options] -- PROGRAM [ARG ...]
@@ -465,21 +465,24 @@ struct LogStream {
     LogStream &operator=(const LogStream &) = delete;
     ~LogStream() { if (fd >= 0) ::close(fd); }
 
-    void open(const fs::path &path, int destination, int tail, bool strict) {
+    [[nodiscard]] bool open(const fs::path &path, int destination, int tail, bool strict) {
         dest = destination;
         fd = ::open(path.c_str(), O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK);
-        if (fd < 0 && !strict && errno == ENOENT) return;
+        if (fd < 0 && !strict && errno == ENOENT) return true;
         if (fd < 0) throw Error("cannot open job log");
         struct stat info{};
         if (::fstat(fd, &info) || !S_ISREG(info.st_mode)) throw Error("cannot open job log");
-        struct stat target{};
-        if (!::fstat(dest, &target) && info.st_dev == target.st_dev && info.st_ino == target.st_ino)
-            throw Error("cannot replay a log onto itself");
+        for (int sink : {STDERR_FILENO, STDOUT_FILENO}) {
+            struct stat target{};
+            if (!::fstat(sink, &target) && info.st_dev == target.st_dev && info.st_ino == target.st_ino)
+                return false;
+        }
         left = info.st_size;
         if (tail >= 0 && left > tail) {
             if (::lseek(fd, left - tail, SEEK_SET) < 0) throw Error("cannot seek job log");
             left = tail;
         }
+        return true;
     }
 
     void send() {
@@ -503,7 +506,9 @@ struct LogStream {
 #endif
 int report(const fs::path &dir, const json &m, bool machine, bool logs = false, bool previous = false,
            int tail = -1, bool strict = false) {
-    if (strict && (!m.at("exit").is_number() || (m.at("state") != "done" && m.at("state") != "failed")))
+    if (strict && (!m.at("exit").is_number_unsigned() || m.at("exit") > 255 ||
+                   (m.at("state") != "done" && m.at("state") != "failed") ||
+                   (m.at("state") == "done") != (m.at("exit") == 0)))
         throw Error("complete job output unavailable");
     if (machine)
         std::cout << m.dump() << '\n';
@@ -522,7 +527,9 @@ int report(const fs::path &dir, const json &m, bool machine, bool logs = false, 
                 const auto saved = metadata(dir);
                 if (saved.value("logs_pruned", false)) throw Error("job logs were pruned");
                 if (strict) {
-                    const auto &provider = saved.at("provider");
+                    const auto &provider = saved.at("provider").get_ref<const std::string &>();
+                    if (saved != m || !providers.contains(provider))
+                        throw Error("invalid or changed job metadata");
                     const bool counts = saved.value("capture", false) ||
                                         (provider != "local" && provider != "ssh" && provider != "codex");
                     for (const auto *key : {"stdout_dropped", "stderr_dropped"}) {
@@ -535,8 +542,10 @@ int report(const fs::path &dir, const json &m, bool machine, bool logs = false, 
             // Snapshot both lengths and pin both files before emitting bytes.
             // A slow consumer should not block pruning of a finished job.
             LogStream out, err;
-            out.open(dir / "stdout", STDOUT_FILENO, tail, strict);
-            err.open(dir / "stderr", STDERR_FILENO, tail, strict);
+            // Diagnostics could also append to a saved stream when stderr aliases it.
+            if (!out.open(dir / "stdout", STDOUT_FILENO, tail, strict) ||
+                !err.open(dir / "stderr", STDERR_FILENO, tail, strict))
+                return 125;
             const bool recheck = previous && logs && !replay_lock;
             replay_lock.reset();
             out.send();
@@ -787,7 +796,7 @@ int command(const std::string &action, Args args) {
         return 0;
     }
     if (action == "--version") {
-        std::cout << "stratopass 0.3.3\n";
+        std::cout << "stratopass 0.3.4\n";
         return 0;
     }
     if (action == "run" || action == "submit") return start(parse(args), action == "submit");

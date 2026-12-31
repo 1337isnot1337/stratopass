@@ -111,14 +111,23 @@ sys.exit(7)
     assert (failed["id"], failed["state"], failed["exit"]) == (job_id, "failed", 7), failed
     assert invoke("logs", job_id) == streams
 
-    # Signal a per-test Windows event after both writes. Cancelling a queued
-    # job alone would miss a broken lock handoff or process termination.
-    hold = r"""
-import ctypes, sys, time
+    # An ordinary exit 130 permits strict replay of the same bytes as the cancelled job below.
+    streams_130 = (b"out\x00\xff\n", b"err\x1a\r\n")
+    write_streams = r"""
+import sys
 sys.stdout.buffer.write(b'out\x00\xff\n')
 sys.stdout.buffer.flush()
 sys.stderr.buffer.write(b'err\x1a\r\n')
 sys.stderr.buffer.flush()
+"""
+    exited = metadata("run", "--json", *local, write_streams + "sys.exit(130)", code=130)
+    assert (exited["state"], exited["exit"]) == ("failed", 130), exited
+    assert invoke("result", exited["id"], "--require-complete", code=130) == streams_130
+
+    # Signal a per-test Windows event after both writes. Cancelling a queued
+    # job alone would miss a broken lock handoff or process termination.
+    hold = write_streams + r"""
+import ctypes, time
 kernel = ctypes.windll.kernel32
 kernel.OpenEventW.restype = ctypes.c_void_p
 event = ctypes.c_void_p(kernel.OpenEventW(2, False, sys.argv[1]))  # EVENT_MODIFY_STATE
@@ -163,9 +172,10 @@ time.sleep(30)
         assert request["cancel_requested"] is True, request
         assert (cancelled["id"], cancelled["state"], cancelled["exit"]) == (
             active_id, "cancelled", 130), cancelled
-        partial = (b"out\x00\xff\n", b"err\x1a\r\n")
-        assert invoke("result", active_id, code=130) == partial
-        assert invoke("logs", active_id) == partial
+        out, err = invoke("result", active_id, "--require-complete", code=125)
+        assert not out and b"complete job output unavailable" in err and streams_130[1] not in err, (out, err)
+        assert invoke("result", active_id, code=130) == streams_130
+        assert invoke("logs", active_id) == streams_130
     finally:
         kernel.CloseHandle(ready)
 

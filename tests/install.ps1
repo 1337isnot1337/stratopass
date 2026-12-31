@@ -25,7 +25,7 @@ function Invoke-InstallCheck([string]$Target, [string]$ExpectedError, [string]$P
             param([switch]$UseBasicParsing, [string]$Uri, [string]$OutFile, [int]$TimeoutSec)
             if ($Mode -ne 'download') { throw 'Unexpected download' }
             $name = [IO.Path]::GetFileName($OutFile)
-            if ($Uri -cne "https://github.com/1337isnot1337/stratopass/releases/download/v0.3.3/$name") {
+            if ($Uri -cne "https://github.com/1337isnot1337/stratopass/releases/download/v0.3.4/$name") {
                 throw "Unexpected URL $Uri"
             }
             [IO.File]::Copy((Join-Path $Source $name), $OutFile)
@@ -111,7 +111,7 @@ try {
     if ($messages -contains $hint) { throw 'Redundant PATH hint for equivalent directory' }
     if ((Get-FileHash -LiteralPath $exe).Hash -ne $hash) { throw 'Reinstall changed the executable' }
     $reported = @(& $exe --version)
-    if ($LASTEXITCODE -ne 0 -or $reported.Count -ne 1 -or $reported[0] -cne 'stratopass 0.3.3') {
+    if ($LASTEXITCODE -ne 0 -or $reported.Count -ne 1 -or $reported[0] -cne 'stratopass 0.3.4') {
         throw "Unexpected installed version. Got $reported"
     }
 
@@ -130,25 +130,29 @@ try {
     if ((Get-FileHash -LiteralPath $exe).Hash -ne $hash) { throw 'Upgrade did not install the new release' }
     if (Get-ChildItem -LiteralPath $bin -Filter '.stratopass-*' -Force) { throw 'Left a staging directory' }
 
-    # A v0.3.0 install is recognized only on its original architecture.
-    $prior = @{
-        'x86_64' = '8a28fc058e34fcbcc426a8e76727d420e1768272012bffa0343a92a2042dc77c'
-        'arm64' = '26d8b399df6c4da6f1fe7ed1910df1f2ede596bd653b5e6695de01917596c9d0'
+    # Each native release is recognized only on its original architecture.
+    $priorReleases = [ordered]@{
+        '0.3.0' = @{
+            'x86_64' = '8a28fc058e34fcbcc426a8e76727d420e1768272012bffa0343a92a2042dc77c'
+            'arm64' = '26d8b399df6c4da6f1fe7ed1910df1f2ede596bd653b5e6695de01917596c9d0'
+        }
+        '0.3.1' = @{
+            'x86_64' = '0c99d2b710a21bd475e73b52f2b6c43c230e1af108019ebeaed1b1d49747cea5'
+            'arm64' = '6d1fba440dcc053fc7a2c6361b7795dd618bb4c2e466c273c4f00497388129b0'
+        }
+        '0.3.3' = @{
+            'x86_64' = '9dd50a8086d5be0a6b696b2da61f64ac854c59aee366fd809a164b09e194157a'
+            'arm64' = '23235abf2f92c09c00e0ac800959cc57c23424c4a50066b98aac552d7255af7e'
+        }
     }
-    [IO.File]::WriteAllText($exe, 'unrelated executable')
-    Invoke-InstallCheck $prefix 'Refusing to replace' -FixtureHash $fixture -OldHash $prior[$otherArch]
-    $null = Invoke-InstallCheck $prefix -FixtureHash $fixture -OldHash $prior[$arch]
-    if ((Get-FileHash -LiteralPath $exe).Hash -ne $hash) { throw 'v0.3.0 upgrade failed' }
-
-    # A v0.3.1 install is recognized only on its original architecture.
-    $prior = @{
-        'x86_64' = '0c99d2b710a21bd475e73b52f2b6c43c230e1af108019ebeaed1b1d49747cea5'
-        'arm64' = '6d1fba440dcc053fc7a2c6361b7795dd618bb4c2e466c273c4f00497388129b0'
+    foreach ($version in $priorReleases.Keys) {
+        $prior = $priorReleases[$version]
+        [IO.File]::WriteAllText($exe, 'unrelated executable')
+        Invoke-InstallCheck $prefix 'Refusing to replace' -FixtureHash $fixture -OldHash $prior[$otherArch]
+        if ((Get-FileHash -LiteralPath $exe).Hash -ne $fixture) { throw "Changed v$version $otherArch executable" }
+        $null = Invoke-InstallCheck $prefix -FixtureHash $fixture -OldHash $prior[$arch]
+        if ((Get-FileHash -LiteralPath $exe).Hash -ne $hash) { throw "v$version $arch upgrade failed" }
     }
-    [IO.File]::WriteAllText($exe, 'unrelated executable')
-    Invoke-InstallCheck $prefix 'Refusing to replace' -FixtureHash $fixture -OldHash $prior[$otherArch]
-    $null = Invoke-InstallCheck $prefix -FixtureHash $fixture -OldHash $prior[$arch]
-    if ((Get-FileHash -LiteralPath $exe).Hash -ne $hash) { throw 'v0.3.1 upgrade failed' }
 
     # Offline sources must not prime the verified-download cache.
     Invoke-InstallCheck $prefix 'Unexpected download' -Mode cached
@@ -156,7 +160,7 @@ try {
     $onlineExe = Join-Path $online 'bin\stratopass.exe'
     $null = Invoke-InstallCheck $online -Mode download
     $messages = Invoke-InstallCheck $online -Mode cached
-    if ($messages -notcontains "Installed stratopass 0.3.3 at $onlineExe") { throw 'Missing cached install result' }
+    if ($messages -notcontains "Installed stratopass 0.3.4 at $onlineExe") { throw 'Missing cached install result' }
     if ((Get-FileHash -LiteralPath $onlineExe).Hash -ne $hash) { throw 'Cached installation changed' }
 
     # Even the correct plaintext hash cannot substitute for the protected receipt.

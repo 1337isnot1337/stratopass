@@ -4,7 +4,7 @@ set -euo pipefail
 umask 077
 unset TAR_OPTIONS GZIP
 
-version=0.3.3
+version=0.3.4
 base=https://github.com/1337isnot1337/stratopass/releases/download/v$version
 prefix=
 from=
@@ -41,10 +41,9 @@ target=stratopass-$os-$arch
 archive=$target.tar.gz
 if command -v sha256sum >/dev/null; then sha=(sha256sum); else sha=(shasum -a 256); fi
 
-# Recognize manual installs without a receipt by hashes of bin/stratopass
-# extracted from the verified v0.1.0 through v0.3.1 archives.
+# Hashes of bin/stratopass from verified v0.1.0 through v0.3.1 and v0.3.3 archives.
 legacy_release() {
-    case $os-$arch:$1 in
+    case $1:$2 in
         linux-x86_64:1462c6238339d737ac3e50a1e89379e50156bbc9e1edfcc624a5cdde2635d308) return 0 ;;
         linux-x86_64:bb5ca7ff7a94b51aa81427cb3a8633f1f8cf09ee3f5a2e07072a94abe1811337) return 0 ;;
         linux-arm64:e11679bd6bf74c62e998ee172c86cf5bc43c75c02240b49c471e949b3e4020cc) return 0 ;;
@@ -58,8 +57,17 @@ legacy_release() {
         linux-x86_64:7ae1da01ba280eab26f8cfe2bcfc3eb8679ab6289bd3db190fc9ea56915917e4) return 0 ;;
         macos-arm64:473c4b43df353c5d4c3875fabb274ad075e0aa706553392656c1b1d94a79d1be) return 0 ;;
         macos-x86_64:3e559530d3c7e0179e11c0707208702cfa62d3d807ee699f7a1204bfabe6a172) return 0 ;;
+        linux-arm64:e3f1ae0572c965b1ceb3269463dd6a2b2bb91b90fea5386bde417f8dab9b398b) return 0 ;;
+        linux-x86_64:cd660b9bc68a76fea6280b5435fb04d25ced0d392908fc201b89db2b562a32ce) return 0 ;;
+        macos-arm64:c87a20b6e9ebd611f2a393c28db1c6a2b04547a74947dcbe782c5b6bb408b919) return 0 ;;
+        macos-x86_64:14a380eda678eff7ecf89eb72cabd5d235f4228b07f66ed2a886c5acec432713) return 0 ;;
         *) return 1 ;;
     esac
+}
+
+# Earlier Rosetta installs may have selected an Intel build on Apple Silicon.
+intel_migration() {
+    [[ $target == stratopass-macos-arm64 ]] && legacy_release macos-x86_64 "$1"
 }
 
 file_mode() {
@@ -90,16 +98,17 @@ trap 'rm -rf "$stage"' EXIT
 trap 'fail "Installation interrupted. Rerun the v$version installer with the same source to recover."' HUP INT TERM
 
 # Check the local receipt before fetching anything. Pin the file and accept
-# exactly one private, user-owned record for this target. Never open a path
-# supplied by the receipt.
+# exactly one private, user-owned record. Never open a path supplied by the receipt.
 saved=
+saved_target=$target
 if [[ -e $stamp || -L $stamp ]]; then
     [[ ! -L $stamp && -f $stamp ]] || fail "Refusing unsafe $stamp"
     ln "$stamp" "$stage/old-stamp"
     mode=$(file_mode "$stage/old-stamp")
     [[ ! -L $stage/old-stamp && -O $stage/old-stamp && $mode == 600 ]] || fail "Refusing unsafe $stamp"
     IFS= read -r -n 64 saved < "$stage/old-stamp" || fail "Invalid $stamp"
-    printf '%s  %s\n' "$saved" "$target" > "$stage/check"
+    if intel_migration "$saved"; then saved_target=stratopass-macos-x86_64; fi
+    printf '%s  %s\n' "$saved" "$saved_target" > "$stage/check"
     [[ $saved =~ ^[0-9a-f]{64}$ ]] && cmp -s "$stage/check" "$stage/old-stamp" || fail "Invalid $stamp"
 fi
 
@@ -149,7 +158,7 @@ if [[ -n $saved ]]; then
 else
     [[ ! -L $stamp && ! -e $stamp ]] || fail "Changed during install: $stamp"
 fi
-if [[ $fresh != "$saved" ]]; then
+if [[ $fresh != "$saved" || $target != "$saved_target" ]]; then
     printf '%s  %s\n' "$fresh" "$target" > "$stage/.stratopass.sha256"
     chmod 600 "$stage/.stratopass.sha256"
 fi
@@ -164,7 +173,12 @@ elif ! cmp -s "$exe" "$dest"; then
     ln "$dest" "$stage/previous"
     actual=$("${sha[@]}" < "$stage/previous")
     actual=${actual%% *}
-    legacy_release "$actual" || [[ -n $saved && $saved == "$actual" ]] || fail "Refusing to replace $dest"
+    if [[ $saved_target != "$target" ]]; then
+        [[ $actual == "$saved" ]] || fail "Refusing to replace $dest"
+    else
+        legacy_release "$os-$arch" "$actual" || intel_migration "$actual" ||
+            [[ -n $saved && $saved == "$actual" ]] || fail "Refusing to replace $dest"
+    fi
     [[ ! -L $dest && $dest -ef $stage/previous ]] || fail "Changed during install: $dest"
     mv -f "$exe" "$bin/"
 fi
@@ -175,7 +189,7 @@ receipt_failed() {
 }
 if [[ -z $saved ]]; then
     ln "$stage/.stratopass.sha256" "$bin/" || receipt_failed
-elif [[ $saved != "$fresh" ]]; then
+elif [[ $saved != "$fresh" || $saved_target != "$target" ]]; then
     [[ ! -L $stamp && $stamp -ef $stage/old-stamp ]] || fail "Changed during install: $stamp"
     mv -f "$stage/.stratopass.sha256" "$bin/" || receipt_failed
 fi

@@ -33,7 +33,7 @@ Paste this into your coding agent.
 Set up https://github.com/1337isnot1337/stratopass using llms.txt
 ```
 
-Your agent installs the CLI and runs a small test if a workspace is connected. You may need to sign in or enable access once.
+Your agent installs the CLI and runs a small test when an authorized workspace is available. You may need to sign in or enable access once.
 
 Gemini runs commands through Antigravity. Claude can return results automatically when session attachment is available. Both integrations are experimental.
 

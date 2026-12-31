@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(stratopass VERSION 0.3.3 LANGUAGES CXX)
+project(stratopass VERSION 0.3.4 LANGUAGES CXX)
 include(GNUInstallDirs)
 include(CTest)
 find_package(Threads REQUIRED)

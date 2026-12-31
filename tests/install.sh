@@ -240,5 +240,26 @@ upgrade Linux aarch64 linux-arm64 9c873d903e09a9196988a0b4d53d0272ddf3a33d841a48
 upgrade Linux x86_64 linux-x86_64 7ae1da01ba280eab26f8cfe2bcfc3eb8679ab6289bd3db190fc9ea56915917e4
 upgrade Darwin arm64 macos-arm64 473c4b43df353c5d4c3875fabb274ad075e0aa706553392656c1b1d94a79d1be
 upgrade Darwin x86_64 macos-x86_64 3e559530d3c7e0179e11c0707208702cfa62d3d807ee699f7a1204bfabe6a172
+# v0.3.3 with no local receipt.
+intel=14a380eda678eff7ecf89eb72cabd5d235f4228b07f66ed2a886c5acec432713
+upgrade Linux aarch64 linux-arm64 e3f1ae0572c965b1ceb3269463dd6a2b2bb91b90fea5386bde417f8dab9b398b
+upgrade Linux x86_64 linux-x86_64 cd660b9bc68a76fea6280b5435fb04d25ced0d392908fc201b89db2b562a32ce
+upgrade Darwin arm64 macos-arm64 c87a20b6e9ebd611f2a393c28db1c6a2b04547a74947dcbe782c5b6bb408b919
+upgrade Darwin x86_64 macos-x86_64 "$intel"
+
+# Under Rosetta, migrate the verified Intel binary to ARM with or without its receipt.
+translated=1 upgrade Darwin x86_64 macos-arm64 "$intel"
+install -m 755 original existing/bin/stratopass
+stamp=existing/bin/.stratopass.sha256
+kernel=Darwin machine=x86_64 translated=1 reject "$tmp/existing"
+cmp original existing/bin/stratopass
+test ! -e "$stamp"
+printf '%s  stratopass-macos-x86_64\n' "$intel" > intel-stamp
+install -m 600 intel-stamp "$stamp"
+# A stale Intel receipt must not authorize replacing an unrelated executable.
+kernel=Darwin machine=x86_64 translated=1 reject "$tmp/existing"
+cmp original existing/bin/stratopass
+cmp intel-stamp "$stamp"
+translated=1 upgrade Darwin x86_64 macos-arm64 "$intel"
 test ! -e home/ran-existing
 test ! -e home/network-attempt

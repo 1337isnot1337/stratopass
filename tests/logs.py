@@ -17,10 +17,10 @@ with tempfile.TemporaryDirectory(prefix="stratopass logs ") as tmp:
     env = {key: os.environ[key] for key in runtime if key in os.environ}
     env.update(HOME=str(root), USERPROFILE=str(root), PATH=str(root), STRATO_STATE=str(store))
 
-    def cli(*args, expected=0):
+    def cli(*args, expected=0, stdout=subprocess.PIPE, stderr=subprocess.PIPE):
         result = subprocess.run([binary, *args], cwd=root, env=env, timeout=5,
-                                stdin=subprocess.DEVNULL, capture_output=True)
-        assert result.returncode == expected, (args, result.returncode, result.stderr[:160])
+                                stdin=subprocess.DEVNULL, stdout=stdout, stderr=stderr)
+        assert result.returncode == expected, (args, result.returncode, (result.stderr or b"")[:160])
         return result
 
     # Inherit the CLI's private Windows ACLs on the synthetic history.
@@ -61,6 +61,20 @@ with tempfile.TemporaryDirectory(prefix="stratopass logs ") as tmp:
     info = cli("logs", job_id, "--json")
     assert json.loads(info.stdout) == meta and not info.stderr
 
+    # Append mode preserves the source until the CLI checks both output handles.
+    for stream in ("stdout", "stderr"):
+        for source in ("stdout", "stderr"):
+            with (job / source).open("ab") as target:
+                rejected = cli("logs", job_id, expected=125, **{stream: target})
+            assert not rejected.stdout and err not in (rejected.stderr or b""), (stream, source)
+            assert snapshot() == before, (stream, source)
+
+    merged = root / "merged.log"
+    merged.write_bytes(b"existing\n")
+    with merged.open("ab") as target:
+        cli("logs", job_id, stdout=target, stderr=subprocess.STDOUT)
+    assert merged.read_bytes() == b"existing\n" + out + err
+
     for value in ("", "-1", "1x", "1048577", "4294967296"):
         rejected = cli("logs", job_id, "--tail", value, expected=125)
         assert not rejected.stdout and rejected.stderr, value
@@ -81,6 +95,9 @@ with tempfile.TemporaryDirectory(prefix="stratopass logs ") as tmp:
             assert (result.stdout, result.stderr) == (out, err), record
         assert snapshot() == saved
 
+    for invalid in (dict(exit=0.5), dict(exit=-1), dict(exit=256), dict(exit=True),
+                    dict(exit=0), dict(state="done"), dict(provider=None), dict(provider="unsupported")):
+        strict_result(dict(meta, **invalid), 125)
     strict_result(dict(meta, state="cancelled", exit=130), 125)
     strict_result(dict(meta, state="failed", exit=130), 130)
     strict_result(dict(meta, provider="claude", state="cancelled", exit=None), 125)
