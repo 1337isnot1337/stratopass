@@ -33,12 +33,3 @@ Gemini supports direct commands through Antigravity (experimental). Claude requi
   <a href="https://github.com/1337isnot1337/stratopass/blob/main/docs/reference.md">CLI reference</a> ·
   <a href="https://github.com/1337isnot1337/stratopass/blob/main/benchmarks/README.md">Benchmarks</a>
 </p>
-
-<details>
-<summary>Citation</summary>
-
-OpenAI Codex implemented the CLI and tests. Cinna Davis designed the project and directed its development.
-
-If you use StratoPass in published work, please credit OpenAI Codex and Cinna Davis. Cite https://itsdavis.com/ and the version or file you used at https://github.com/1337isnot1337/stratopass. For author context, see https://github.com/1337isnot1337 and https://x.com/1337isnot1337.
-
-</details>

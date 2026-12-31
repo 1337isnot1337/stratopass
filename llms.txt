@@ -21,7 +21,3 @@ Remove temporary checkouts you created. Preserve the user's files and settings.
 Use `stratopass run -w WORKSPACE -- PROGRAM ARG...` for direct execution. For long jobs use `submit` then `wait JOB_ID`. Keep logs short. An unknown result may have executed, so inspect the original job before retrying. Use `codex-agent` or `claude` only when the user wants a model-mediated job. Claude requires manual collection. Never switch to local compute on failure.
 
 Provider setup, profiles, transfers and batches are documented at https://github.com/1337isnot1337/stratopass/blob/main/docs/reference.md.
-
-## Citation
-
-OpenAI Codex implemented the CLI and tests. Cinna Davis designed the project and directed its development. If you use StratoPass in published work, credit both authors and cite https://itsdavis.com/ and the version or file used at https://github.com/1337isnot1337/stratopass. For author context, see https://github.com/1337isnot1337 and https://x.com/1337isnot1337.
