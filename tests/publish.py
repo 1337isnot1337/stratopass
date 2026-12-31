@@ -2,11 +2,13 @@
 import hashlib
 import io
 from pathlib import Path
+import re
 import runpy
 import subprocess
 import sys
 import tarfile
 import tempfile
+from unittest import TestCase
 from unittest.mock import patch
 import zipfile
 
@@ -14,9 +16,51 @@ import zipfile
 repo = Path(__file__).resolve().parents[1]
 publisher = repo / "scripts" / "publish.py"
 release = runpy.run_path(str(publisher))
-tag = "v0.3.3"
 targets = ("linux-x86_64", "linux-arm64", "macos-x86_64", "macos-arm64",
            "windows-x86_64", "windows-arm64")
+
+
+def installer_tag(root):
+    path = root / "scripts/install.sh"
+    versions = re.findall(r"^version=(.*)$", path.read_text(encoding="utf-8"), re.MULTILINE)
+    if len(versions) != 1 or not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", versions[0]):
+        raise ValueError(f"{path}: expected one version=X.Y.Z declaration")
+    return "v" + versions[0]
+
+
+def check_version_sources(root):
+    declarations = {
+        "CMakeLists.txt": "project(stratopass VERSION 1.2.3 LANGUAGES CXX)\n",
+        "scripts/install.sh": "version=1.2.3\n",
+        "scripts/install.ps1": "$version = '1.2.3'\n",
+        "src/main.cpp": 'if (action == "--version") { std::cout << "stratopass 1.2.3\\n"; }\n',
+    }
+    for name, text in declarations.items():
+        path = root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+
+    check_versions = release["check_versions"]
+    checks = TestCase()
+    with patch.dict(check_versions.__globals__, ROOT=root):
+        assert installer_tag(root) == "v1.2.3"
+        check_versions("v1.2.3")
+        check_versions(None)
+        for name, text in declarations.items():
+            path = root / name
+            for invalid in ("", text * 2, text.replace("1.2.3", "1.2.4")):
+                path.write_text(invalid, encoding="utf-8")
+                with checks.assertRaisesRegex(ValueError, re.escape(name)):
+                    check_versions("v1.2.3")
+                # Branch builds derive their expected version from CMake.
+                with checks.assertRaisesRegex(ValueError, "expected one .*version"):
+                    check_versions(None)
+            path.write_text(text, encoding="utf-8")
+
+    for invalid in ("", "version=1.2\n", declarations["scripts/install.sh"] * 2):
+        (root / "scripts/install.sh").write_text(invalid, encoding="utf-8")
+        with checks.assertRaisesRegex(ValueError, r"install\.sh: expected one version"):
+            installer_tag(root)
 
 
 def artifact(root, target):
@@ -41,6 +85,8 @@ def artifact(root, target):
 
 with tempfile.TemporaryDirectory(prefix="release checks ") as temp:
     root = Path(temp)
+    tag = installer_tag(repo)
+    check_version_sources(root / "version sources")
     artifacts = root / "CI artifacts"
 
     def reject(case, reason, version=tag):
@@ -58,7 +104,7 @@ with tempfile.TemporaryDirectory(prefix="release checks ") as temp:
     archive = artifact(artifacts, first)
     archives.append(archive)
     reject("wrong version", b"version matching v9.9.9", "v9.9.9")
-    reject("missing tag prefix", b"expected a release tag", "0.3.3")
+    reject("missing tag prefix", b"expected a release tag", tag[1:])
 
     sums = archive.parent / "SHA256SUMS"
     valid = sums.read_bytes()

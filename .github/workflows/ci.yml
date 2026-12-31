@@ -132,6 +132,8 @@ jobs:
   verify:
     if: github.event_name == 'push'
     needs: [unix, windows]
+    outputs:
+      manifest: ${{ steps.verified.outputs.manifest }}
     runs-on: ubuntu-24.04
     permissions:
       contents: read
@@ -142,6 +144,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Validate all six packages
+        id: verified
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -149,6 +152,8 @@ jobs:
           tag=v$(sed -n 's/^version=//p' scripts/install.sh)
           if [[ "$GITHUB_REF_TYPE" == tag ]]; then tag=$GITHUB_REF_NAME; fi
           python3 scripts/publish.py artifacts dist "$tag"
+          manifest=$(sha256sum dist/SHA256SUMS)
+          echo "manifest=${manifest%% *}" >> "$GITHUB_OUTPUT"
           bash scripts/install.sh --from "$PWD/dist" --prefix "$PWD/stage"
       - name: Check the agent setup instructions against both installers
         run: |
@@ -199,9 +204,13 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
+          VERIFIED_MANIFEST: ${{ needs.verify.outputs.manifest }}
         run: |
+          set -o pipefail
           gh run download "$GITHUB_RUN_ID" --name verified-release --dir dist
-          (cd dist && sha256sum -c SHA256SUMS)
+          echo "$VERIFIED_MANIFEST  dist/SHA256SUMS" | sha256sum -c -
+          test "$(find dist -mindepth 1 | wc -l)" = 7
+          (cd dist && sha256sum --strict -c SHA256SUMS)
           tag="$GITHUB_REF_NAME"
           test "$(gh api "repos/$GH_REPO/commits/$tag" --jq .sha)" = "$GITHUB_SHA"
           gh release create "$tag" --verify-tag --draft --title "StratoPass $tag" --generate-notes dist/*
