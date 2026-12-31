@@ -44,6 +44,16 @@ with tempfile.TemporaryDirectory(prefix="stratopass logs ") as tmp:
         assert logs.stdout == (out[-n:] if n else b""), n
         assert logs.stderr == (err[-n:] if n else b""), n
 
+    # Long jobs should need one wait to get the exit code and a bounded diagnostic.
+    for action in ("wait", "result"):
+        for n in (0, 5, 65537):
+            limited = cli(action, job_id, "--tail", str(n), expected=23)
+            assert limited.stdout == (out[-n:] if n else b"")
+            assert limited.stderr == (err[-n:] if n else b"")
+        for extra in (["--json", "--tail", "5"], ["--tail", "1048577"], ["--tail", "-1"]):
+            rejected = cli(action, job_id, *extra, expected=125)
+            assert not rejected.stdout and rejected.stderr
+
     # logs succeeds even when the program failed. result retains its exit code.
     for action, code in (("logs", 0), ("result", 23)):
         full = cli(action, job_id, expected=code)

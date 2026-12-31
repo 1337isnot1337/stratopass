@@ -56,8 +56,8 @@ constexpr auto usage = R"(StratoPass 0.3.3  |  Run programs on cloud workspaces 
   stratopass submit  [options] -- PROGRAM [ARG ...]
   stratopass batch   FILE [--jobs N] [--dry-run] [--json]
   stratopass run|submit [options] --script FILE [-- ARG ...]
-  stratopass status|wait|result|cancel ID [--json]
-  stratopass logs ID [--tail BYTES|--json]
+  stratopass status|cancel ID [--json]
+  stratopass wait|result|logs ID [--tail BYTES|--json]
   stratopass collect ID FILE [--json]     use - for standard input
   stratopass push|pull (-w SSH_ALIAS | --account NAME) SOURCE DEST
   stratopass doctor|stats [--json]
@@ -826,8 +826,9 @@ int command(const std::string &action, Args args) {
     const std::set<std::string> verbs{"wait", "status", "logs", "result", "cancel", "collect"};
     if (!verbs.contains(action)) throw Error("unknown command, see --help");
     int tail = -1;
-    if (action == "logs" && args.size() == 3 && args[1] == "--tail") {
-        if (machine) throw Error("logs --tail prints raw bytes and cannot be combined with --json");
+    if ((action == "logs" || action == "wait" || action == "result") &&
+        args.size() == 3 && args[1] == "--tail") {
+        if (machine) throw Error("--tail prints raw bytes and cannot be combined with --json");
         tail = number(args[2], 0, 1048576);
         args.resize(1);
     }

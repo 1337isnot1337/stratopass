@@ -177,8 +177,8 @@ set -l job '__stratopass_command wait status result logs cancel collect'
 complete -c stratopass -n "$job; and test (count (commandline -opc)) -eq 2" -a '(__stratopass_job_ids)' -d 'Job ID'
 complete -c stratopass -n '__stratopass_command collect; and test (count (commandline -opc)) -eq 3' -F -a '-' -d 'Read receipt from standard input'
 complete -c stratopass -n '__stratopass_command collect; and test (count (commandline -opc)) -eq 4' -l json -d 'Print JSON'
-complete -c stratopass -n '__stratopass_command wait status result cancel; and test (count (commandline -opc)) -eq 3' -l json -d 'Print JSON'
-set -l logs "__stratopass_command logs; and test (count (commandline -opc)) -eq 3; and string match -qr '^[0-9a-f]{16}\$' -- (commandline -opc)[3]"
+complete -c stratopass -n '__stratopass_command status cancel; and test (count (commandline -opc)) -eq 3' -l json -d 'Print JSON'
+set -l logs "__stratopass_command logs wait result; and test (count (commandline -opc)) -eq 3; and string match -qr '^[0-9a-f]{16}\$' -- (commandline -opc)[3]"
 complete -c stratopass -n "$logs" -l json -d 'Print JSON'
 complete -c stratopass -n "$logs" -l tail -x -d 'Replay the last N bytes of each stream (0 to 1048576)'
 

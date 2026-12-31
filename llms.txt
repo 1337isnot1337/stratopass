@@ -59,7 +59,7 @@ Profiles use `$STRATO_CONFIG` or `$XDG_CONFIG_HOME/stratopass/config.json` (defa
 
 Save an alias on request with `stratopass accounts add NAME --provider ssh -w ALIAS`. Use `stratopass run --account NAME -- PROGRAM ARG...`. Providers `ssh` and `codex` save full output by default. Add `--capture N` before `--` for the last N bytes per stream (requires remote Python 3).
 
-Use `submit` then `wait JOB_ID` for long jobs. Review the past day's jobs with `stratopass health --since 86400`. Check unknown jobs in the original session. Honor refusals and never retry automatically. Never fall back to local compute.
+For long jobs use `submit`, then `wait JOB_ID --tail 512` for the exit code and last 512 saved bytes per stream. Review the past day's jobs with `stratopass health --since 86400`. Check unknown jobs in the original session. Honor refusals and never retry automatically. Never fall back to local compute.
 
 Use `--provider colab-ssh -w SESSION` for existing sessions. Allocating a Colab runtime needs approval. Gemini uses `--provider gemini -w UUID` with an initialized Antigravity session, agy 1.6.4+, tmux and Python 3 (WSL on Windows).
 

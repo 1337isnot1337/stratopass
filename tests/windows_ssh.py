@@ -56,12 +56,15 @@ with tempfile.TemporaryDirectory(prefix="stratopass ssh ") as tmp:
     script = b"# Ctrl-Z \x1a after\r\n" + b"# input\r\n" * 2048 + b"exit 23\n"
     # Repeated immediate waits cover the inherited handle and the race
     # between reading the previous state and publishing the final one.
-    for _ in range(8):
+    for index in range(8):
         out, err = invoke("submit", "--json", "--profile", "script", "--script", "-",
                           "--", "two words", data=script)
         job = json.loads(out)
         assert not err and job["script"] is True
-        assert invoke("wait", job["id"], code=23) == (script, b"")
+        options = ["--tail", "9"] if index % 2 else []
+        assert invoke("wait", job["id"], *options, code=23) == (script[-9:] if options else script, b"")
+        if options:
+            assert invoke("result", job["id"], code=23) == (script, b"")
         assert not (Path(env["STRATO_STATE"]) / "jobs" / job["id"] / "script").exists()
 
     # The fixture checks each binary request, including the host-specific remote path.
