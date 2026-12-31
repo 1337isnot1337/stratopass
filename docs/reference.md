@@ -119,7 +119,7 @@ stratopass stats --json
 
 `submit` leaves a local worker running. Keep the machine online. `wait` replays output after the worker finishes. `logs` prints the output saved so far. `result` replays it with the program exit code. Use `cancel` to request cancellation. A provider may keep working after local cancellation.
 
-`run --json` prints metadata and still returns the program status. A nonzero program exit is `failed`. A deadline normally returns 124. The Codex agent adapter allows up to 120 extra seconds for VM startup and receipt delivery. Status 125 can also indicate a CLI problem. Check the JSON state to distinguish a program that exited 125 from an unconfirmed run. A `blocked` run stopped before dispatch. An `unknown` run may have executed. Check the original workspace before retrying. When Codex explicitly reports a decline, health shows `reason=provider_declined`. The job stays `unknown` without a verified result. Honor refusals and do not retry automatically.
+`run --json` prints metadata and still returns the program status. A nonzero program exit is `failed`. A deadline normally returns 124. The Codex agent adapter allows up to 120 extra seconds for VM startup and receipt delivery. Status 125 can also indicate a CLI problem. Check the JSON state to distinguish a program that exited 125 from an unconfirmed run. A `blocked` run stopped before dispatch. An `unknown` run may have executed. Check the original workspace before retrying. When Codex explicitly reports a decline, health shows `reason=provider_declined`. The `health --json` field `reason_counts.provider_declined` includes all such jobs in the reporting window, even those outside the ten most recent failures. The job stays `unknown` without a verified result. Honor refusals and do not retry automatically.
 
 ### Claude results
 
@@ -176,7 +176,7 @@ ctest --test-dir "$1" --output-on-failure
 SH
 ```
 
-StratoPass reads the script before submission, including for dry runs. Stdin must contain a nonempty script with no NUL bytes. Commands in the script receive EOF unless redirected. Direct SSH scripts need a remote shell with access to `/dev/fd`. Use a file for batch jobs and `./-` for a file named `-`. On Windows, a file preserves the original bytes across shells that re-encode text pipelines.
+StratoPass reads the script before submission, including for dry runs. Stdin must contain a nonempty script with no NUL bytes. Commands in the script receive EOF unless redirected. Direct SSH scripts use `/bin/sh` and `/bin/cat` on the host. Use a file for batch jobs and `./-` for a file named `-`. On Windows, a file preserves the original bytes across shells that re-encode text pipelines.
 
 Scripts can be up to 1 MiB before transport-specific limits. Dock accepts up to 96 KiB and needs an encoded request under 112 KiB. Gemini needs a shell command under 128 KiB after encoding. The script runs with `/bin/sh`. Ordinary program arguments refer to files already on the target. To move one regular file up to 16 MiB on an SSH workspace, use a new destination name. Transfers require Python 3 and hard-link support, verify the SHA-256 digest, and refuse to overwrite a destination.
 
@@ -209,4 +209,4 @@ stratopass batch batch.json --dry-run
 stratopass batch batch.json --jobs 2 --json
 ```
 
-The CLI checks all rows offline before starting any. Reports stay in input order. The default is two concurrent jobs, with a limit of ten. A batch of agent jobs sends a separate request for each row. To use one model turn for several checks, put them in one script.
+The CLI checks all rows offline before starting any. Repeated script paths share a snapshot during execution. StratoPass caches up to 4 MiB of script contents per batch and stores overflow in private temporary files. Dry runs never stage files. Reports stay in input order. The default is two concurrent jobs, with a limit of ten. A batch of agent jobs sends a separate request for each row. To use one model turn for several checks, put them in one script.

@@ -130,6 +130,7 @@ int health(ScanJobs scan, const Args &args) {
     using Key = std::pair<std::uint64_t, std::string>;
     std::map<Key, json, std::greater<>> recent;
     std::set<std::string> collectible;
+    size_t declined_count = 0;
     bool limited = false, possible_launch_error = false;
     scan([&](const json &job) {
         const auto &created = field(job, "created_ms");
@@ -157,6 +158,11 @@ int health(ScanJobs scan, const Args &args) {
             collectible.insert(provider);
         if (kind == ProgramFailed && (code == 126 || code == 127)) possible_launch_error = true;
 
+        const bool declined = provider == "codex-agent" && state == "unknown" &&
+                              field(job, "message") ==
+                                  "Codex reported it declined execution; verify the original session";
+        if (declined) ++declined_count;
+
         // scan_history verifies the job ID. Never copy arbitrary fields or free-form provider messages.
         const auto &id = job.at("id").get_ref<const std::string &>();
         Key key{time, id};
@@ -172,9 +178,7 @@ int health(ScanJobs scan, const Args &args) {
                         {"kind", labels[kind]},
                         {"exit", code ? json(*code) : json(nullptr)}};
         if (!account.empty()) failure["account"] = account;
-        if (provider == "codex-agent" && state == "unknown" &&
-            field(job, "message") == "Codex reported it declined execution; verify the original session")
-            failure["reason"] = "provider_declined";
+        if (declined) failure["reason"] = "provider_declined";
         if (kind == Unknown || kind == AwaitingReceipt) {
             const auto &remote = field(job, "remote_id");
             failure["has_remote_id"] =
@@ -208,6 +212,7 @@ int health(ScanJobs scan, const Args &args) {
     if (machine) {
         json report = {{"since_seconds", seconds},
                        {"overall", overall.report()},
+                       {"reason_counts", {{"provider_declined", declined_count}}},
                        {"providers", json::object()},
                        {"accounts", json::object()},
                        {"recent_failures", json::array()},

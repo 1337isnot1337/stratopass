@@ -173,7 +173,6 @@ int number(const std::string &s, int lo, int hi) {
 struct Request {
     Job job;
     bool dry = false, machine = false;
-    std::string body;
 };
 
 // Read once before submit detaches. Probe one extra byte to distinguish
@@ -194,7 +193,7 @@ std::string read_input(const std::string &path, size_t limit, const char *error)
     }
 }
 
-Request parse(const Args &args, json *preflight = nullptr) {
+Request parse(const Args &args, json *preflight = nullptr, Script body = {}) {
     Request r;
     std::map<std::string, std::string> options;
     const std::set<std::string> allowed{"--account",  "--env",       "--capture", "--profile",
@@ -255,16 +254,23 @@ Request parse(const Args &args, json *preflight = nullptr) {
     if (options.contains("--tail")) j.tail = number(options.at("--tail"), 0, 1048576);
     if (options.contains("--script")) {
         j.script = options.at("--script");
-        r.body = read_input(j.script, j.provider == "dock" ? 96 * 1024 : 1024 * 1024,
-                            "invalid or oversized shell script");
-        if (j.script == "-" && r.body.empty()) throw Error("empty script on stdin");
-        if (r.body.find('\0') != r.body.npos) throw Error("NUL in shell script");
+        const size_t limit = j.provider == "dock" ? 96 * 1024 : 1024 * 1024;
+        if (body) {
+            // A previous row may have used a provider with a larger limit.
+            if (body->size() > limit) throw Error("invalid or oversized shell script");
+            j.script_body = std::move(body);
+        } else {
+            auto bytes = read_input(j.script, limit, "invalid or oversized shell script");
+            if (j.script == "-" && bytes.empty()) throw Error("empty script on stdin");
+            if (bytes.find('\0') != bytes.npos) throw Error("NUL in shell script");
+            j.script_body = std::make_shared<const std::string>(std::move(bytes));
+        }
     }
     if (it != args.end()) j.argv.assign(it + 1, args.end());
     if (j.provider == "codex-agent") {
         // Reject invalid text before creating a job or contacting the provider.
         try {
-            if (!r.body.empty()) (void)json(r.body).dump();
+            if (j.script_body) (void)json(*j.script_body).dump();
             (void)json(j.argv).dump();
         } catch (const json::type_error&) {
             throw Error("Codex agent scripts and arguments require UTF-8 text");
@@ -681,12 +687,11 @@ int start(Request r, bool submit, json *result = nullptr) {
 #ifdef _WIN32
     stage |= submit;
 #endif
-    if (!j.script.empty() && !stage) {
-        j.script_body.emplace(std::move(r.body));
-    } else if (!j.script.empty()) {
+    if (!j.script.empty() && stage) {
         j.script = (j.dir / "script").string();
         try {
-            atomic_write(j.script, r.body);
+            atomic_write(j.script, *j.script_body);
+            j.script_body.reset();
         } catch (...) {
             finish(j.dir, m, {"blocked", {}, "could not stage script"});
             return deliver();
@@ -753,10 +758,11 @@ int command(const std::string &action, Args args) {
         // Preflight visits every row serially. Only this pass shares a registry.
         // Workers still reload, compare revisions and recheck quota under lock.
         json registry;
-        return batch(args, [&registry](const Args &row, bool dry, json &output, std::string &revision) {
+        return batch(args, [&registry](const Args &row, bool dry, json &output,
+                                       std::string &revision, Script body) {
             Request req;
             try {
-                req = parse(row, dry ? &registry : nullptr);
+                req = parse(row, dry ? &registry : nullptr, std::move(body));
             } catch (const std::exception &) {
                 if (dry) throw;
                 // A removed or disabled alias can fail before the revision

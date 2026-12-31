@@ -2,6 +2,7 @@
 from base64 import b64encode
 from hashlib import sha256
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -22,11 +23,18 @@ def receipt(code, out, err):
 
 def check(provider, state, code, *, stdin):
     with tempfile.TemporaryDirectory() as tmp:
-        root = Path(tmp)
-        env = dict(HOME=tmp, PATH=tmp, STRATO_STATE=tmp)
-        job = root / "jobs" / job_id
-        job.parent.mkdir(mode=0o700)
-        job.mkdir(mode=0o700)
+        root = Path(tmp).resolve()
+        store = root / "state"
+        runtime = ("SYSTEMROOT", "WINDIR", "COMSPEC", "PATHEXT", "LD_LIBRARY_PATH", "DYLD_LIBRARY_PATH")
+        env = {key: os.environ[key] for key in runtime if key in os.environ}
+        env.update(HOME=str(root), USERPROFILE=str(root), PATH=str(root), STRATO_STATE=str(store))
+
+        # Let the CLI create private state and jobs directories with inheritable Windows ACLs.
+        empty = subprocess.run([binary, "list", "--json"], cwd=root, env=env, timeout=5,
+                               stdin=subprocess.DEVNULL, capture_output=True, check=True)
+        assert json.loads(empty.stdout) == [], empty
+        job = store / "jobs" / job_id
+        job.mkdir(mode=0o777 if os.name == "nt" else 0o700)
         initial = dict(id=job_id, provider=provider, mode="agent", state=state, exit=None,
                        tail=4, message="Waiting for manual collection")
         (job / "meta.json").write_text(json.dumps(initial))
@@ -38,7 +46,7 @@ def check(provider, state, code, *, stdin):
             return result
 
         def collect(payload, expected, *, size=0):
-            data = (json.dumps(payload) + "\n").encode().ljust(size, b" ")
+            data = (json.dumps(payload) + "\r\n").encode().ljust(size, b" ")
             if stdin:
                 return cli("collect", "-", "--json", expected=expected, data=data)
             path = root / "manual receipt.json"

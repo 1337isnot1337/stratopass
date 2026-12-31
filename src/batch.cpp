@@ -36,31 +36,46 @@ json unknown(const char *message) {
 struct Scripts {
     fs::path dir;
     std::map<std::string, fs::path> copies;
+    std::map<std::string, Script> cache;
+    size_t remaining = 4 * 1024 * 1024;
 
-    void snapshot(std::string &source) {
-        auto [entry, first] = copies.try_emplace(source);
-        if (first) {
-            const auto body = read_file(source, 1024 * 1024);
-            if (dir.empty()) {
-#ifdef _WIN32
-                const auto root = state_root();
-                private_dir(root, true);
-                std::random_device random;
-                const auto path = root / (L".batch-" + std::to_wstring(random()) +
-                                          L"-" + std::to_wstring(random()));
-                if (!fs::create_directory(path)) throw std::runtime_error("cannot stage batch scripts");
-                dir = path;
-                private_dir(dir);
-#else
-                auto path = (fs::temp_directory_path() / "stratopass-batch-XXXXXX").string();
-                if (!::mkdtemp(path.data())) throw std::runtime_error("cannot stage batch scripts");
-                dir = path;
-#endif
-            }
-            entry->second = dir / std::to_string(copies.size());
-            atomic_write(entry->second, body);
+    Script snapshot(std::string &source, bool dry) {
+        if (auto it = cache.find(source); it != cache.end()) return it->second;
+        if (auto it = copies.find(source); it != copies.end()) {
+            source = it->second.string();
+            return {};
         }
-        source = entry->second.string();
+        auto body = read_file(source, 1024 * 1024);
+        if (body.find('\0') != body.npos) throw std::invalid_argument("NUL in shell script");
+        if (body.size() <= remaining) {
+            remaining -= body.size();
+            // A file truncated after stat can leave a large reservation.
+            if (body.capacity() > body.size() + 64) body.shrink_to_fit();
+            return cache.emplace(source, std::make_shared<const std::string>(std::move(body))).first->second;
+        }
+        if (dry) return std::make_shared<const std::string>(std::move(body));
+
+        auto &copy = copies[source];
+        if (dir.empty()) {
+#ifdef _WIN32
+            const auto root = state_root();
+            private_dir(root, true);
+            std::random_device random;
+            const auto path = root / (L".batch-" + std::to_wstring(random()) +
+                                      L"-" + std::to_wstring(random()));
+            if (!fs::create_directory(path)) throw std::runtime_error("cannot stage batch scripts");
+            dir = path;
+            private_dir(dir);
+#else
+            auto path = (fs::temp_directory_path() / "stratopass-batch-XXXXXX").string();
+            if (!::mkdtemp(path.data())) throw std::runtime_error("cannot stage batch scripts");
+            dir = path;
+#endif
+        }
+        copy = dir / std::to_string(copies.size());
+        atomic_write(copy, body);
+        source = copy.string();
+        return {};
     }
 
     ~Scripts() {
@@ -116,6 +131,7 @@ int run_rows(json::array_t &rows, const BatchRun &run, bool dry, size_t jobs) {
     std::vector<int> codes(rows.size());
     std::vector<std::string> revisions(rows.size());
     std::vector<Args> commands(dry ? 0 : rows.size());
+    std::vector<Script> bodies(commands.size());
     Args scratch;
     for (size_t index = 0; index < rows.size(); ++index) {
         try {
@@ -150,9 +166,11 @@ int run_rows(json::array_t &rows, const BatchRun &run, bool dry, size_t jobs) {
             }
             // Validate the exact copy used at execution, even if the original
             // changes during preflight. Dry runs never create staging files.
-            if (!dry && script && !script->empty()) scripts.snapshot(*script);
-            codes[index] = run(command, true, row, revisions[index]);
+            Script body;
+            if (script && !script->empty()) body = scripts.snapshot(*script, dry);
+            codes[index] = run(command, true, row, revisions[index], body);
             if (!dry) {
+                bodies[index] = std::move(body);
                 if (codes[index] != 0) throw std::invalid_argument("preflight failed");
                 row = nullptr;
             }
@@ -163,11 +181,12 @@ int run_rows(json::array_t &rows, const BatchRun &run, bool dry, size_t jobs) {
         }
     }
 
+    scripts.cache.clear();
     const auto execute_row = [&](size_t i) {
         try {
             // Release finished commands without waiting for the slowest row.
             const auto command = std::move(commands[i]);
-            codes[i] = run(command, false, rows[i], revisions[i]);
+            codes[i] = run(command, false, rows[i], revisions[i], std::move(bodies[i]));
         } catch (const std::exception &e) {
             codes[i] = 125;
             rows[i] = unknown(e.what());

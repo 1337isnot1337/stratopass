@@ -172,7 +172,7 @@ jobs:
           echo "8314edbd01143804740773ab1a7664d0da26ca1f2621bea8a871f0a57f30be82  $RUNNER_TEMP/previous.tar.gz" | sha256sum -c -
           mkdir -p "$RUNNER_TEMP/previous"
           tar -xzf "$RUNNER_TEMP/previous.tar.gz" -C "$RUNNER_TEMP/previous" bin/stratopass
-          for bench in collect scripts transfer; do
+          for bench in collect scripts transfer batch_scripts; do
             python3 "benchmarks/$bench.py" "$RUNNER_TEMP/previous/bin/stratopass" "$PWD/stage/bin/stratopass"
           done
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9

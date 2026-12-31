@@ -169,6 +169,13 @@ printf 'café\r\n' >&2""".encode(), stdout=expected, stderr="café\r\n".encode()
 # A command reading stdin must not eat the remaining script.
 check([], script="cat\nprintf '%s' reached\n", stdout=b"reached")
 check([], stdin=b"read line && exit 99\nprintf '%s' reached\n", stdout=b"reached")
+# Keep large scripts off the command line and literal here-doc contents intact.
+check(args, script="#" * (160 * 1024) + """
+cat <<'LITERAL'
+$HOME $(touch injected)
+LITERAL
+printf '%s\\0' "$@"
+""", stdout=b"$HOME $(touch injected)\n" + expected)
 check(["/bin/sh", "-c", "exit 17"], code=17)
 for code in (254, 255):
     # User bytes resembling the wrapper's status record must survive verbatim.

@@ -41,6 +41,9 @@ with tempfile.TemporaryDirectory() as tmp:
         health(*args, code=125)
 
     empty = json.loads(health("--json"))
+    assert set(empty) == {"since_seconds", "overall", "providers", "accounts", "reason_counts",
+                          "recent_failures", "recent_failures_truncated", "hint"}, empty
+    assert empty["reason_counts"] == {"provider_declined": 0}, empty
     assert empty["since_seconds"] == 86400 and empty["overall"]["jobs"] == 0, empty
     assert empty["providers"] == empty["accounts"] == {} and empty["recent_failures"] == [], empty
     check_brief(empty, "--brief")
@@ -176,7 +179,9 @@ with tempfile.TemporaryDirectory() as tmp:
     record(9, "blocked", 9, provider="codex-agent", message=declined)
     record(10, "failed", 10, provider="codex-agent", message=declined, exit=None)
     raw = health("--json")
-    reasons = [row for row in json.loads(raw)["recent_failures"] if "reason" in row]
+    recovery = json.loads(raw)
+    assert recovery["reason_counts"] == {"provider_declined": 1}, recovery
+    reasons = [row for row in recovery["recent_failures"] if "reason" in row]
     assert len(reasons) == 1 and reasons[0]["id"] == f"{6:016x}"
     assert reasons[0]["kind"] == "unknown" and reasons[0]["reason"] == "provider_declined"
     text = health()
@@ -221,3 +226,21 @@ with tempfile.TemporaryDirectory() as tmp:
     subprocess.run([binary, "status", unowned.name], cwd=tmp, env=env,
                    check=True, capture_output=True, timeout=10)
     assert (unowned / "claude-work").is_dir()
+
+    # Count declines across the reporting window, even beyond the ten most recent failures.
+    store = Path(tmp) / "declines"
+    env["STRATO_STATE"] = str(store)
+    health("--json")
+    record(1, "unknown", 1, provider="codex-agent", message=declined)
+    for i in range(2, 11):
+        record(i, "failed", i, exit=1)
+    record(11, "unknown", 3600, provider="codex-agent", message=declined)
+    record(12, "unknown", 90000, provider="codex-agent", message=declined)
+    raw = health("--json")
+    assert declined not in raw
+    history = json.loads(raw)
+    assert history["reason_counts"] == {"provider_declined": 2}, history
+    assert history["recent_failures_truncated"]
+    recent = history["recent_failures"]
+    assert [row["id"] for row in recent] == [f"{i:016x}" for i in range(1, 11)]
+    assert [row["reason"] for row in recent if "reason" in row] == ["provider_declined"]

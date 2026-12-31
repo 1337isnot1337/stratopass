@@ -10,6 +10,7 @@
 #include <sstream>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #ifdef __linux__
 #include <sys/prctl.h>
 #endif
@@ -127,6 +128,23 @@ void streams(const fs::path& dir, const char* self) {
     check(r.code == 37 && !r.timed_out && !r.cancelled, "lost status after stdin close");
     check(!r.truncated && r.out == out && r.err == err, "lost capture after stdin close");
     check(contents(p.out_file) == out && contents(p.err_file) == err, "lost spools after stdin close");
+}
+
+void borrowed_stdin(const char* self) {
+    sf::Proc p;
+    p.args = {self, "pump"};
+    p.input = "exit 31\n";
+    p.limit = 0;
+    sf::Capture r;
+    {
+        // The pump checks embedded NULs and reads through EOF, including any stray suffix.
+        const auto framed = "<" + payload('I') + payload('I') + ">";
+        r = sf::execute(p, std::string_view(framed).substr(1, framed.size() - 2));
+    }
+    check(r.code == 0, "borrowed binary stdin range");
+    p.args = {"/bin/sh", "-s"};
+    check(sf::execute(p, std::string_view{}).code == 0, "empty stdin view used owned input");
+    check(sf::execute(p).code == 31, "borrowed stdin changed owned input");
 }
 
 void environment(const fs::path& dir) {
@@ -254,6 +272,7 @@ int main(int argc, char** argv) try {
     ::alarm(25);
     TempDir dir;
     streams(dir.path, argv[0]);
+    borrowed_stdin(argv[0]);
     environment(dir.path);
     launch_errors(dir.path);
     interrupted_exit(argv[0]);

@@ -42,6 +42,16 @@ with tempfile.TemporaryDirectory() as tmp:
         assert result.returncode == 125 and "batch entry 2" in result.stderr, result
         assert not marker.exists(), result
 
+    # Every provider must enforce its limit even on a shared, already validated script.
+    source = root / "oversize.sh"
+    source.write_bytes(b"#" * (96 * 1024 + 1))
+    dock = ["--provider", "dock", "-w", "build", "--script", source.name]
+    manifest.write_text(json.dumps([record, [*script_row, source.name], dock]))
+    for options in [(), ("--dry-run",)]:
+        result = batch("--json", *options)
+        assert result.returncode == 125 and "batch entry 3" in result.stderr, result
+        assert not marker.exists(), result
+
     manifest.write_text(json.dumps([[*script_row, "./-"]]))
     assert batch("--dry-run").returncode == 0
     result = batch("--json", stdin="exit 0\n")
@@ -117,3 +127,44 @@ exit 17
                           capture_output=True, text=True, check=True)
     assert logs.stdout == "<exit 99>" + "".join(f"<{arg}>" for arg in args), logs
     assert not logs.stderr and not (root / "injected").exists(), logs
+
+    # The first invocation replaces both sources. Reuse the original bytes with new arguments.
+    empty = root / "empty.sh"
+    empty.touch()
+    script.write_text("""echo 'exit 98' > "$1"
+echo 'exit 99' > "$2"
+exit "$3"
+""")
+    same = [*script_row, script.name, "--", script.name, empty.name]
+    manifest.write_text(json.dumps([[*same, "0"], [*same, "7"], [*script_row, empty.name]]))
+    result = batch("--jobs", "1", "--json")
+    assert result.returncode == 7, result
+    assert [job["exit"] for job in json.loads(result.stdout)] == [0, 7, 0], result
+    assert script.read_text() == "exit 98\n" and empty.read_text() == "exit 99\n"
+
+    # Four unique 1 MiB scripts fit even when the first runs twice. Only the fifth spills.
+    staging = root / "staging"
+    staging.mkdir()
+    env["TMPDIR"] = str(staging)
+    inspect = """import os, sys
+from pathlib import Path
+[folder] = Path(os.environ["TMPDIR"]).iterdir()
+[copy] = folder.iterdir()
+assert (folder.stat().st_mode | copy.stat().st_mode) & 0o077 == 0
+source = Path(sys.argv[1])
+assert copy.read_bytes() == source.read_bytes()
+source.write_text("exit 99")
+"""
+    rows = []
+    for i in range(4):
+        large = root / f"large-{i}.sh"
+        body = f'[ "$#" -eq 0 ] || exec "$@"\nexit 0\n#{i}'
+        large.write_bytes(body.encode().ljust(1024 * 1024))
+        rows.append([*script_row, large.name])
+    rows.insert(0, [*rows[0], "--", sys.executable, "-I", "-c", inspect, script.name])
+    script.write_text('exit "$1"\n')
+    manifest.write_text(json.dumps([*rows, [*script_row, script.name, "--", "17"]]))
+    result = batch("--jobs", "1", "--json")
+    assert result.returncode == 17, result
+    assert [job["exit"] for job in json.loads(result.stdout)] == [0, 0, 0, 0, 0, 17], result
+    assert script.read_text() == "exit 99" and not any(staging.iterdir())

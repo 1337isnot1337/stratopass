@@ -174,10 +174,17 @@ Outcome run_ssh(const Job &j, const Save &save) {
                 if (!j.script_body) p.input = read_file(j.script, 1024 * 1024);
                 const auto& body = j.script_body ? *j.script_body : p.input;
                 if (body.find('\0') != std::string::npos) return {"blocked", {}, "NUL in shell script"};
-                // With sh -s, a program that reads stdin can consume the rest
-                // of the script. Source the SSH stream on a separate descriptor
-                // and give commands EOF, just like local and bounded runs.
-                remote += " '/bin/sh' '-c' 'exec 3<&0 </dev/null; . /dev/fd/3' '/bin/sh'";
+                // SSH stdin may be a socket. Read the script before giving its
+                // commands EOF. A sentinel preserves final newlines. Only the
+                // script goes to the builtin, never the separately quoted argv.
+                remote += R"sh( '/bin/sh' '-c' 'set -- "$(/bin/cat && printf . || printf x)" "$@"
+case "$1" in *.) ;; *) exit 125 ;; esac
+(LC_ALL=C; [ "${#1}" -eq )sh";
+                remote += std::to_string(body.size() + 1);
+                remote += R"sh( ]) || exit 125
+exec </dev/null
+eval "shift
+${1%.}"' '/bin/sh')sh";
             }
             append_args(remote, j.argv);
             if (remote.size() >= 128 * 1024)
@@ -219,7 +226,8 @@ Outcome run_ssh(const Job &j, const Save &save) {
 
     Capture result;
     try {
-        result = !j.capture && j.script_body ? execute(p, *j.script_body) : execute(p);
+        result = !j.capture && !j.script.empty() && j.script_body
+                     ? execute(p, *j.script_body) : execute(p);
 #ifdef _WIN32
         if (result.launch_failed && !j.capture) return {"blocked", {}, "Could not start SSH on Windows"};
     } catch (const std::invalid_argument &e) {

@@ -3,6 +3,7 @@
 #include <filesystem>
 #include <functional>
 #include <map>
+#include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -14,6 +15,7 @@ namespace fs = std::filesystem;
 using json = nlohmann::json;
 using Args = std::vector<std::string>;
 using Save = std::function<void(const json &)>;
+using Script = std::shared_ptr<const std::string>;
 struct Job {
     std::string id, provider, workspace, bin, script, env, cwd, profile, account, account_revision, launcher_dir;
     bool capture = false;
@@ -21,7 +23,7 @@ struct Job {
     int timeout = 900;
     int tail = 4096;
     fs::path dir;
-    std::optional<std::string> script_body; // Set for in-memory remote dispatch, even for empty files.
+    Script script_body; // A non-null snapshot can contain an empty script.
 };
 struct Outcome {
     std::string state;
@@ -77,7 +79,7 @@ Outcome run_local(const Job &, const Save &);
 
 namespace sf {
 Job load_profile(const std::string &name);
-using BatchRun = std::function<int(const Args&, bool, json&, std::string&)>;
+using BatchRun = std::function<int(const Args&, bool, json&, std::string&, Script)>;
 int batch(const Args &args, const BatchRun &run);
 using JobVisitor = std::function<void(json)>;
 using ScanJobs = void (*)(const JobVisitor &);
