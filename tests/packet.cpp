@@ -127,6 +127,11 @@ exit 37
         throw std::runtime_error("small scripts must work on read-only VMs");
     check(j, 37, exact, "script stderr");
 
+    j.id = "dash-script";
+    sf::atomic_write(j.script, R"sh(-/ 2>/dev/null || printf '%s' "$1")sh");
+    j.argv = {"-arg"};
+    check(j, 0, "-arg", "");
+
     j.id = "large-script";
     sf::atomic_write(j.script, "#" + std::string(200000, 'x') + "\nprintf '%s' \"$1\"\n");
     j.argv = {"large argument"};

@@ -139,8 +139,8 @@ Outcome watch_claude(const Job& j, Proc p, const std::string& cli, const std::st
         std::string_view(text).substr(option, text.find(" -", option) - option);
     if (help.code || help.cancelled || help.truncated || help.timed_out ||
         cloud.find("or attach to an existing") == std::string_view::npos ||
-        text.find("--ax-screen-reader") == std::string::npos ||
-        text.find("--safe-mode") == std::string::npos)
+        text.find("--ax-screen-reader ") == std::string::npos ||
+        text.find("--safe-mode ") == std::string::npos)
         return manual_collection(j, "Could not confirm attachment support in the Claude CLI.");
     p.limit = 4 * 1024 * 1024;
     Terminal terminal(std::move(p));

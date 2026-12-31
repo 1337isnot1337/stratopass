@@ -26,6 +26,8 @@ Outcome run_raft(const Job& j, const Save& save) {
     Proc p;
     try {
         const auto command = remote_command(j);
+        if (command.size() >= 128 * 1024)
+            return {"blocked", {}, "Encoded Raft command must be under 128 KiB"};
         const auto bin = j.bin.empty() ? "raft" : j.bin;
         p.cancel_file = j.dir / "cancel";
         if (fs::exists(p.cancel_file))

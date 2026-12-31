@@ -54,18 +54,30 @@ std::string python_source(const Job& j) {
         // The VM may have no writable temporary directory. Small scripts fit
         // in one exec argument. Keep stdin at EOF and $1 at the first user arg.
         if (body.size() < 96 * 1024) {
-            source += "a[:0]=['/bin/sh','-c'," + decoded_bytes(body) + ",'stratopass']\n";
+            source += "a[:0]=['/bin/sh','-c','--'," + decoded_bytes(body) + ",'stratopass']\n";
         } else {
             // Avoid Linux's per-argument size limit for larger scripts.
-            source += R"py(try:
- f=os.fdopen(os.memfd_create('script'),'wb')
- path='/proc/self/fd/'+str(f.fileno())
+            source += "body=" + decoded_bytes(body) + R"py(
+fds=()
+try:
+ with os.fdopen(os.memfd_create('script'),'wb') as script:
+    script.write(body)
+    script.flush()
+    with open('/proc/self/fd/'+str(script.fileno()),'rb') as reader:
+        import fcntl
+        fd=fcntl.fcntl(reader,fcntl.F_DUPFD_CLOEXEC,3)
+        path='/proc/self/fd/'+str(fd)
+        fds=(fd,)
 except (AttributeError,OSError):
  import tempfile
- f=tempfile.NamedTemporaryFile()
- path=f.name
-f.write()py" + decoded_bytes(body) + ")\nf.seek(0)\na[:0]=['/bin/sh',path]\n";
-            pass = ",pass_fds=(f.fileno(),)";
+ script=tempfile.NamedTemporaryFile()
+ script.write(body)
+ script.flush()
+ path=script.name
+del body
+a[:0]=['/bin/sh',path]
+)py";
+            pass = ",pass_fds=fds";
         }
     }
     source += "n=" + std::to_string(j.tail) + "\n"
