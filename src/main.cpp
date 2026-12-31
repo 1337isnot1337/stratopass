@@ -1,0 +1,544 @@
+#include "sf.hpp"
+#include <algorithm>
+#include <array>
+#include <charconv>
+#include <chrono>
+#include <cstdlib>
+#include <fcntl.h>
+#include <iostream>
+#include <set>
+#include <sstream>
+#include <sys/file.h>
+#include <sys/random.h>
+#include <sys/stat.h>
+#include <sys/wait.h>
+#include <thread>
+#include <unistd.h>
+
+namespace sf {
+namespace {
+using namespace std::chrono_literals;
+using Error = std::runtime_error;
+using Runner = Outcome (*)(const Job &, const Save &);
+struct Provider {
+    const char *executable;
+    const char *mode;
+    bool workspace;
+    Runner run;
+};
+const std::map<std::string, Provider> providers{{"ssh", {"ssh", "direct", true, run_ssh}},
+                                                {"dock", {"dock", "direct", true, run_dock}},
+                                                {"raft", {"raft", "direct", true, run_raft}},
+                                                {"colab", {"colab", "direct", false, run_colab}},
+                                                {"colab-ssh", {"colab", "direct", true, run_colab_ssh}},
+                                                {"gemini", {"agy", "direct", true, run_gemini}},
+                                                {"codex", {"ssh", "direct", true, run_ssh}},
+                                                {"codex-agent", {"codex", "agent", false, run_codex}},
+                                                {"claude", {"claude", "agent", false, run_claude}},
+                                                {"local", {"", "local", false, run_local}}};
+
+constexpr auto usage = R"(StratoPass 0.1.0  |  Run programs on cloud workspaces in your subscription
+
+  stratopass run     [options] -- PROGRAM [ARG ...]
+  stratopass submit  [options] -- PROGRAM [ARG ...]
+  stratopass batch   FILE [--jobs N] [--dry-run] [--json]
+  stratopass status|wait|result|logs|cancel ID [--json]
+  stratopass collect ID FILE [--json]     use - for standard input
+  stratopass push|pull -w SSH_ALIAS SOURCE DEST
+  stratopass doctor|list|stats [--json]
+
+  --provider NAME     codex (default), ssh, dock, raft, gemini, colab, colab-ssh
+                      codex-agent and claude use agent turns, claude needs collect
+                      local runs on this machine only when explicitly selected
+  -w, --workspace ID  SSH alias, Dock portal, Raft box, Gemini remote conversation
+                      UUID, or existing Colab session for colab-ssh
+  --profile NAME      load a remote profile from stratopass/config.json
+  --script FILE       send a shell script instead of PROGRAM, args follow --
+  --cwd DIR           working directory on the execution host
+  --timeout SEC       program deadline, 1..86400 (default 900)
+  --tail BYTES        per-stream receipt limit, 0..1048576
+  --dry-run           check the request offline without creating a job
+  --json              print metadata, use logs ID for raw output
+
+  stratopass run -w my-codex -- make test
+  stratopass run --provider colab -- python3 -c 'print(6*7)'
+
+Use only authorized targets. Provider quotas and charges may apply.
+)";
+
+long long now() {
+    using namespace std::chrono;
+    return duration_cast<milliseconds>(system_clock::now().time_since_epoch()).count();
+}
+
+std::string env(const char *key) {
+    auto p = std::getenv(key);
+    return p ? p : "";
+}
+
+bool executable(const std::string &name) {
+    if (name.empty()) return false;
+    auto check = [](const fs::path &path) {
+        std::error_code ec;
+        return ::access(path.c_str(), X_OK) == 0 && fs::is_regular_file(path, ec);
+    };
+    if (name.find('/') != name.npos) return check(name);
+    std::istringstream dirs(env("PATH"));
+    for (std::string dir; std::getline(dirs, dir, ':');)
+        if (!dir.empty() && check(fs::path(dir) / name)) return true;
+    return false;
+}
+
+void doctor(bool machine) {
+    json report = json::array();
+    for (const auto &[name, p] : providers) {
+        bool ready = name == "local" || executable(p.executable);
+        if (name == "gemini") ready &= executable("tmux") && executable("python3");
+        if (name == "claude") ready &= executable("git");
+        report.push_back({{"provider", name},
+                          {"mode", p.mode},
+                          {"installed", ready},
+                          {"workspace_required", p.workspace},
+                          {"cli", p.executable}});
+        if (!machine)
+            std::cout << name << "\t" << p.mode << "\t" << (ready ? "installed" : "missing") << '\n';
+    }
+    if (machine)
+        std::cout << report.dump() << '\n';
+    else
+        std::cout << "Local executable check only. No login, quota or VM checks.\n";
+}
+
+int number(const std::string &s, int lo, int hi) {
+    unsigned v = 0;
+    auto [end, ec] = std::from_chars(s.data(), s.data() + s.size(), v);
+    if (ec != std::errc{} || end != s.data() + s.size() || v < static_cast<unsigned>(lo) ||
+        v > static_cast<unsigned>(hi))
+        throw Error("numeric option outside allowed range");
+    return static_cast<int>(v);
+}
+
+struct Request {
+    Job job;
+    bool dry = false, machine = false;
+    std::string body;
+};
+
+Request parse(const Args &args) {
+    Request r;
+    std::map<std::string, std::string> options;
+    const std::set<std::string> allowed{"--profile", "--provider", "--workspace", "--timeout",
+                                        "--tail",    "--script",   "--cwd"};
+    auto it = args.begin();
+    for (; it != args.end() && *it != "--"; ++it) {
+        auto key = *it == "-w" ? "--workspace" : *it;
+        if (key == "--dry-run") {
+            r.dry = true;
+            continue;
+        }
+        if (key == "--json") {
+            r.machine = true;
+            continue;
+        }
+        if (!allowed.contains(key)) throw Error("unknown option or missing -- before program");
+        if (++it == args.end() || it->empty() || *it == "--" || options.contains(key))
+            throw Error("missing or duplicate option value");
+        options[key] = *it;
+    }
+    auto &j = r.job;
+    if (options.contains("--profile")) {
+        if (options.contains("--provider")) throw Error("choose a profile or a provider");
+        j = load_profile(options.at("--profile"));
+    } else {
+        j.provider = options.contains("--provider") ? options.at("--provider") : "codex";
+        if (j.provider == "codex-agent" || j.provider == "claude") j.tail = 512;
+    }
+    if (!providers.contains(j.provider)) throw Error("unknown provider");
+    const auto &p = providers.at(j.provider);
+    if (j.bin.empty()) j.bin = p.executable;
+    if (options.contains("--workspace")) j.workspace = options.at("--workspace");
+    if (p.workspace != !j.workspace.empty())
+        throw Error(p.workspace ? "provider requires -w WORKSPACE"
+                                : "provider does not take a workspace");
+    if (j.workspace.size() > 255 || j.workspace.find_first_of("\r\n\t\033") != std::string::npos)
+        throw Error("invalid workspace");
+    if (options.contains("--cwd")) j.cwd = options.at("--cwd");
+    if (options.contains("--timeout")) j.timeout = number(options.at("--timeout"), 1, 86400);
+    if (options.contains("--tail")) j.tail = number(options.at("--tail"), 0, 1048576);
+    if (options.contains("--script")) {
+        j.script = options.at("--script");
+        r.body = read_file(j.script, j.provider == "dock" ? 96 * 1024 : 1024 * 1024);
+        if (r.body.find('\0') != r.body.npos) throw Error("NUL in shell script");
+    }
+    if (it != args.end()) j.argv.assign(it + 1, args.end());
+    if (j.script.empty() && (j.argv.empty() || j.argv.front().empty()))
+        throw Error("expected -- PROGRAM [ARG ...] or --script FILE");
+    return r;
+}
+
+fs::path state_root() {
+    auto path = env("STRATO_STATE");
+    if (path.empty()) {
+        auto base = env("XDG_STATE_HOME");
+        if (base.empty()) {
+            if (env("HOME").empty()) throw Error("set STRATO_STATE or HOME");
+            base = env("HOME") + "/.local/state";
+        }
+        path = base + "/stratopass";
+    }
+    return fs::absolute(path);
+}
+
+void private_dir(const fs::path &dir, bool create = false) {
+    if (create) fs::create_directories(dir);
+    struct stat s{};
+    if (::lstat(dir.c_str(), &s) || !S_ISDIR(s.st_mode) || s.st_uid != ::geteuid() || (s.st_mode & 0077))
+        throw Error("missing or unsafe state directory (must be owned by you and mode 0700)");
+}
+
+fs::path job_root() {
+    const auto root = state_root();
+    private_dir(root, true);
+    private_dir(root / "jobs", true);
+    return root / "jobs";
+}
+
+bool valid_id(const std::string &id) {
+    return id.size() == 16 && id.find_first_not_of("0123456789abcdef") == id.npos;
+}
+
+std::string random_id() {
+    std::array<unsigned char, 8> bytes{};
+    if (::getrandom(bytes.data(), bytes.size(), 0) != static_cast<ssize_t>(bytes.size()))
+        throw Error("cannot generate job ID");
+    constexpr char hex[] = "0123456789abcdef";
+    std::string id;
+    for (auto b : bytes) {
+        id += hex[b >> 4];
+        id += hex[b & 15];
+    }
+    return id;
+}
+
+struct Lock {
+    int fd = -1;
+    bool held = false;
+    explicit Lock(const fs::path &path) {
+        fd = ::open(path.c_str(), O_RDWR | O_CREAT | O_CLOEXEC | O_NOFOLLOW, 0600);
+        if (fd < 0) throw Error("cannot open job lock");
+        held = ::flock(fd, LOCK_EX | LOCK_NB) == 0;
+        if (!held && errno != EWOULDBLOCK) {
+            ::close(fd);
+            throw Error("cannot acquire job lock");
+        }
+    }
+    Lock(const Lock &) = delete;
+    ~Lock() { ::close(fd); }
+};
+
+bool active(const json &m) {
+    const auto &s = m.at("state");
+    return s == "queued" || s == "submitting" || s == "running";
+}
+
+json metadata(const fs::path &dir) {
+    auto m = json::parse(read_file(dir / "meta.json", 65536));
+    if (m.at("id") != dir.filename().string()) throw Error("job ID mismatch");
+    return m;
+}
+
+void persist(const fs::path &dir, const json &m) {
+    atomic_write(dir / "meta.json", m.dump() + "\n");
+}
+
+void finish(const fs::path &dir, json &m, const Outcome &o) {
+    m["state"] = o.state;
+    m["exit"] = o.code ? json(*o.code) : json(nullptr);
+    m["finished_ms"] = now();
+    if (!o.message.empty())
+        m["message"] = o.message;
+    else
+        m.erase("message");
+    ::unlink((dir / "script").c_str());
+    if (o.code && m.at("provider") != "local" && fs::exists(dir / "receipt.json")) {
+        auto counts = json::parse(read_file(dir / "receipt.json", 4096));
+        for (const auto *field : {"stdout_dropped", "stderr_dropped"})
+            if (counts.at(field).is_number_unsigned()) m[field] = counts.at(field);
+    }
+    persist(dir, m);
+}
+
+// A lock covers the entire lifetime of a worker, including the fork handoff.
+// Death between submission and acknowledgement must never trigger a replay.
+json inspect(const fs::path &dir) {
+    private_dir(dir);
+    auto m = metadata(dir);
+    if (active(m)) {
+        Lock lock(dir / "worker.lock");
+        if (lock.held) {
+            m = metadata(dir);
+            if (active(m)) finish(dir, m, {"unknown", {}, "worker stopped; verify before retrying"});
+        }
+    }
+    return m;
+}
+
+json history() {
+    json rows = json::array();
+    for (const auto &item : fs::directory_iterator(job_root())) {
+        if (!valid_id(item.path().filename().string())) continue;
+        try {
+            rows.push_back(inspect(item.path()));
+        } catch (const std::exception &) {
+            continue;
+        } // incomplete or unsafe entry
+    }
+    std::sort(rows.begin(), rows.end(),
+              [](const json &a, const json &b) { return a.at("created_ms") > b.at("created_ms"); });
+    return rows;
+}
+
+void replay(const fs::path &path, int dest) {
+    int fd = ::open(path.c_str(), O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK);
+    if (fd < 0 && errno == ENOENT) return;
+    struct stat info{};
+    if (fd < 0 || ::fstat(fd, &info) || !S_ISREG(info.st_mode)) throw Error("cannot open job log");
+    struct Close {
+        int fd;
+        ~Close() { ::close(fd); }
+    } close{fd};
+    struct stat target{};
+    if (!::fstat(dest, &target) && info.st_dev == target.st_dev && info.st_ino == target.st_ino)
+        throw Error("cannot replay a log onto itself");
+    std::array<char, 65536> buf{};
+    for (off_t left = info.st_size; left > 0;) {
+        auto n = ::read(fd, buf.data(), std::min<off_t>(buf.size(), left));
+        if (n < 0 && errno == EINTR) continue;
+        if (n < 0) throw Error("cannot read job log");
+        if (n == 0) break;
+        left -= n;
+        for (ssize_t i = 0; i < n;) {
+            auto sent = ::write(dest, buf.data() + i, n - i);
+            if (sent < 0 && errno == EINTR) continue;
+            if (sent <= 0) throw Error("cannot write job output");
+            i += sent;
+        }
+    }
+}
+
+int report(const fs::path &dir, const json &m, bool machine, bool logs = false) {
+    if (machine)
+        std::cout << m.dump() << '\n';
+    else {
+        if (logs || m.at("exit").is_number()) {
+            replay(dir / "stdout", STDOUT_FILENO);
+            replay(dir / "stderr", STDERR_FILENO);
+        }
+        if (!logs && !m.at("exit").is_number()) {
+            std::cerr << m.at("id").get<std::string>() << " " << m.at("state").get<std::string>() << " "
+                      << m.value("message", "") << '\n';
+            if (m.contains("url")) std::cerr << m.at("url").get<std::string>() << '\n';
+        }
+    }
+    if (logs) return 0;
+    if (m.at("exit").is_number()) return m.at("exit").get<int>();
+    return m.at("state") == "cancelled" ? 130 : 125;
+}
+
+void summarize(const json &m) {
+    std::cout << m.at("id").get<std::string>() << '\t' << m.at("provider").get<std::string>() << '\t'
+              << m.at("state").get<std::string>() << '\t' << m.at("exit");
+    if (m.contains("remote_id")) std::cout << '\t' << m.at("remote_id").get<std::string>();
+    std::cout << '\n';
+}
+
+void work(Job &j, json &m) {
+    auto save = [&](const json &patch) {
+        m.merge_patch(patch);
+        persist(j.dir, m);
+    };
+    Outcome o;
+    try {
+        m["started_ms"] = now();
+        if (fs::exists(j.dir / "cancel"))
+            o = {"cancelled", 130, {}};
+        else if (j.provider != "local" && !executable(j.bin))
+            o = {"blocked", {}, "provider executable is missing; run stratopass doctor"};
+        else
+            o = providers.at(j.provider).run(j, save);
+    } catch (const std::exception &) {
+        o = m.at("state") == "queued" ? Outcome{"blocked", {}, "could not prepare job"}
+                                      : Outcome{"unknown", {}, "transport error; check before retrying"};
+    }
+    finish(j.dir, m, o);
+}
+
+void detach() {
+    if (::setsid() < 0) throw Error("cannot detach worker");
+    int fd = ::open("/dev/null", O_RDWR);
+    if (fd < 0) throw Error("cannot open null device");
+    for (int n = 0; n < 3; ++n)
+        if (::dup2(fd, n) < 0) throw Error("cannot detach streams");
+    if (fd > 2) ::close(fd);
+}
+
+int start(Request r, bool submit) {
+    auto &j = r.job;
+    const auto &provider = providers.at(j.provider);
+    json m = {{"provider", j.provider}, {"mode", provider.mode}, {"workspace", j.workspace},
+              {"timeout", j.timeout},   {"tail", j.tail},        {"script", !j.script.empty()},
+              {"argc", j.argv.size()},  {"state", "planned"},    {"exit", nullptr}};
+    if (r.dry) {
+        std::cout << m.dump(r.machine ? -1 : 2) << '\n';
+        return 0;
+    }
+    m.erase("workspace"); // avoid persisting raw user-supplied targets
+    j.id = random_id();
+    j.dir = job_root() / j.id;
+    if (::mkdir(j.dir.c_str(), 0700)) throw Error("cannot create job");
+    Lock owner(j.dir / "worker.lock");
+    if (!owner.held) throw Error("new job already locked");
+    m.update({{"id", j.id}, {"state", "queued"}, {"created_ms", now()}});
+    persist(j.dir, m);
+    if (!j.script.empty()) {
+        j.script = (j.dir / "script").string();
+        try {
+            atomic_write(j.script, r.body);
+        } catch (...) {
+            finish(j.dir, m, {"blocked", {}, "could not stage script"});
+            return report(j.dir, m, r.machine);
+        }
+    }
+    if (!submit) {
+        work(j, m);
+        return report(j.dir, m, r.machine);
+    }
+    // Only the detached child retains the lock after the submitting CLI exits.
+    auto pid = ::fork();
+    if (pid < 0) {
+        finish(j.dir, m, {"blocked", {}, "could not create worker"});
+        return report(j.dir, m, r.machine);
+    }
+    if (pid == 0) {
+        try {
+            try {
+                detach();
+            } catch (...) {
+                finish(j.dir, m, {"blocked", {}, "could not detach worker"});
+                ::_exit(125);
+            }
+            work(j, m);
+            ::_exit(0);
+        } catch (...) {
+            ::_exit(125);
+        }
+    }
+    std::cout << (r.machine ? m.dump() : j.id) << '\n';
+    return 0;
+}
+
+std::string read_receipt_input(const std::string &path) {
+    constexpr size_t max = 4 * 1024 * 1024;
+    if (path != "-") return read_file(path, max);
+    std::string s(max + 1, '\0');
+    std::cin.read(s.data(), s.size());
+    if (std::cin.bad() || std::cin.gcount() > static_cast<std::streamsize>(max))
+        throw Error("invalid or oversized receipt");
+    s.resize(std::cin.gcount());
+    return s;
+}
+
+int command(const std::string &action, Args args) {
+    if (action == "--help" || action == "help" || action == "-h") {
+        std::cout << usage;
+        return 0;
+    }
+    if (action == "--version") {
+        std::cout << "stratopass 0.1.0\n";
+        return 0;
+    }
+    if (action == "run" || action == "submit") return start(parse(args), action == "submit");
+    if (action == "batch") return batch(args, fs::read_symlink("/proc/self/exe").string());
+    if (action == "push" || action == "pull") return transfer(action, args);
+    bool machine = std::erase(args, "--json") > 0;
+    if (action == "doctor" || action == "list" || action == "stats") {
+        if (!args.empty()) throw Error("unexpected arguments");
+        if (action == "doctor") {
+            doctor(machine);
+            return 0;
+        }
+        auto rows = history();
+        if (action == "stats") return stats(rows, machine);
+        if (machine)
+            std::cout << rows.dump() << '\n';
+        else
+            for (const auto &row : rows)
+                summarize(row);
+        return 0;
+    }
+    const std::set<std::string> verbs{"wait", "status", "logs", "result", "cancel", "collect"};
+    if (!verbs.contains(action)) throw Error("unknown command, see --help");
+    if (args.size() != (action == "collect" ? 2U : 1U) || !valid_id(args[0]))
+        throw Error("expected job ID and, for collect, receipt file");
+    auto dir = job_root() / args[0];
+    auto m = inspect(dir);
+    if (action == "wait") {
+        while (active(m)) {
+            std::this_thread::sleep_for(150ms);
+            m = inspect(dir);
+        }
+    }
+    if (action == "status" || action == "cancel") {
+        if (action == "cancel" && active(m)) {
+            atomic_write(dir / "cancel", "");
+            m["cancel_requested"] = true;
+        } else if (action == "cancel" && !m.at("exit").is_number())
+            throw Error("no live local worker; check the provider directly");
+        if (machine)
+            std::cout << m.dump() << '\n';
+        else {
+            summarize(m);
+            if (m.contains("message")) std::cout << m.at("message").get<std::string>() << '\n';
+            if (m.contains("url")) std::cout << m.at("url").get<std::string>() << '\n';
+        }
+        return 0;
+    }
+    if (action == "collect") {
+        Lock owner(dir / "worker.lock");
+        if (!owner.held) throw Error("job still active");
+        m = metadata(dir);
+        const std::set<std::string> receipt_providers{"codex-agent", "claude",    "gemini",
+                                                      "colab",       "colab-ssh", "raft"};
+        if ((m.at("state") != "awaiting_receipt" && m.at("state") != "unknown") ||
+            !receipt_providers.contains(m.at("provider").get<std::string>()))
+            throw Error("job cannot accept a receipt");
+        auto receipt = find_receipt(read_receipt_input(args[1]), args[0]);
+        if (!receipt) throw Error("expected one complete, matching JSON receipt");
+        Job j;
+        j.id = args[0];
+        j.dir = dir;
+        j.tail = m.at("tail").get<int>();
+        auto outcome = import_receipt(j, *receipt);
+        m["manual"] = true;
+        finish(dir, m, outcome);
+    }
+    return report(dir, m, machine, action == "logs");
+}
+} // namespace
+} // namespace sf
+
+int main(int argc, char **argv) {
+    ::umask(0077);
+    // Preserve the standard descriptor numbers even for detached callers.
+    for (int i = 0; i < 3; ++i)
+        if (::fcntl(i, F_GETFD) < 0 && ::open("/dev/null", O_RDWR) != i) return 125;
+    try {
+        if (argc < 2) return sf::command("--help", {});
+        return sf::command(argv[1], sf::Args(argv + 2, argv + argc));
+    } catch (const sf::json::exception &) {
+        std::cerr << "stratopass: invalid JSON or metadata\n";
+    } catch (const std::exception &e) {
+        std::cerr << "stratopass: " << e.what() << '\n';
+    }
+    return 125;
+}

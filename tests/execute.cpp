@@ -1,0 +1,155 @@
+#include "sf.hpp"
+
+#include <cerrno>
+#include <csignal>
+#include <cstdlib>
+#include <fstream>
+#include <iostream>
+#include <iterator>
+#include <sstream>
+#include <stdexcept>
+#include <string>
+#include <sys/prctl.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
+namespace {
+namespace fs = std::filesystem;
+
+void check(bool ok, const char* message) {
+    if (!ok) throw std::runtime_error(message);
+}
+
+struct TempDir {
+    char path[64] = "/tmp/stratopass execute.XXXXXX";
+    TempDir() { check(::mkdtemp(path), "mkdtemp"); }
+    ~TempDir() {
+        std::error_code ec;
+        fs::remove_all(path, ec);
+    }
+};
+
+std::string contents(const fs::path& path) {
+    std::ifstream file(path, std::ios::binary);
+    check(file.is_open(), "missing spool");
+    return {std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>()};
+}
+
+constexpr size_t block = 16384;
+std::string payload(char tag) {
+    std::string data;
+    for (int i = 0; i < 128; ++i) {
+        data.push_back(tag);
+        data.append(block - 1, static_cast<char>(i));
+    }
+    return data;
+}
+
+// Each process must make progress on all three streams to avoid deadlock.
+int pump() {
+    const auto out = payload('O'), err = payload('E'), in = payload('I');
+    std::string buf(block, '\0');
+    for (size_t i = 0; i < in.size(); i += block) {
+        std::cout.write(out.data() + i, block).flush();
+        std::cerr.write(err.data() + i, block);
+        if (!std::cin.read(buf.data(), block) || in.compare(i, block, buf) != 0) return 2;
+    }
+    // Closing one output must not lose the other. Closing both must not
+    // stop delivery of the remaining input or the final EOF.
+    ::close(STDOUT_FILENO);
+    std::cerr << err;
+    ::close(STDERR_FILENO);
+    const std::string tail{std::istreambuf_iterator<char>(std::cin), std::istreambuf_iterator<char>()};
+    return tail == in ? 0 : 3;
+}
+
+void streams(const fs::path& dir) {
+    sf::Proc p;
+    p.args = {"/proc/self/exe", "pump"};
+    p.input = payload('I') + payload('I');
+    p.limit = block + 3;
+    p.out_file = dir / "stdout";
+    p.err_file = dir / "stderr";
+    p.timeout = 8;
+    auto r = sf::execute(p);
+    check(r.code == 0 && !r.timed_out && !r.cancelled, "duplex transfer or stdin EOF");
+    const auto out = payload('O'), err = payload('E');
+    check(r.truncated && r.out == out.substr(0, p.limit) && r.err == err.substr(0, p.limit),
+          "independent binary prefixes");
+    check(contents(p.out_file) == out && contents(p.err_file) == err + err, "full binary spools");
+
+    // Reuse the files to catch stale tails, even with capture disabled.
+    p.args = {"/bin/sh", "-c", "exec 0<&-; printf ok; printf err >&2; exit 23"};
+    p.limit = 0;
+    sigset_t broken_pipe;
+    ::sigemptyset(&broken_pipe);
+    ::sigaddset(&broken_pipe, SIGPIPE);
+    check(std::signal(SIGPIPE, SIG_DFL) != SIG_ERR, "set SIGPIPE");
+    check(::sigprocmask(SIG_UNBLOCK, &broken_pipe, nullptr) == 0, "unblock SIGPIPE");
+    r = sf::execute(p);
+    check(std::signal(SIGPIPE, SIG_DFL) == SIG_DFL, "changed caller's SIGPIPE disposition");
+    check(r.code == 23 && r.out.empty() && r.err.empty() && r.truncated, "early stdin close");
+    check(contents(p.out_file) == "ok" && contents(p.err_file) == "err", "zero-cap spools");
+}
+
+void environment(const fs::path& dir) {
+    const auto cwd = fs::current_path();
+    check(::setenv("SF_KEEP", "keep", 1) == 0 && ::setenv("SF_DROP", "drop", 1) == 0 &&
+          ::setenv("SF_CHANGE", "old", 1) == 0, "setenv");
+    fs::create_symlink("/bin/sh", dir / "sf-shell");
+    sf::Proc p;
+    p.cwd = dir;
+    p.unset = {"SF_DROP"};
+    p.environment = {{"PATH", "."}, {"SF_CHANGE", "a='b' $HOME\n*"}};
+    p.args = {"sf-shell", "-c", R"(pwd -P; printf '<%s>' "$SF_KEEP" "${SF_DROP+set}" "$SF_CHANGE" "$1" "$2")",
+              "sf-shell", "", "$(echo expanded) *"};
+    const auto expected = fs::canonical(dir).string() + "\n<keep><><a='b' $HOME\n*><><$(echo expanded) *>";
+    p.limit = expected.size();
+    const auto r = sf::execute(p);
+    check(r.code == 0 && r.out == expected && r.err.empty() && !r.truncated, "cwd, env or argv");
+    check(fs::current_path() == cwd && std::getenv("SF_CHANGE") && std::getenv("SF_DROP") &&
+          std::string(std::getenv("SF_CHANGE")) == "old" && std::string(std::getenv("SF_DROP")) == "drop",
+          "changed parent cwd or environment");
+}
+
+void stop(const fs::path& dir, bool cancel) {
+    sf::Proc p;
+    p.timeout = cancel ? 8 : 1;
+    if (cancel) p.cancel_file = dir / "cancel";
+    // Cancellation stops a live leader. On timeout only its descendant still
+    // holds the pipes, so reaping the leader alone cannot finish the job.
+    p.args = {"/bin/sh", "-c", R"(
+        trap '' TERM
+        /bin/sleep 10 &
+        printf '%s %s\n' "$$" "$!"
+        if [ -z "$1" ]; then exit 0; fi
+        : > "$1"
+        wait
+    )", "stop", p.cancel_file.string()};
+    const auto r = sf::execute(p);
+    pid_t leader, sleeper;
+    std::istringstream ids(r.out);
+    check((ids >> leader >> sleeper) && leader > 1 && sleeper > 1, "missing child PIDs");
+    check(::waitpid(leader, nullptr, WNOHANG) == -1 && errno == ECHILD, "unreaped child");
+    int status;
+    check(::waitpid(sleeper, &status, 0) == sleeper && WIFSIGNALED(status), "surviving descendant");
+    check(r.cancelled == cancel && r.timed_out != cancel && r.code == (cancel ? 130 : 124),
+          "wrong cancellation or timeout result");
+}
+} // namespace
+
+int main(int argc, char** argv) try {
+    if (argc == 2 && std::string(argv[1]) == "pump") return pump();
+    ::alarm(25);
+    TempDir dir;
+    streams(dir.path);
+    environment(dir.path);
+    // Adopt the orphan to distinguish a killed descendant from one still running.
+    check(::prctl(PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0) == 0, "set child subreaper");
+    stop(dir.path, false);
+    stop(dir.path, true);
+    return 0;
+} catch (const std::exception& e) {
+    std::cerr << "execute test failed: " << e.what() << '\n';
+    return 1;
+}

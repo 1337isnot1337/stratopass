@@ -1,0 +1,182 @@
+"""Offline Gemini CLI checks with a scripted terminal and a real packet round trip."""
+import json
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+
+
+cli = Path(sys.argv[1]).resolve()
+fake = r'''
+import json, os, shlex, subprocess, sys
+from pathlib import Path
+
+root = Path(__file__).parent
+mode = (root / "mode").read_text()
+args = sys.argv[1:]
+assert "TMUX" not in os.environ and "GEMINI_API_KEY" not in os.environ
+if Path(__file__).name == "agy":
+    assert args == ["--version"]
+    (root / "version-checked").touch()
+    print("1.6.3" if mode == "old" else "1.6.4")
+    sys.exit()
+
+assert args[:4] == ["-u", "-f", "/dev/null", "-S"]
+args = args[5:]
+trace = root / "trace"
+calls = [json.loads(line) for line in trace.read_text().splitlines()]
+with trace.open("a") as f:
+    print(json.dumps(args), file=f)
+
+if args[0] == "new-session":
+    settings = json.loads(args[args.index("--settings") + 1])
+    assert settings["title"]["enabled"] and settings["title"]["type"] == "command"
+    callback = shlex.split(settings["title"]["command"])
+    assert callback[:4] == ["python3", "-I", "-S", "-c"]
+    metadata = dict(agent_state="idle", conversation_id=args[-1], email="private")
+    if mode == "mismatch":
+        metadata["conversation_id"] = "deadbeef" + args[-1][8:]
+    if mode == "same-prefix":
+        metadata["conversation_id"] = args[-1][:8] + "-9999-430a-8702-d2c2369e6521"
+    if mode == "busy":
+        metadata["agent_state"] = "working"
+    if mode == "queued":
+        metadata["pending_input_count"] = 1
+    title = subprocess.check_output(callback, input=json.dumps(metadata).encode(), timeout=2)
+    assert b"private" not in title
+    (root / "title").write_bytes(title)
+elif args == ["capture-pane", "-p", "-J"]:
+    if (root / "receipt").exists():
+        print("previous reply has an unclosed brace {")
+        # Emulate a terminal wrapping the receipt across indented lines.
+        text = (root / "receipt").read_text()
+        if mode == "damaged":
+            if calls.count(args) > len(json.loads((root / "screens").read_text())):
+                sys.exit(1)
+            text = text.replace('"stdout":"', '"stdout":"\u200b')
+        if mode == "expand" and ["send-keys", "C-o"] not in calls:
+            print(text[:80] + "... ctrl+o to expand")
+        else:
+            # agy may insert a left border, non-breaking spaces and line breaks.
+            print("  ⎿  " + " │\r\n  │\xa0".join(text[i:i+17] for i in range(0, len(text), 17)))
+    else:
+        screens = json.loads((root / "screens").read_text())
+        index = calls.count(args)
+        if index >= len(screens):
+            sys.exit(1)  # Stop a rejected handshake on the next poll.
+        screen = screens[index]
+        if (root / "buffer").exists():
+            data = (root / "buffer").read_text()
+            screen = screen.replace("$COMMAND", data).replace("$N", str(len(data)))
+        print(screen)
+elif args == ["display-message", "-p", "#{pane_title}"]:
+    print("agy idle · remote" if mode == "local" else (root / "title").read_text().strip())
+elif args == ["load-buffer", "-"]:
+    data = sys.stdin.buffer.read()
+    assert data and all(32 <= b <= 126 for b in data)
+    (root / "buffer").write_bytes(data)
+elif args == ["send-keys", "Enter"]:
+    if mode == "disconnect":
+        sys.exit(1)
+    cmd = shlex.split((root / "buffer").read_text())
+    assert cmd[:3] == ["python3", "-I", "-c"] and len(cmd) == 4
+    (root / "receipt").write_bytes(subprocess.check_output(cmd, timeout=3))
+'''
+
+probe = r'''
+import json, sys
+from pathlib import Path
+
+with Path(__file__).with_name("runs").open("a") as f:
+    print("ran", file=f)
+print(json.dumps(sys.argv[1:]))
+sys.stderr.buffer.write(b"diagnostic\n\x00\xff\x1b[2m\r")
+sys.exit(int(sys.argv[1]))
+'''
+
+conversation = "f6d3a138-7805-430a-8702-d2c2369e6521"
+remote = "● Ready\nremote workspace"
+bash = "activated bash mode · esc to cancel"
+collapsed = "! [Pasted text #1 $N chars]\n" + bash
+toggle = ["send-keys", "-l", "!"]
+paste = [toggle, ["load-buffer", "-"], ["paste-buffer", "-p", "-d"]]
+submit = [*paste, ["send-keys", "Enter"]]
+
+
+def check(mode, screens, actions, code=None, workspace=conversation):
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        for name, source in [("agy", fake), ("tmux", fake), ("argv probe", probe)]:
+            path = root / name
+            path.write_text(f"#!{sys.executable} -S\n" + source)
+            path.chmod(0o700)
+        (root / "python3").symlink_to(sys.executable)
+        (root / "mode").write_text(mode)
+        (root / "screens").write_text(json.dumps(screens))
+        (root / "trace").touch()
+        state = root / "state"
+        env = dict(HOME=tmp, STRATO_STATE=str(state), PATH=tmp, TMUX="parent", GEMINI_API_KEY="dummy")
+        args = [str(code or 0), "", "two words", "$HOME", "$(echo hi)", "*", "'quoted'", "a\nb", "--"]
+        result = subprocess.run(
+            [cli, "run", "--provider", "gemini", "-w", workspace, "--", "argv probe", *args],
+            cwd=root, env=env, stdin=subprocess.DEVNULL, capture_output=True, timeout=8,
+        )
+        listing = subprocess.run([cli, "list", "--json"], cwd=root, env=env,
+                                 capture_output=True, check=True, timeout=5)
+        [job] = json.loads(listing.stdout)
+        calls = [json.loads(line) for line in (root / "trace").read_text().splitlines()]
+        assert (root / "version-checked").exists() == (mode != "invalid"), (mode, result)
+        assert job.get("exit") == code, (mode, job)
+        if mode in ("old", "invalid"):
+            assert not calls, calls
+        else:
+            assert calls and calls[0][0] == "new-session" and calls[0][-3:] == [
+                "--remote-agent", "--resume", conversation
+            ], calls
+            assert calls[0][-6:-4] == ["agy", "--settings"]
+            writes = [c for c in calls[1:] if c[0] not in ("capture-pane", "display-message")]
+            assert writes == [*actions, ["kill-server"]], (mode, calls)
+            assert calls.count(["capture-pane", "-p", "-J"]) >= len(screens), (mode, calls)
+        if code is None:
+            expected = "unknown" if mode in ("disconnect", "damaged") else "blocked"
+            assert result.returncode != 0 and job["state"] == expected, (mode, job, result)
+            assert (root / "runs").exists() == (mode == "damaged")
+            assert not list(state.rglob("stdout"))
+        else:
+            assert result.returncode == code, result
+            assert job["state"] == ("failed" if code else "done"), job
+            assert (root / "runs").read_text() == "ran\n"
+            [out] = state.rglob("stdout")
+            assert json.loads(out.read_bytes()) == args
+            assert out.with_name("stderr").read_bytes() == b"diagnostic\n\x00\xff\x1b[2m\r"
+
+
+check("invalid", [], [], workspace="my-project")
+check("invalid", [], [], workspace=conversation[:8])
+check("invalid", [], [], workspace=conversation[:-1] + ";")
+check("old", [], [])
+check("trust", [remote + "\nDo you trust this folder?"], [])
+check("no-remote", ["workspace"], [])
+check("draft", ["● Ready\n" + conversation], [])
+check("mismatch", [remote], [])
+check("same-prefix", [remote], [])
+check("busy", [remote], [])
+check("queued", [remote], [])
+check("old-footer", [remote, bash + "\nreply" * 7 + "\nremote workspace"], [toggle])
+check("loading", [remote + "\nLoading conversation"], [])
+check("rejected", [remote + "\nConversation Not Opened"], [])
+check("local-id", [remote + "\nis a local conversation"], [])
+check("uninitialized", [remote + "\nsend a message first to run bash commands"], [])
+check("no-sandbox", [remote, bash + "\nsend a message first to run bash commands"], [toggle])
+check("local", [remote], [])
+check("no-bash", [remote, remote], [toggle])
+check("lost-bash", [remote, bash, remote], paste)
+check("approval", [remote, bash, bash + "\nAllow once"], paste)
+check("lost-paste", [remote, bash, bash], paste)
+check("wrong-length", [remote, bash, "! [Pasted text #1 42 chars]\n" + bash], paste)
+check("not-bash", [remote, bash, "❯ [Pasted text #1 $N chars]"], paste)
+check("disconnect", [remote, bash, collapsed], submit)
+check("damaged", [remote, bash, collapsed], submit)
+check("success", ["Loading conversation", remote, bash, bash, collapsed], submit, 0)
+check("failure", [remote, bash, "! $COMMAND\n" + bash], submit, 23, workspace=conversation.upper())
+check("expand", [remote, bash, collapsed], [*submit, ["send-keys", "C-o"]], 0)

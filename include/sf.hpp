@@ -1,0 +1,82 @@
+#pragma once
+#include <cstdint>
+#include <filesystem>
+#include <functional>
+#include <map>
+#include <optional>
+#include <string>
+#include <vector>
+#include <stdexcept>
+#include <nlohmann/json.hpp>
+namespace sf {
+namespace fs = std::filesystem;
+using json = nlohmann::json;
+using Args = std::vector<std::string>;
+using Save = std::function<void(const json &)>;
+struct Job {
+    std::string id, provider, workspace, bin, script, env, cwd, profile;
+    Args argv;
+    int timeout = 900;
+    int tail = 4096;
+    fs::path dir;
+};
+struct Outcome {
+    std::string state;
+    std::optional<int> code;
+    std::string message;
+};
+struct Capture {
+    int code = -1;
+    std::string out, err;
+    bool timed_out = false, cancelled = false, truncated = false;
+};
+struct Proc {
+    Args args;
+    std::string input;
+    int timeout = 30;
+    size_t limit = 1048576;
+    fs::path cwd, out_file, err_file, cancel_file;
+    std::map<std::string, std::string> environment;
+    std::vector<std::string> unset;
+};
+Capture
+execute(const Proc &p); // no shell, inherited env + overrides, .input to stdin then EOF, .out/.err
+                        // bounded prefix EACH, optional paths separate full stdout/stderr files. timeout
+                        // seconds, cancel_file existence signals stop.
+std::string read_file(const fs::path &p, size_t limit); // bounded whole or throws
+void atomic_write(const fs::path &p, const std::string &data);
+std::string shell_quote(const std::string &s); // single shell argument
+std::string shell_join(const Args &args);
+std::string sha256(const std::string &s); // lower hex
+std::string b64_encode(const std::string &s);
+std::string b64_decode(const std::string &s);
+std::string remote_command(const Job &j);
+std::string python_source(const Job &j);
+std::string make_prompt(
+    const Job &j); // Python3 wrapper in heredoc, returns only exact JSON object
+                   // {job,exit,stdout,stderr,stdout_sha256,stderr_sha256,stdout_dropped,stderr_dropped}
+                   // where stdout/err BASE64, sha256 is over decoded bytes, dropped counts integer
+Outcome
+import_receipt(const Job &j,
+               const std::string &response); // throw on malformed, write stdout stderr only if valid
+std::optional<std::string> find_receipt(const std::string &text,
+                                        const std::string &id); // find candidate in decorated output
+Outcome run_dock(const Job &, const Save &);
+Outcome run_raft(const Job &, const Save &);
+Outcome run_ssh(const Job &, const Save &);
+Outcome run_colab(const Job &, const Save &);
+Outcome run_codex(const Job &, const Save &);
+Outcome run_claude(const Job &, const Save &);
+Outcome run_gemini(const Job &, const Save &);
+Outcome run_local(const Job &, const Save &);
+} // namespace sf
+
+namespace sf {
+Job load_profile(const std::string &name);
+int batch(const Args &args, const std::string &self);
+int stats(const json &jobs, bool as_json);
+int transfer(const std::string &action, const Args &args);
+} // namespace sf
+namespace sf {
+Outcome run_colab_ssh(const Job &, const Save &);
+}

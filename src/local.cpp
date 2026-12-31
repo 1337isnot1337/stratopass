@@ -1,0 +1,40 @@
+#include "sf.hpp"
+
+#include <system_error>
+
+namespace sf {
+
+Outcome run_local(const Job& j, const Save& save) {
+    if (j.provider != "local")
+        return {"blocked", std::nullopt, "Local execution requires --provider local"};
+    if (j.script.empty() && (j.argv.empty() || j.argv.front().empty()))
+        return {"blocked", std::nullopt, "Missing local command"};
+
+    Proc p;
+    if (!j.script.empty())
+        p.args = {"/bin/sh", fs::absolute(j.script).string()};
+    p.args.insert(p.args.end(), j.argv.begin(), j.argv.end());
+    p.cwd = j.cwd;
+    p.timeout = j.timeout;
+    p.cancel_file = j.dir / "cancel";
+    p.out_file = j.dir / "stdout";
+    p.err_file = j.dir / "stderr";
+    p.limit = 0; // Only the full output files are needed.
+
+    save({{"state", "running"}});
+    // posix_spawn reports ENOENT for both a missing cwd and a missing program.
+    std::error_code ec;
+    if (!p.cwd.empty() && !fs::is_directory(p.cwd, ec) && !fs::exists(p.cancel_file)) {
+        const std::string message = "Local working directory is unavailable";
+        atomic_write(p.out_file, "");
+        atomic_write(p.err_file, message + "\n");
+        return {"failed", 126, message};
+    }
+    const Capture result = execute(p);
+    if (result.cancelled) return {"cancelled", 130, "Local job cancelled"};
+    if (result.timed_out) return {"failed", 124, "Local job timed out"};
+    if (result.code != 0) return {"failed", result.code, "Local command failed"};
+    return {"done", 0, {}};
+}
+
+} // namespace sf

@@ -1,0 +1,146 @@
+#include "sf.hpp"
+
+#include <cstdlib>
+#include <iostream>
+#include <limits>
+#include <system_error>
+
+namespace {
+using sf::json;
+using namespace std::string_literals;
+namespace fs = std::filesystem;
+
+void check(bool ok, const std::string& reason) {
+    if (!ok) throw std::runtime_error(reason);
+}
+
+struct TempDir {
+    fs::path path;
+    TempDir() {
+        auto name = (fs::temp_directory_path() / "sf-receipt-XXXXXX").string();
+        check(::mkdtemp(name.data()) != nullptr, "mkdtemp failed");
+        path = name;
+    }
+    ~TempDir() {
+        std::error_code ec;
+        fs::remove_all(path, ec);
+    }
+};
+
+void expect_rejection(const sf::Job& job, const std::string& input, const std::string& label) {
+    try {
+        sf::import_receipt(job, input);
+    } catch (const std::runtime_error&) {
+        return;
+    }
+    throw std::runtime_error("accepted " + label);
+}
+
+void test_receipts() {
+    TempDir temp;
+    sf::Job job;
+    job.dir = temp.path;
+    job.id = "job-1";
+    job.tail = 4;
+    const auto max_count = std::numeric_limits<std::uint64_t>::max();
+    const auto out = "\0\xff\n\0"s;
+    const auto err = "\xfb\xff"s;
+    const json valid = {{"job", job.id}, {"exit", 0}, {"stdout", "AP8KAA=="}, {"stderr", "+/8="},
+                        {"stdout_sha256", sf::sha256(out)}, {"stderr_sha256", sf::sha256(err)},
+                        {"stdout_dropped", max_count}, {"stderr_dropped", 0}};
+    const auto raw = valid.dump();
+    auto changed = [&](const json& fields) {
+        auto copy = valid;
+        copy.update(fields);
+        return copy.dump();
+    };
+    auto reject = [&](const std::string& input, const std::string& label) {
+        expect_rejection(job, input, label);
+        check(fs::is_empty(job.dir), "files created for " + label);
+    };
+    auto malformed = [&](const std::string& input, const std::string& label) {
+        reject(input, label);
+        check(!sf::find_receipt(input, job.id), "found " + label);
+    };
+
+    const auto other = changed({{"job", "job-10"}});
+    malformed(other, "different job");
+    malformed(raw.substr(0, raw.size() - 1), "truncated JSON");
+    malformed("[" + raw + "]", "receipt inside an array");
+    malformed(R"({"nested":)" + raw + "}", "receipt inside an object");
+    malformed(R"({"\u006aob":"other",)" + raw.substr(1), "duplicate escaped key");
+    malformed(raw.substr(0, raw.size() - 1) + R"(,"exit":1})", "duplicate exit at end");
+    malformed(changed({{"extra", 0}}), "unknown field");
+    auto missing = valid;
+    missing.erase("stderr_sha256");
+    malformed(missing.dump(), "missing digest");
+    malformed(changed({{"stdout", json::array()}}), "array stream");
+    malformed(changed({{"stderr_sha256", nullptr}}), "null digest");
+    for (const auto& value : json::array({-1, 256, 4294967296ULL, 0.0, true, "0"}))
+        malformed(changed({{"exit", value}}), "exit " + value.dump());
+    malformed(changed({{"stderr_dropped", -1}}), "negative dropped count");
+    malformed(changed({{"stdout_dropped", 1.5}}), "fractional dropped count");
+    auto overflow = raw;
+    overflow.replace(raw.find(std::to_string(max_count)), 20, "18446744073709551616");
+    malformed(overflow, "dropped count above UINT64_MAX");
+    malformed(raw + raw, "two matching receipts");
+    malformed(raw + std::string(4 * 1024 * 1024, ' '), "oversize response");
+    reject(raw + "\0junk"s, "NUL before trailing data");
+    reject(changed({{"stdout_sha256", sf::sha256("other")}}), "bad stdout digest");
+    reject(changed({{"stderr_sha256", sf::sha256("other")}}), "bad stderr digest");
+    // Nonzero padding bits can decode to the correct bytes and pass a digest check.
+    reject(changed({{"stdout", "AP8KAB=="}}), "noncanonical two-byte padding");
+    for (const auto* encoded : {"+/9=", "+/8", "+/8==", "+=8=", "-_8=", "+/8=\n"})
+        reject(changed({{"stderr", encoded}}), "bad base64 "s + encoded);
+    reject(changed({{"stderr", "YWJjZGU="}, {"stderr_sha256", sf::sha256("abcde")}}),
+           "decoded bytes over tail limit");
+    job.tail = -1;
+    reject(raw, "negative tail limit");
+    job.tail = 0;
+    reject(raw, "nonempty output with zero tail");
+    job.tail = 4;
+
+    const auto decorated = R"(log {"msg":"\"}{"} )"s + other + "\n```json\n\x1b[32m" +
+                           valid.dump(2) + "\x1b[0m\n```\nfinished";
+    reject(decorated, "decorated input to strict importer");
+    const auto conflicting = changed({{"exit", 1}});
+    malformed(decorated + "\n" + conflicting, "appended conflicting receipt");
+    const auto nested = R"({"history":[)" + conflicting + "]}";
+    const auto found = sf::find_receipt(decorated + "\n" + nested, job.id);
+    check(found && json::parse(*found) == valid, "failed to isolate matching receipt");
+    const auto success = sf::import_receipt(job, *found);
+    check(success.state == "done" && success.code == 0, "wrong success outcome");
+    auto read = [&](const char* name) { return sf::read_file(job.dir / name, 1024); };
+    check(read("stdout") == out && read("stderr") == err, "binary output changed");
+    const auto metadata = read("receipt.json");
+    const auto counts = json::parse(metadata);
+    check(counts.at("stdout_dropped").is_number_unsigned() &&
+          counts == json{{"stdout_dropped", max_count}, {"stderr_dropped", 0}}, "wrong dropped counts");
+
+    // A bad second stream must leave even the first stream of a previous import intact.
+    expect_rejection(job, changed({{"stdout", ""}, {"stdout_sha256", sf::sha256("")},
+                                   {"stderr", "YWJj"}, {"stdout_dropped", 1}}),
+                     "bad stderr on reimport");
+    check(read("stdout") == out && read("stderr") == err && read("receipt.json") == metadata,
+          "rejected receipt changed previous files");
+
+    job.tail = 0;
+    const auto empty = changed({{"exit", 255}, {"stdout", ""}, {"stderr", ""},
+                                {"stdout_sha256", sf::sha256("")}, {"stderr_sha256", sf::sha256("")},
+                                {"stdout_dropped", 0}, {"stderr_dropped", 7}});
+    const auto failed = sf::import_receipt(job, empty);
+    check(failed.state == "failed" && failed.code == 255, "wrong failure outcome");
+    check(read("stdout").empty() && read("stderr").empty(), "empty streams retained old bytes");
+    check(json::parse(read("receipt.json")) == json{{"stdout_dropped", 0}, {"stderr_dropped", 7}},
+          "metadata retained old counts");
+}
+} // namespace
+
+int main() {
+    try {
+        test_receipts();
+    } catch (const std::exception& e) {
+        std::cerr << "receipt test failed: " << e.what() << '\n';
+        return 1;
+    }
+}

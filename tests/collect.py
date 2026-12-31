@@ -1,0 +1,74 @@
+"""Collect manual receipts in isolated job histories without launching a provider."""
+from base64 import b64encode
+from hashlib import sha256
+import json
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+
+
+binary = Path(sys.argv[1]).resolve()
+job_id = "0123456789abcdef"
+
+
+def receipt(code, out, err):
+    result = {"job": job_id, "exit": code, "stdout_dropped": 3, "stderr_dropped": 0}
+    for name, data in (("stdout", out), ("stderr", err)):
+        result[name] = b64encode(data).decode("ascii")
+        result[name + "_sha256"] = sha256(data).hexdigest()
+    return result
+
+
+def check(provider, state, code, *, stdin):
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        env = dict(HOME=tmp, PATH=tmp, STRATO_STATE=tmp)
+        job = root / "jobs" / job_id
+        job.parent.mkdir(mode=0o700)
+        job.mkdir(mode=0o700)
+        initial = dict(id=job_id, provider=provider, mode="agent", state=state, exit=None,
+                       tail=4, message="Waiting for manual collection")
+        (job / "meta.json").write_text(json.dumps(initial))
+
+        def cli(action, *args, expected=0, data=b""):
+            result = subprocess.run([binary, action, job_id, *args], cwd=root, env=env,
+                                    input=data, capture_output=True, timeout=5)
+            assert result.returncode == expected, result
+            return result
+
+        def collect(payload, expected):
+            data = (json.dumps(payload) + "\n").encode()
+            if stdin:
+                return cli("collect", "-", "--json", expected=expected, data=data)
+            path = root / "manual receipt.json"
+            path.write_bytes(data)
+            return cli("collect", path, "--json", expected=expected)
+
+        out, err = b"\x00ok\xff", b"E\x00\n"
+        valid = receipt(code, out, err)
+        # A bad second digest must leave the first stream and job state untouched.
+        collect(dict(valid, stderr_sha256="0" * 64), 125)
+        assert json.loads(cli("status", "--json").stdout) == initial
+        for name in ("stdout", "stderr", "receipt.json"):
+            assert not (job / name).exists(), name
+
+        accepted = json.loads(collect(valid, code).stdout)
+        assert accepted["id"] == job_id and accepted["manual"] is True, accepted
+        assert accepted["state"] == ("failed" if code else "done") and accepted["exit"] == code
+        assert accepted["stdout_dropped"] == 3 and accepted["stderr_dropped"] == 0
+        assert "message" not in accepted
+
+        def check_result():
+            assert json.loads(cli("status", "--json").stdout) == accepted
+            logs = cli("logs")
+            assert (logs.stdout, logs.stderr) == (out, err), logs
+
+        check_result()
+        # A second, independently valid receipt cannot replace a terminal result.
+        collect(receipt(0 if code else 1, b"oops", b"new"), 125)
+        check_result()
+
+
+check("claude", "awaiting_receipt", 0, stdin=False)
+check("codex-agent", "unknown", 17, stdin=True)

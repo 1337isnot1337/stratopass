@@ -1,0 +1,84 @@
+"""Offline checks for batch preflight, argument handling and scheduling."""
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+
+
+cli = Path(sys.argv[1]).resolve()
+local = ["--provider", "local", "--", sys.executable, "-c"]
+
+with tempfile.TemporaryDirectory() as tmp:
+    root = Path(tmp)
+    env = dict(os.environ, HOME=tmp, STRATO_STATE=str(root / "state"))
+    manifest = root / "jobs with spaces.json"
+    marker = root / "ran"
+    literal = ["", "two words", "'quoted'", "$HOME", "$(touch injected)", "--dry-run", "--json"]
+    record = [*local, "import json, sys; open(sys.argv[1], 'w').write(json.dumps(sys.argv[2:]))",
+              str(marker), *literal]
+
+    def batch(*options):
+        return subprocess.run([cli, "batch", manifest, *options], env=env, cwd=root,
+                              capture_output=True, text=True, timeout=15)
+
+    manifest.write_text("[")
+    assert batch().returncode != 0
+    for invalid in [{}, [], [record, "echo"], [record, []], [record, [None]],
+                    [record, ["--dry-run", *record]],
+                    [record, ["--provider", "local", "--json", "--", "true"]],
+                    [record, [*local, "pass\0ignored"]], [record, ["--bogus", *record]]]:
+        manifest.write_text(json.dumps(invalid))
+        result = batch("--json")
+        assert result.returncode != 0 and not marker.exists(), result
+
+    manifest.write_text(json.dumps([record] * 257))
+    assert batch("--dry-run").returncode != 0
+
+    # Use valid JSON with trailing whitespace to isolate the byte limit.
+    at_limit = json.dumps([record]).encode().ljust(1024 * 1024)
+    manifest.write_bytes(at_limit + b" ")
+    assert batch("--dry-run").returncode != 0
+
+    manifest.write_text(json.dumps([record]))
+    for options in [("--jobs",), ("--jobs", "0"), ("--jobs", "11"), ("--jobs", "-1"),
+                    ("--jobs", "2x"), ("--jobs", "2", "--jobs", "3"), ("--unknown",)]:
+        result = batch(*options)
+        assert result.returncode != 0 and not marker.exists(), result
+
+    manifest.write_bytes(at_limit)
+    result = batch("--dry-run", "--jobs", "10", "--json")
+    assert result.returncode == 0 and not marker.exists(), result
+    [plan] = json.loads(result.stdout)
+    assert plan["provider"] == "local", plan
+
+    # The first job waits for the second, so a serial default would fail.
+    wait = """import sys, time
+from pathlib import Path
+for _ in range(500):
+    if Path(sys.argv[1]).exists():
+        sys.exit(7)
+    time.sleep(.01)
+sys.exit(99)
+"""
+    manifest.write_text(json.dumps([[*local, wait, str(marker)], record,
+                                    [*local, "raise SystemExit(13)"]]))
+    result = batch("--json")
+    assert result.returncode == 7, result
+    jobs = json.loads(result.stdout)
+    assert [job["state"] for job in jobs] == ["failed", "done", "failed"], jobs
+    assert [job["exit"] for job in jobs] == [7, 0, 13], jobs
+    assert json.loads(marker.read_text()) == literal and not (root / "injected").exists()
+
+    trace = root / "trace"
+    log = """import sys, time
+with open(sys.argv[1], 'a') as f:
+    print('start', sys.argv[2], file=f, flush=True)
+    time.sleep(.1)
+    print('end', sys.argv[2], file=f)
+"""
+    manifest.write_text(json.dumps([[*local, log, str(trace), i] for i in ("a", "b")]))
+    result = batch("--jobs", "1")
+    assert result.returncode == 0, result
+    assert trace.read_text().splitlines() == ["start a", "end a", "start b", "end b"]

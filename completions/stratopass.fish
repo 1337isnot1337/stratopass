@@ -1,0 +1,73 @@
+function __stratopass_command
+    set -l words (commandline -opc)
+    set -q words[2]; and contains -- $words[2] $argv; and not contains -- -- $words
+end
+
+function __stratopass_job_ids
+    # Only read local directory names. Checking a job's status can contact a provider.
+    set -l prefix (commandline -ct)
+    string match -qr '^[0-9a-f]{0,16}$' -- "$prefix"; or return
+    set -l state "$STRATO_STATE"
+    if test -z "$state"
+        set -l base "$XDG_STATE_HOME"
+        test -n "$base"; or set base "$HOME/.local/state"
+        set state "$base/stratopass"
+    end
+    set -l jobs "$state"/jobs/"$prefix"*/
+    string replace -rf '^.*/([0-9a-f]{16})/$' '$1' -- $jobs
+end
+
+complete -c stratopass -f
+set -l top 'test (count (commandline -opc)) -eq 1'
+complete -c stratopass -n "$top" -a run -d 'Run a job and wait for it'
+complete -c stratopass -n "$top" -a submit -d 'Start a detached job'
+complete -c stratopass -n "$top" -a list -d 'List jobs'
+complete -c stratopass -n "$top" -a stats -d 'Show provider statistics'
+complete -c stratopass -n "$top" -a doctor -d 'Check provider setup'
+complete -c stratopass -n "$top" -a batch -d 'Run jobs from a JSON file'
+complete -c stratopass -n "$top" -a wait -d 'Wait for a job'
+complete -c stratopass -n "$top" -a status -d 'Check job status'
+complete -c stratopass -n "$top" -a result -d 'Show a job result'
+complete -c stratopass -n "$top" -a logs -d 'Show job logs'
+complete -c stratopass -n "$top" -a cancel -d 'Cancel a job'
+complete -c stratopass -n "$top" -a collect -d 'Import a job receipt from a file'
+complete -c stratopass -n "$top" -a push -d 'Copy a local file to a workspace'
+complete -c stratopass -n "$top" -a pull -d 'Copy a workspace file to a local path'
+
+# Complete only the local side of each transfer.
+complete -c stratopass -n '__stratopass_command push pull; and test (count (commandline -opc)) -eq 2' -s w -x -d 'Workspace alias'
+complete -c stratopass -n '__stratopass_command push; and test (count (commandline -opc)) -eq 4; and test (commandline -opc)[3] = -w' -F
+complete -c stratopass -n '__stratopass_command pull; and test (count (commandline -opc)) -eq 5; and test (commandline -opc)[3] = -w' -F
+
+set -l run '__stratopass_command run submit'
+complete -c stratopass -n "$run" -l provider -x -a 'dock raft ssh gemini colab colab-ssh codex codex-agent claude local' -d 'Execution provider'
+complete -c stratopass -n "$run" -s w -l workspace -x -d 'Provider workspace'
+complete -c stratopass -n "$run" -l profile -x -d 'Configuration profile'
+complete -c stratopass -n "$run" -l timeout -x -d 'Timeout in seconds'
+complete -c stratopass -n "$run" -l tail -x -d 'Bytes to retain per output stream'
+complete -c stratopass -n "$run" -l cwd -x -a '(__fish_complete_directories)' -d 'Working directory'
+complete -c stratopass -n "$run" -l script -rF -d 'Local script file'
+complete -c stratopass -n "$run" -a -- -d 'Pass the program and arguments'
+complete -c stratopass -n '__stratopass_command run submit list stats' -l json -d 'Print JSON'
+complete -c stratopass -n "$run" -l dry-run -d 'Validate without running'
+
+complete -c stratopass -n '__stratopass_command batch; and test (count (commandline -opc)) -eq 2' -F
+set -l batch '__stratopass_command batch; and test (count (commandline -opc)) -ge 3'
+complete -c stratopass -n "$batch; and not contains -- --jobs (commandline -opc)[4..-2]" -l jobs -x -a '1 2 3 4 5 6 7 8 9 10' -d 'Maximum concurrent jobs'
+complete -c stratopass -n "$batch" -l json -d 'Print JSON'
+complete -c stratopass -n "$batch" -l dry-run -d 'Validate without running'
+
+set -l job '__stratopass_command wait status result logs cancel collect'
+complete -c stratopass -n "$job; and test (count (commandline -opc)) -eq 2" -a '(__stratopass_job_ids)' -d 'Job ID'
+complete -c stratopass -n '__stratopass_command collect; and test (count (commandline -opc)) -eq 3' -F
+complete -c stratopass -n '__stratopass_command status; and test (count (commandline -opc)) -eq 3' -l json -d 'Print JSON'
+
+# Avoid invoking completions for the wrapped program, which may query a provider.
+function __stratopass_program
+    set -l words (commandline -opc)
+    if test (contains -i -- -- $words) -eq (count $words); and not contains -- --script $words
+        __fish_complete_command
+    end
+end
+
+complete -c stratopass -n 'contains -- (commandline -opc)[2] run submit; and contains -- -- (commandline -opc)' -F -a '(__stratopass_program)'

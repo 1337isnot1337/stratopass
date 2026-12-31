@@ -1,0 +1,145 @@
+"""Exercise the Codex CLI adapter offline using the actual Python job packet."""
+from base64 import b64encode
+from hashlib import sha256
+import json
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+
+
+cli = Path(sys.argv[1]).resolve()
+thread = "019abcde-1234-7123-8123-123456789abc"
+fake = r'''#!/usr/bin/env python3
+import json, os, subprocess, sys
+from pathlib import Path
+
+root = Path(__file__).resolve().parent
+with (root / "calls").open("a") as calls:
+    print(Path.cwd(), file=calls)
+assert sys.argv[1:] == ["exec", "--cloud", "--json", "--effort", "low",
+                       "--skip-git-repo-check", "-"]
+assert not any(Path.cwd().iterdir()) and Path(os.environ["PWD"]) == Path.cwd()
+assert not {"GIT_DIR", "GIT_WORK_TREE", "OLDPWD", "OPENAI_API_KEY", "CODEX_API_KEY",
+            "OPENAI_BASE_URL", "CODEX_THREAD_ID"}.intersection(os.environ)
+
+prompt = sys.stdin.read()
+assert "caller-private" not in prompt and str(root) not in prompt
+_, marker, packet = prompt.partition("python3 - <<'PY'\n")
+packet, end, rest = packet.partition("\nPY\n")
+assert marker and end and not rest
+receipt = subprocess.check_output([sys.executable, "-I", "-"], input=packet,
+                                  text=True, timeout=5)
+(root / "packet.json").write_text(receipt)
+
+def event(kind, **fields):
+    print(json.dumps(dict(type=kind, **fields)))
+
+mode = os.environ["MODE"]
+print("private-diagnostic", file=sys.stderr)
+event("thread.started", thread_id=os.environ["THREAD"])
+event("turn.started")
+event("item.completed", item=dict(type="command_execution", aggregated_output=receipt))
+if mode == "malformed":
+    print('{"private-event":')
+    sys.exit(0)
+text = receipt
+if mode == "no-receipt":
+    text = "private-event"
+elif mode == "corrupt":
+    text = json.dumps(dict(json.loads(receipt), stdout_sha256="0" * 64))
+item = dict(type="agent_message", text=text)
+if mode != "legacy":
+    item["phase"] = "commentary" if mode == "commentary-only" else "final_answer"
+event("item.completed", item=item)
+if mode == "backfill":
+    # A late commentary message contains a valid receipt with a different exit.
+    other = json.dumps(dict(json.loads(receipt), exit=73))
+    event("item.completed", item=dict(type="agent_message", phase="commentary", text=other))
+if mode == "failed-turn":
+    event("turn.failed", error=dict(message="private-event"))
+elif mode != "incomplete":
+    usage = dict(input_tokens=37, cached_input_tokens=11, cache_write_input_tokens=0,
+                 output_tokens=5, reasoning_output_tokens=2, total_tokens=42,
+                 extra=99, detail="private-event")
+    if mode == "legacy":
+        usage.update(cached_input_tokens=-1, cache_write_input_tokens=True,
+                     reasoning_output_tokens=1.5, total_tokens="42")
+    event("turn.completed", usage=usage)
+if mode == "transport-error":
+    sys.exit(9)
+'''
+
+
+def check(mode, args, state, code, *, script=None, stdout=b"", stderr=b""):
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        store = root / "state"
+        (root / "codex").write_text(fake)
+        (root / "codex").chmod(0o700)
+        (root / "python3").symlink_to(sys.executable)
+        (root / "private").write_text("caller-private")
+        # No system PATH fallback can launch an installed provider.
+        env = dict(HOME=tmp, PATH=tmp, STRATO_STATE=str(store),
+                   MODE=mode, THREAD=thread, GIT_DIR=tmp + "/.git", GIT_WORK_TREE=tmp, OLDPWD=tmp,
+                   OPENAI_API_KEY="dummy", CODEX_API_KEY="dummy", OPENAI_BASE_URL="dummy",
+                   CODEX_THREAD_ID="dummy")
+        options = []
+        if script is not None:
+            (root / "my script").write_text(script)
+            options = ["--script", "my script"]
+
+        def run(*argv):
+            return subprocess.run([cli, *argv], env=env, cwd=root, capture_output=True,
+                                  stdin=subprocess.DEVNULL, timeout=10)
+
+        result = run("run", "--provider", "codex-agent", *options, "--", *args)
+        listing = run("list", "--json")
+        assert listing.returncode == 0, listing
+        [job] = json.loads(listing.stdout)
+        assert job["state"] == state and job["remote_id"] == thread, (mode, job, result)
+        expected = {"job": job["id"], "exit": code}
+        for name, data in (("stdout", stdout), ("stderr", stderr)):
+            expected[name] = b64encode(data).decode()
+            expected[name + "_sha256"] = sha256(data).hexdigest()
+            expected[name + "_dropped"] = 0
+        assert json.loads((root / "packet.json").read_text()) == expected, mode
+        if mode == "no-receipt":
+            wrong = root / "wrong.json"
+            wrong.write_text(json.dumps(dict(expected, job="different-job")))
+            assert run("collect", job["id"], wrong).returncode != 0
+            [unchanged] = json.loads(run("list", "--json").stdout)
+            assert unchanged["state"] == "unknown", unchanged
+        [workspace] = (root / "calls").read_text().splitlines()  # Never resubmit.
+        assert not Path(workspace).exists()
+        visible = result.stdout + result.stderr + listing.stdout + listing.stderr
+        saved = b"".join(p.read_bytes() for p in store.rglob("*") if p.is_file())
+        for secret in (b"private-event", b"private-diagnostic", b"private-arg", b"private-script"):
+            assert secret not in visible and secret not in saved, (mode, secret)
+        if state == "unknown":
+            assert result.returncode != 0, result
+            assert not list(store.rglob("receipt.json")) and b"unverified" not in saved
+            return
+        assert result.returncode == code, result
+        usage = {"input_tokens": 37, "output_tokens": 5}
+        if mode != "legacy":
+            usage.update(cached_input_tokens=11, cache_write_input_tokens=0,
+                         reasoning_output_tokens=2, total_tokens=42)
+        assert job["usage"] == usage, job
+        [out] = store.rglob("stdout")
+        assert out.read_bytes() == stdout and out.with_name("stderr").read_bytes() == stderr
+
+
+for mode in ("commentary-only", "no-receipt", "corrupt", "failed-turn", "incomplete",
+             "transport-error", "malformed"):
+    check(mode, ["/bin/echo", "unverified"], "unknown", 0, stdout=b"unverified\n")
+
+literal = ["", "two words", "$HOME", "$(echo expanded)", "*", "a'b", "a\nb", "--provider"]
+check("backfill", ["/usr/bin/printf", "<%s>", *literal], "done", 0,
+      stdout="".join(f"<{value}>" for value in literal).encode())
+check("legacy", ["two words", "private-arg"], "failed", 17, script=r'''
+# private-script
+printf '%s' "$1"
+printf 'err\000or\n' >&2
+exit 17
+''', stdout=b"two words", stderr=b"err\0or\n")

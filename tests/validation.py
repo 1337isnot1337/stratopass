@@ -1,0 +1,83 @@
+"""Offline validation and dry-run checks for run and submit."""
+import json
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+
+
+cli = Path(sys.argv[1]).resolve()
+
+
+def invoke(*args):
+    result = subprocess.run([cli, *args], cwd=root, env=env, capture_output=True, timeout=5)
+    assert not marker.exists(), result
+    return result
+
+
+with tempfile.TemporaryDirectory() as tmp:
+    root = Path(tmp)
+    config = root / "config.json"
+    config.write_text(json.dumps({"profiles": {"build": {"provider": "dock", "workspace": "ci"}}}))
+    config.chmod(0o600)
+    env = dict(HOME=tmp, PATH=tmp, STRATO_STATE=str(root / "state"), STRATO_CONFIG=str(config))
+    marker = root / "ran"
+    # Catch both provider probes and execution of the requested program.
+    program = root / "program"
+    for executable in (root / "ssh", root / "codex", root / "dock", program):
+        executable.write_text('#!/bin/sh\n: > "$HOME/ran"\nexit 97\n')
+        executable.chmod(0o700)
+
+    workspace = ["-w", "builder"]
+    profile = ["--profile", "build"]
+    command = ["--", str(program)]
+    invalid = [
+        command,  # Default Codex still requires an explicit workspace.
+        ["--provider", "codex-agent", *workspace, *command],
+        ["--provider", "dock", *command],
+        ["-w", "", *command],
+        ["--provider", "unknown", *workspace, *command],
+        ["--provider", "", *workspace, *command],
+        [*workspace, "--bogus", *command],
+        [*workspace, "-1", *command],
+        [*workspace, str(program)],  # Missing separator.
+        workspace,
+        [*workspace, "--"],
+        [*workspace, "--", "", "arg"],
+        [*profile, "--"],
+        ["--provider", "local", "--"],
+    ]
+    for option in ("--provider", "--profile", "-w", "--timeout", "--tail"):
+        args = [option] if option == "-w" else [*workspace, option]
+        invalid.extend([args, [*args, *command]])
+
+    malformed = ["", "-1", "+1", " 1", "1 ", "1s", "1.5", "4294967297", "18446744073709551616"]
+    for option, outside in [("--timeout", ["0", "86401"]), ("--tail", ["-0", "1048577"])]:
+        invalid.extend([*workspace, option, value, *command] for value in malformed + outside)
+
+    for action in ("run", "submit"):
+        prefix = [action, "--dry-run", "--json"]
+        for args in invalid:
+            result = invoke(*prefix, *args)
+            assert result.returncode > 0, result
+
+        # These would change the plan or fail validation before the separator.
+        literal = ["--json", '{"provider":"local"}', "--profile", "missing", "--provider",
+                   "local", "-w", "other", "--timeout", "0", "--tail", "-1", "--bogus",
+                   "--", "", "two words"]
+        for options, expected in [
+            ([*workspace, "--timeout", "1", "--tail", "0"], ("codex", "direct", "builder")),
+            (["--provider", "dock", *workspace, "--timeout", "86400", "--tail", "1048576"],
+             ("dock", "direct", "builder")),
+            (profile, ("dock", "direct", "ci")),
+            (["--provider", "codex-agent"], ("codex-agent", "agent", "")),
+            (["--provider", "local"], ("local", "local", "")),
+        ]:
+            result = invoke(*prefix, *options, *command, *literal)
+            assert result.returncode == 0, result
+            plan = json.loads(result.stdout)
+            assert (plan["provider"], plan["mode"], plan["workspace"]) == expected, plan
+            assert plan["argc"] == 1 + len(literal), plan
+
+        listing = invoke("list", "--json")
+        assert listing.returncode == 0 and json.loads(listing.stdout) == [], listing

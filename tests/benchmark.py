@@ -1,0 +1,88 @@
+"""Exercise benchmark JSON accounting without invoking a CLI or a provider."""
+from contextlib import redirect_stdout
+from io import StringIO
+import json
+from pathlib import Path
+import runpy
+from subprocess import CompletedProcess
+from unittest.mock import patch
+
+
+benchmark = Path(__file__).resolve().parents[1] / "benchmarks" / "verify.py"
+main = runpy.run_path(str(benchmark))["main"]
+
+
+def job(name, code=0, state=None, **metadata):
+    data = dict(id=name, state=state or ("failed" if code else "done"), exit=code,
+                message="private-diagnostic", **metadata)
+    return CompletedProcess([], code, json.dumps(data).encode(), b"private-cli-error")
+
+
+def logs(stdout=b"", stderr=b""):
+    return CompletedProcess([], 0, stdout, stderr)
+
+
+def report(provider, limit, responses, *, repeat=1, success=False):
+    argv = ["verify.py", "fake-stratopass", "--provider", provider, "--limit", str(limit),
+            "--repeat", str(repeat)]
+    output = StringIO()
+    # The first four run calls take 1, 2, 3 and 4 seconds. Log reads are untimed.
+    with patch("sys.argv", argv), patch("subprocess.run", side_effect=responses) as cli, \
+            patch("time.monotonic", side_effect=[0, 1, 1, 3, 3, 6, 6, 10]), redirect_stdout(output):
+        status = main()
+    assert status == (0 if success else 1)
+    assert cli.call_count == len(responses)
+    for call, response in zip(cli.call_args_list, responses):
+        args = call.args[0]
+        if response.stdout.startswith(b'{"id":'):
+            assert args[:2] == ["fake-stratopass", "run"] and "--json" in args
+            job_id = json.loads(response.stdout)["id"]
+        else:
+            assert args == ["fake-stratopass", "logs", job_id]
+    assert "private-" not in output.getvalue()
+    return json.loads(output.getvalue())
+
+
+# Keep cached input separate from input totals. Explicit zeroes count as
+# measurements and missing cache fields stay unknown.
+result = report("codex-agent", 4, [
+    job("a", usage=dict(input_tokens=100, cached_input_tokens=80, output_tokens=10)), logs(b"hello\n"),
+    job("b", usage=dict(input_tokens=30, cached_input_tokens=0, output_tokens=0)), logs(),
+    job("c", usage=dict(input_tokens=20, output_tokens=2)), logs(b"\0\xff\r\n", b"\x80\0"),
+    job("d", 23, usage=dict(input_tokens=10, cached_input_tokens=5, output_tokens=1)),
+    logs(b"before", b"error"),
+], success=True)
+assert result["accuracy"] == result["completed_accuracy"] == 1
+assert result["passed"] == 4 and result["median_elapsed_ms"] == 2500
+assert result["usage"] == {
+    "status": "reported",
+    "input_tokens": {"reported": 4, "total": 160},
+    "cached_input_tokens": {"reported": 3, "total": 85},
+    "output_tokens": {"reported": 4, "total": 13},
+}
+
+# Even an unconfirmed job can report usage. It counts as an attempt and stops
+# further submissions, but contributes no completed run time.
+result = report("codex-agent", 2, [
+    job("a", usage=dict(input_tokens=30, cached_input_tokens=0)), logs(b"hello\n"),
+    job("b", stdout_dropped=2, usage=dict(input_tokens=True, cached_input_tokens=-1,
+                                        output_tokens="3", extra="private-usage")), logs(),
+    job("c", state="unknown", usage=dict(input_tokens=15, cached_input_tokens=12)),
+], repeat=3)
+assert [result[k] for k in ("planned", "attempted", "completed", "passed")] == [6, 3, 2, 1]
+assert result["accuracy"] == 1 / 3 and result["completed_accuracy"] == 0.5
+assert result["median_elapsed_ms"] == 1500
+assert result["results"][1]["mismatches"] == ["stdout"]
+assert result["usage"]["status"] == "partial"
+assert result["usage"]["input_tokens"] == {"reported": 2, "total": 45}
+assert result["usage"]["cached_input_tokens"] == {"reported": 2, "total": 12}
+assert result["usage"]["output_tokens"] == {"reported": 0, "total": None}
+
+result = report("codex", 1, [job("a", 7), logs(b"private-output", b"private-error")])
+assert set(result["results"][0]["mismatches"]) == {"status", "stdout", "stderr"}
+assert result["usage"]["status"] == "no_model_invocation" and result["passed"] == 0
+for state in ("blocked", "awaiting_receipt"):
+    result = report("claude", 3, [job("a", state=state)])
+    assert result["attempted"] == 1 and result["accuracy"] == 0
+    assert result["median_elapsed_ms"] is None and result["completed_accuracy"] is None
+    assert result["usage"]["status"] == "unavailable"

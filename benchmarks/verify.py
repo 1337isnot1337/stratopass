@@ -1,0 +1,140 @@
+"""Compare tiny programs' exact streams and exit status on one StratoPass provider.
+
+Each invocation submits real jobs. Accuracy covers all attempts, including
+unconfirmed submissions. The median measures completed 'run' calls, excluding
+subsequent 'logs' reads. Token totals include only reported fields.
+"""
+import argparse
+import json
+from pathlib import Path
+import statistics
+import subprocess
+import tempfile
+import time
+from typing import NamedTuple
+
+
+DIRECT = ("codex", "ssh", "local", "dock", "raft", "colab", "colab-ssh", "gemini")
+TOKENS = ("input_tokens", "output_tokens", "cached_input_tokens")
+
+
+class Case(NamedTuple):
+    name: str
+    args: list
+    stdout: bytes = b""
+    stderr: bytes = b""
+    code: int = 0
+
+
+def cases(script):
+    script.write_text("""printf '%s:%s|%s\\n' "$#" "$1" "$2"\n""", encoding="utf-8")
+    quoted = ["", "a b", "it's \"$HOME\"", "\\path\\*", "--flag", "a\nb"]
+    sh = ["--", "/bin/sh", "-c"]
+    py = ["--", "python3", "-I", "-c"]
+    return [
+        Case("ascii", sh + [r"printf 'hello\n'"], b"hello\n"),
+        Case("empty", sh + [":"]),
+        Case("binary", py + [r"import os;os.write(1,b'\x00\xff\r\n');os.write(2,b'\x80\0')"],
+             b"\0\xff\r\n", b"\x80\0"),
+        Case("nonzero", sh + ["printf before; printf error >&2; exit 23"], b"before", b"error", 23),
+        Case("argv", sh + ["printf '%s\\n' \"$@\"", "sh", *quoted],
+             ("\n".join(quoted) + "\n").encode()),
+        Case("cwd", ["--cwd", "/", "--", "/bin/pwd"], b"/\n"),
+        Case("script", ["--script", str(script), "--", "two words", ""], b"2:two words|\n"),
+        Case("unicode", ["--", "printf", "%s", "雨 ☕"], "雨 ☕".encode()),
+        Case("stderr", sh + ["printf warning >&2"], b"", b"warning"),
+        Case("stdin_eof", py + ["import os;print(len(os.read(0,1)))"], b"0\n"),
+    ]
+
+
+def invoke(args):
+    return subprocess.run(args, stdin=subprocess.DEVNULL, capture_output=True, timeout=960)
+
+
+def run_case(command, case, iteration):
+    row = {"case": case.name, "iteration": iteration, "state": "unknown", "usage": {}}
+    started = time.monotonic()
+    try:
+        result = invoke(command + case.args)
+        row["elapsed_ms"] = round((time.monotonic() - started) * 1000, 2)
+        job = json.loads(result.stdout)
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        return row
+    if not isinstance(job, dict):
+        return row
+    state, job_id = job.get("state"), job.get("id")
+    if isinstance(job_id, str) and job_id and not job_id.startswith("-"):
+        row["id"] = job_id
+    counts = job.get("usage")
+    if isinstance(counts, dict):
+        row["usage"] = {k: counts[k] for k in TOKENS if type(counts.get(k)) is int and counts[k] >= 0}
+    if state in ("blocked", "awaiting_receipt", "cancelled"):
+        row["state"] = state
+    if state not in ("done", "failed") or "id" not in row or type(job.get("exit")) is not int:
+        return row
+    row.update(state=state, exit=job["exit"])
+    mismatches = []
+    if job["exit"] != case.code or state != ("failed" if case.code else "done"):
+        mismatches.append("status")
+    try:
+        logs = invoke([command[0], "logs", job_id])
+        if logs.returncode:
+            mismatches.append("logs")
+        else:
+            for stream in ("stdout", "stderr"):
+                if getattr(logs, stream) != getattr(case, stream) or job.get(stream + "_dropped", 0):
+                    mismatches.append(stream)
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        mismatches.append("logs")
+    row["mismatches"] = mismatches
+    return row
+
+
+def summarize(provider, planned, rows):
+    completed = [r for r in rows if "mismatches" in r]
+    passed = sum(not r["mismatches"] for r in completed)
+    usage = {}
+    for key in TOKENS:
+        values = [r["usage"][key] for r in rows if key in r["usage"]]
+        usage[key] = {"reported": len(values), "total": sum(values) if values else None}
+    reported = sum({"input_tokens","output_tokens"} <= r["usage"].keys() for r in rows)
+    usage["status"] = ("reported" if reported == len(rows) else "partial" if any(r["usage"] for r in rows) else
+                       "no_model_invocation" if provider in DIRECT else "unavailable")
+    times = [r["elapsed_ms"] for r in completed]
+    return {"provider": provider, "planned": planned, "attempted": len(rows),
+            "completed": len(completed), "passed": passed,
+            "accuracy": passed / len(rows) if rows else None,
+            "completed_accuracy": passed / len(completed) if completed else None,
+            "median_elapsed_ms": statistics.median(times) if times else None,
+            "usage": usage, "results": rows}
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("binary", help="path to stratopass")
+    parser.add_argument("--provider", choices=DIRECT + ("codex-agent", "claude"), required=True)
+    parser.add_argument("-w", "--workspace")
+    parser.add_argument("--limit", type=int, choices=range(1, 11), default=10, help="cases per repeat")
+    parser.add_argument("--repeat", type=int, default=1)
+    args = parser.parse_args()
+    if args.repeat < 1:
+        parser.error("--repeat must be positive")
+    command = [args.binary, "run", "--json", "--provider", args.provider, "--timeout", "120", "--tail", "512"]
+    if args.workspace:
+        command += ["-w", args.workspace]
+    rows = []
+    planned = args.limit * args.repeat
+    with tempfile.TemporaryDirectory() as directory:
+        suite = cases(Path(directory) / "tiny script.sh")[:args.limit]
+        for i in range(planned):
+            row = run_case(command, suite[i % args.limit], 1 + i // args.limit)
+            rows.append(row)
+            if "mismatches" not in row or "logs" in row["mismatches"]:
+                break
+    report = summarize(args.provider, planned, rows)
+    print(json.dumps(report, separators=(",", ":")))
+    return 0 if report["passed"] == planned else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

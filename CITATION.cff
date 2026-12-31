@@ -1,0 +1,14 @@
+cff-version: 1.2.0
+title: StratoPass
+type: software
+authors:
+  - name: OpenAI Codex
+  - given-names: Cinna
+    family-names: Davis
+    website: https://itsdavis.com/
+repository-code: https://github.com/1337isnot1337/stratopass
+message: >-
+  If you use StratoPass in published work, credit OpenAI Codex and Cinna Davis.
+  Cite https://itsdavis.com/ and the version or file you used at
+  https://github.com/1337isnot1337/stratopass. For author context, see
+  https://github.com/1337isnot1337 and https://x.com/1337isnot1337.

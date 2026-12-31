@@ -1,0 +1,264 @@
+#include "sf.hpp"
+
+#include <algorithm>
+#include <cerrno>
+#include <chrono>
+#include <cstdio>
+#include <cstdlib>
+#include <iterator>
+#include <string_view>
+#include <sys/stat.h>
+#include <thread>
+#include <unistd.h>
+#include <utility>
+
+namespace sf {
+using namespace std::chrono_literals;
+namespace {
+using Clock = std::chrono::steady_clock;
+
+std::string conversation_id(std::string id) {
+    // /resume in the TUI accepts prefixes. Batch jobs must pin the whole ID.
+    if (id.size() != 36) return {};
+    for (size_t i = 0; i < id.size(); ++i) {
+        char& c = id[i];
+        if (c >= 'A' && c <= 'F') c = static_cast<char>(c + ('a' - 'A'));
+        const bool dash = i == 8 || i == 13 || i == 18 || i == 23;
+        if (dash ? c != '-' : !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))) return {};
+    }
+    return id;
+}
+
+// Keep the launcher directory stable for installations that require workspace
+// trust. Neither job data nor the tmux socket belongs in this directory.
+fs::path launcher(const Job& job) {
+    auto dir = fs::absolute(job.dir).parent_path().parent_path() / "gemini-workspace";
+    if (::mkdir(dir.c_str(), 0700) && errno != EEXIST)
+        throw std::runtime_error("Cannot create the Gemini launcher directory");
+    struct stat st{};
+    if (::lstat(dir.c_str(), &st) || !S_ISDIR(st.st_mode) || st.st_uid != ::geteuid()
+        || (st.st_mode & 0077) || !fs::is_empty(dir))
+        throw std::runtime_error("Gemini requires a private empty directory at " + dir.string());
+    return dir;
+}
+
+Proc client(const fs::path& dir) {
+    Proc p;
+    p.cwd = dir;
+    p.timeout = 8;
+    p.environment = {{"TERM", "xterm-256color"}, {"AGY_CLI_DISABLE_AUTO_UPDATE", "true"},
+                     {"PWD", dir.string()}};
+    // Retain the CLI's own sign-in and keyring, never forward unrelated API
+    // keys, shell startup overrides or a parent tmux server to the new session.
+    static constexpr std::string_view keep[] = {
+        "PATH", "HOME", "USER", "LOGNAME", "LANG", "LC_CTYPE", "LC_ALL",
+        "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME",
+        "XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS"
+    };
+    for (char** e = environ; *e; ++e) {
+        std::string_view entry(*e);
+        auto name = entry.substr(0, entry.find('='));
+        if (std::find(std::begin(keep), std::end(keep), name) == std::end(keep))
+            p.unset.emplace_back(name);
+    }
+    return p;
+}
+
+class Terminal {
+    Proc base;
+    fs::path temp;
+public:
+    explicit Terminal(Proc p) : base(std::move(p)) {
+        char path[] = "/tmp/stratopass-XXXXXX";
+        if (!::mkdtemp(path)) throw std::runtime_error("Cannot create a private tmux directory");
+        temp = path;
+        base.args = {"tmux", "-u", "-f", "/dev/null", "-S", (temp / "socket").string()};
+    }
+    ~Terminal() {
+        try { call({"kill-server"}); } catch (...) {}
+        std::error_code ec;
+        fs::remove(temp / "socket", ec);
+        fs::remove(temp / "socket.lock", ec);
+        fs::remove(temp, ec);
+    }
+    std::string call(const Args& args, const std::string& input = {}) const {
+        Proc p = base;
+        p.args.insert(p.args.end(), args.begin(), args.end());
+        p.input = input;
+        auto r = execute(p);
+        if (r.code != 0 || r.timed_out || r.truncated)
+            throw std::runtime_error("Gemini terminal unavailable. Check tmux and agy sign-in");
+        return r.out;
+    }
+    std::string screen() const { return call({"capture-pane", "-p", "-J"}); }
+    const fs::path& directory() const { return base.cwd; }
+    bool idle(const std::string& id) const {
+        auto title = call({"display-message", "-p", "#{pane_title}"});
+        title.resize(title.find_last_not_of(" \t\r\n") + 1);
+        return title == "stratopass idle " + id;
+    }
+};
+
+// agy's default title is optional and user-configurable. Request only
+// state + the active UUID for this process, with no persistent config edit.
+// The command is fixed. Neither the job nor user input enters this script.
+std::string title_settings() {
+    constexpr auto command =
+        R"(python3 -I -S -c 'import json,sys;d=json.load(sys.stdin);print("stratopass",d.get("agent_state") if not d.get("pending_input_count") else "busy",d.get("conversation_id"))')";
+    return json{{"title", {{"type", "command"}, {"enabled", true}, {"command", command}}}}.dump();
+}
+
+// Ignore old shell activation hints in the transcript.
+std::string_view footer(std::string_view text) {
+    text = text.substr(0, text.find_last_not_of(" \t\r\n") + 1);
+    size_t line = text.size();
+    for (int i = 0; i < 5; ++i) {
+        line = text.rfind('\n', line - 1);
+        if (line == text.npos || line == 0) return text;
+    }
+    return text.substr(line + 1);
+}
+
+bool ready(const Terminal& terminal, bool bash, const std::string& id, std::string_view paste) {
+    auto view = terminal.screen();
+    if (view.find("Do you trust") != std::string::npos ||
+        view.find("Allow once") != std::string::npos ||
+        view.find("Always allow") != std::string::npos)
+        throw std::runtime_error("Review Gemini workspace trust or approval manually in "
+                                 + terminal.directory().string());
+    if (view.find("Conversation Not Opened") != std::string::npos ||
+        view.find("is a local conversation") != std::string::npos ||
+        view.find("send a message first") != std::string::npos ||
+        view.find("Send a message first") != std::string::npos)
+        throw std::runtime_error("Gemini requires an existing remote conversation with a completed first message");
+    if (view.find("Loading conversation") != std::string::npos || !terminal.idle(id))
+        return false;
+    auto status = footer(view);
+    const bool active = status.find("activated bash mode") != status.npos;
+    if (!bash) return !active && view.find("remote workspace") != view.npos;
+    if (!active) return false;
+    if (paste.empty() || status.find(paste) != status.npos) return true;
+    // The wrapper is printable ASCII on one line, so bytes == characters.
+    // A lost or incomplete paste must never produce an Enter keystroke.
+    auto start = status.rfind("[Pasted text #");
+    if (start == status.npos) return false;
+    auto label = status.substr(start + std::string_view("[Pasted text #").size());
+    auto end = label.find_first_not_of("0123456789");
+    return end != 0 && end != label.npos &&
+           label.substr(end).starts_with(" " + std::to_string(paste.size()) + " chars]");
+}
+
+// -J joins tmux soft wraps. agy may still hard-wrap a JSON string with
+// indentation, a border or a continuation marker. Strip only line edges,
+// never arbitrary characters inside a value. import_receipt verifies both hashes.
+std::string unwrap(std::string_view screen) {
+    std::string text;
+    text.reserve(screen.size());
+    while (!screen.empty()) {
+        auto nl = screen.find('\n');
+        auto line = screen.substr(0, nl);
+        line = line.substr(0, line.find_last_not_of(" \t\r") + 1);
+        if (line.ends_with("│")) line.remove_suffix(3);
+        line = line.substr(0, line.find_last_not_of(" \t\r") + 1);
+        while (!line.empty()) {
+            if (line.starts_with("│") || line.starts_with("⎿")) line.remove_prefix(3);
+            else if (line.starts_with("\xc2\xa0")) line.remove_prefix(2);
+            else if (line.front() == ' ' || line.front() == '\t') line.remove_prefix(1);
+            else break;
+        }
+        text.append(line);
+        if (nl == screen.npos) break;
+        screen.remove_prefix(nl + 1);
+    }
+    return text;
+}
+} // namespace
+
+Outcome run_gemini(const Job& job, const Save& save) {
+    bool submitted = false;
+    auto cancelled = [&] { return fs::exists(job.dir / "cancel"); };
+    const Outcome stopped{"cancelled", 130, "Cancelled before Gemini submission"};
+    try {
+        if (cancelled()) return stopped;
+        const auto agy = job.bin.empty() ? "agy" : job.bin;
+        const auto id = conversation_id(job.workspace);
+        if (id.empty())
+            throw std::runtime_error("Set --workspace to a full Gemini remote conversation UUID. "
+                                     "Start agy --remote-agent and send one message first");
+        // tmux interprets a trailing semicolon as a command separator even
+        // when new-session receives an argument vector directly.
+        if (agy.ends_with(';') || agy.starts_with('-'))
+            throw std::runtime_error("Invalid Gemini executable");
+        auto command = remote_command(job);
+        if (command.empty() || std::any_of(command.begin(), command.end(),
+                [](unsigned char c) { return c < 32 || c > 126; }))
+            throw std::runtime_error("Gemini requires a single printable command");
+        // The remote Python -c argument must fit Linux's per-argument limit.
+        if (command.size() >= 128 * 1024)
+            throw std::runtime_error("Gemini command too large. Use a smaller script");
+
+        auto dir = launcher(job);
+        auto p = client(dir);
+        p.args = {agy, "--version"};
+        auto version = execute(p);
+        int major, minor, patch;
+        char extra;
+        // Before 1.6.4 shell mode could execute a collapsed paste's literal label.
+        if (version.code || std::sscanf(version.out.c_str(), "%5d.%5d.%5d %c", &major, &minor, &patch, &extra) != 3
+            || major < 1 || (major == 1 && (minor < 6 || (minor == 6 && patch < 4))))
+            throw std::runtime_error("Gemini remote Bash requires Antigravity CLI 1.6.4 or newer");
+
+        Terminal terminal(std::move(p));
+        terminal.call({"new-session", "-d", "-x", "4096", "-y", "80",
+                       agy, "--settings", title_settings(), "--remote-agent", "--resume", id});
+        auto wait_ready = [&](bool bash, auto duration, std::string_view paste = {}) {
+            auto until = Clock::now() + duration;
+            while (Clock::now() < until && !cancelled()) {
+                if (ready(terminal, bash, id, paste)) return true;
+                std::this_thread::sleep_for(300ms);
+            }
+            return false;
+        };
+        if (!wait_ready(false, 55s))
+            throw std::runtime_error("Check local python3, agy --remote-agent --resume and workspace trust in "
+                                     + dir.string());
+        terminal.call({"send-keys", "-l", "!"});
+        if (!wait_ready(true, 5s))
+            throw std::runtime_error("Gemini did not confirm remote Bash mode");
+
+        // Keep the payload off the local process command line. No newline,
+        // model prompt, approval key or local shell fallback.
+        terminal.call({"load-buffer", "-"}, command);
+        terminal.call({"paste-buffer", "-p", "-d"});
+        if (!wait_ready(true, 4s, command))
+            throw std::runtime_error("Could not verify the complete Gemini Bash paste");
+        save({{"state", "submitting"}});
+        if (cancelled()) return stopped;
+        submitted = true;
+        terminal.call({"send-keys", "Enter"});
+        save({{"state", "running"}});
+
+        auto until = Clock::now() + std::chrono::seconds(job.timeout) + 45s;
+        bool expanded = false;
+        const auto marker = "{\"job\":\"" + job.id + "\"";
+        while (Clock::now() < until && !cancelled()) {
+            std::this_thread::sleep_for(1s);
+            auto view = unwrap(terminal.screen());
+            const bool can_expand = view.find("ctrl+o to expand") != std::string::npos;
+            if (auto pos = view.find(marker); pos != std::string::npos) {
+                if (auto receipt = find_receipt(view.substr(pos), job.id)) return import_receipt(job, *receipt);
+            }
+            if (!expanded && can_expand && terminal.idle(id)) {
+                terminal.call({"send-keys", "C-o"});
+                expanded = true;
+            }
+        }
+        return {"unknown", {}, "Gemini disconnected without a verified receipt. Check the remote session before retrying"};
+    } catch (const std::exception& e) {
+        if (submitted) return {"unknown", {}, "Gemini submission unconfirmed. Check the remote session before retrying"};
+        std::error_code ec;
+        if (fs::exists(job.dir / "cancel", ec)) return stopped;
+        return {"blocked", {}, e.what()};
+    }
+}
+} // namespace sf

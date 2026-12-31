@@ -1,0 +1,101 @@
+"""Offline Raft integration. Pass the compiled CLI as argv[1]."""
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+
+
+cli = Path(sys.argv[1]).resolve()
+box = "build:" + "ab" * 16
+args = ["", "two words", "$HOME", "$(echo expanded)", "*", "a'b", "a\nb", "--provider"]
+program = r"""
+import os, sys
+with open(sys.argv[1], "a") as runs:
+    print(os.environ.get("ON_RAFT", "local"), file=runs)
+sys.stdout.buffer.write(b"\0".join(map(os.fsencode, sys.argv[3:])))
+sys.stderr.buffer.write(b"err\0\n")
+sys.exit(int(sys.argv[2]))
+"""
+fake = r'''#!/usr/bin/env python3
+import json, os, signal, subprocess, sys
+from pathlib import Path
+
+root = Path(__file__).parent
+mode = os.environ["MODE"]
+box = os.environ["BOX"]
+args = sys.argv[1:]
+with (root / "trace").open("a") as trace:
+    print(json.dumps(args), file=trace)
+if args == ["info", box]:
+    if mode == "missing":
+        sys.exit(1)
+    # Also reject a contradictory reachable probe for a box still being created.
+    phase = "creating" if mode in ("creating", "inconsistent") else "ready"
+    health = {"creating": "unavailable", "expired": "unavailable", "probe-error": "unknown"}
+    print(json.dumps(dict(box="other:" + "ab" * 16 if mode == "mismatch" else box,
+                          provider="local" if mode == "other" else "cloudssh",
+                          phase=phase, health=dict(status=health.get(mode, "reachable")))))
+    sys.exit(0)
+assert len(args) == 6 and args[:5] == ["exec", box, "--", "sh", "-c"]
+receipt = json.loads(subprocess.check_output(args[3:], env=dict(os.environ, ON_RAFT="yes")))
+if mode == "interrupted":
+    os.kill(os.getpid(), signal.SIGTERM)
+if mode == "corrupt":
+    receipt["stdout_sha256"] = "0" * 64
+if mode != "lost":
+    print(json.dumps(receipt))
+# A transport failure invalidates even a complete-looking receipt.
+sys.exit(255 if mode == "disconnect" else 0)
+'''
+
+
+def check(mode, state, *, target=box, code=0):
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        store = root / "state"
+        runs = root / "runs"
+        trace = root / "trace"
+        trace.touch()
+        (root / "raft").write_text(fake)
+        (root / "raft").chmod(0o700)
+        (root / "python3").symlink_to(sys.executable)
+        (root / "sh").symlink_to("/bin/sh")
+        env = dict(HOME=tmp, PATH=tmp, STRATO_STATE=str(store), MODE=mode, BOX=box)
+
+        def invoke(*command):
+            return subprocess.run([cli, *command], cwd=root, env=env, timeout=10,
+                                  stdin=subprocess.DEVNULL, capture_output=True)
+
+        result = invoke("run", "--provider", "raft", "-w", target, "--",
+                        sys.executable, "-c", program, runs, str(code), *args)
+        listing = invoke("list", "--json")
+        assert listing.returncode == 0, listing
+        [job] = json.loads(listing.stdout)
+        assert (job["provider"], job["state"]) == ("raft", state), (mode, job, result)
+        calls = [json.loads(line) for line in trace.read_text().splitlines()]
+        if state == "blocked":
+            assert calls == ([["info", box]] if target == box else []), calls
+            assert result.returncode != 0 and not runs.exists(), result
+            return
+        info, execute = calls
+        assert info == ["info", box] and execute[:-1] == ["exec", box, "--", "sh", "-c"], calls
+        assert runs.read_text().splitlines() == ["yes"], mode
+        if state == "unknown":
+            assert result.returncode != 0 and not list(store.rglob("receipt.json")), result
+            return
+        assert result.returncode == code, result
+        [receipt] = store.rglob("receipt.json")
+        assert receipt.with_name("stdout").read_bytes() == b"\0".join(map(os.fsencode, args))
+        assert receipt.with_name("stderr").read_bytes() == b"err\0\n"
+
+
+for target in ("build", box[:-1], box.upper(), "-" + box):
+    check("invalid", "blocked", target=target)
+for mode in ("missing", "mismatch", "other", "creating", "expired", "probe-error", "inconsistent"):
+    check(mode, "blocked")
+for mode in ("interrupted", "disconnect", "lost", "corrupt"):
+    check(mode, "unknown")
+check("normal", "done")
+check("normal", "failed", code=7)
