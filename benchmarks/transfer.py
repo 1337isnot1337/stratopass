@@ -1,8 +1,11 @@
-"""Compare 16 MiB SSH pushes offline on Linux.
+"""Compare 16 MiB SSH pushes offline on Linux against v0.3.1.
 
-Wall time includes the streaming Python receiver. It reads the native CLI's
-VmHWM just before acknowledging the push, excluding its own memory and any
-later CLI allocations. Discard one warmup per binary and alternate order.
+Wall time and user plus system CPU time include the streaming Python receiver.
+Before acknowledging the push, the receiver samples the native CLI's VmHWM
+and rchar, excluding the receiver itself and later CLI work. Logical reads
+include startup, configuration and all passes over the source, even cached
+reads. They do not measure physical disk traffic. Missing rchar reports null.
+Discard one warmup per binary and alternate order.
 Fail after JSON output if the candidate's median peak RSS exceeds both
 32,768 KiB and 80% of the baseline. With --account, skip this check since
 only the candidate uses a temporary SSH account. Account creation is outside
@@ -46,8 +49,13 @@ if size != int(os.environ["SIZE"]) or actual != claimed or actual != os.environ[
 pid = os.getppid()
 with open(f"/proc/{pid}/status") as status:
     _, rss, unit = next(line.split() for line in status if line.startswith("VmHWM:"))
+try:
+    with open(f"/proc/{pid}/io") as counters:
+        rchar = int(dict(line.split(": ") for line in counters)["rchar"])
+except (OSError, KeyError, ValueError):
+    rchar = "-"
 with open(os.environ["METRICS"], "x") as metrics:
-    print(pid, rss, unit, file=metrics)
+    print(pid, rss, unit, rchar, file=metrics)
 sys.stdout.buffer.write(actual)
 '''
 
@@ -74,23 +82,29 @@ def environment(root, account):
 
 
 def sample(binary, root, expected, account=False):
+    import resource
+
     metrics = root / "metrics"
     env = environment(root, account)
     env.update(DEST=DEST, SIZE=str(SIZE), EXPECTED=expected, METRICS=str(metrics))
     target = ["--account", "fixture"] if account else ["-w", "transfer.invalid"]
     args = [binary, "push", *target, "source.bin", DEST]
+    # Samples run serially. Only the CLI and its receiver exit in this interval.
+    before = resource.getrusage(resource.RUSAGE_CHILDREN)
     start = time.perf_counter()
     with subprocess.Popen(args, cwd=root, env=env, stdin=subprocess.DEVNULL,
                           stdout=subprocess.PIPE, stderr=subprocess.PIPE) as cli:
         out, err = cli.communicate()
     elapsed = (time.perf_counter() - start) * 1000
+    after = resource.getrusage(resource.RUSAGE_CHILDREN)
+    cpu = (after.ru_utime - before.ru_utime + after.ru_stime - before.ru_stime) * 1000
     if cli.returncode or err or out != (expected + "\n").encode():
         raise ValueError("unexpected push result")
-    pid, rss, unit = metrics.read_text().split()
+    pid, rss, unit, rchar = metrics.read_text().split()
     metrics.unlink()
     if int(pid) != cli.pid or unit != "kB" or int(rss) <= 0:
         raise ValueError("invalid native CLI high-water mark")
-    return elapsed, int(rss)
+    return elapsed, int(rss), cpu, None if rchar == "-" else int(rchar)
 
 
 def compare(baseline, candidate, account=False):
@@ -112,9 +126,11 @@ def compare(baseline, candidate, account=False):
                     runs[name].append(result)
     report = dict(operation="push", transport="mock_ssh", samples=SAMPLES, file_bytes=SIZE)
     for name, rows in runs.items():
-        wall, rss = zip(*rows)
+        wall, rss, cpu, reads = zip(*rows)
         report[name] = dict(target_mode=modes[name], median_wall_ms=round(median(wall), 3),
-                            peak_rss_kib=max(rss), median_peak_rss_kib=median(rss))
+                            peak_rss_kib=max(rss), median_peak_rss_kib=median(rss),
+                            median_cpu_ms=round(median(cpu), 3),
+                            median_cli_rchar_bytes=median(reads) if None not in reads else None)
     return report
 
 

@@ -1,8 +1,9 @@
 """Compare v0.3.1 and candidate stdin receipt collection offline on Linux.
 
 GNU time measures CLI peak RSS and minor page faults without Python's RSS
-floor. Wall time includes the launcher and stdin transfer. Discard one warmup
-per binary and alternate order. Only correctness failures stop the comparison.
+floor. Wall time includes the launcher and stdin transfer. Alternate binaries
+for legacy receipts, then measure compact Claude receipts on the candidate
+alone. Discard one warmup per case. Only correctness failures stop the comparison.
 
 median_rchar_bytes measures logical bytes read and median_read_calls counts
 read calls (Linux rchar and syscr). Both include GNU time, the CLI reading
@@ -46,14 +47,23 @@ def receipt():
     return (json.dumps(data) + "\n").encode()
 
 
-def sample(binary, payload):
+def compact_receipt():
+    data = dict(job=JOB, exit=0,
+                o=b64encode(STREAMS["stdout"]).decode("ascii"), od=DROPPED["stdout_dropped"],
+                e=b64encode(STREAMS["stderr"]).decode("ascii"), ed=DROPPED["stderr_dropped"])
+    fields = "\n".join(str(data[k]) for k in ("job", "exit", "o", "od", "e", "ed"))
+    data["h"] = b64encode(sha256(fields.encode("ascii")).digest()).decode("ascii")
+    return (json.dumps(data, separators=(",", ":")) + "\n").encode("ascii")
+
+
+def sample(binary, payload, provider="codex-agent"):
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
         job = root / "jobs" / JOB
         job.parent.mkdir(mode=0o700)
         job.mkdir(mode=0o700)
         meta = job / "meta.json"
-        initial = dict(id=JOB, provider="codex-agent", mode="agent", state="unknown", exit=None, tail=4)
+        initial = dict(id=JOB, provider=provider, mode="agent", state="unknown", exit=None, tail=4)
         meta.write_text(json.dumps(initial))
         env = dict(HOME=tmp, PATH=tmp, STRATO_STATE=tmp)
         metrics = root / "metrics"
@@ -88,6 +98,15 @@ def sample(binary, payload):
         return elapsed, rss, faults, read_bytes, read_calls
 
 
+def summarize(name, rows):
+    wall, rss, faults, read_bytes, read_calls = zip(*rows)
+    return dict(binary=name, median_wall_ms=round(median(wall), 3),
+                peak_rss_kib=max(rss), median_peak_rss_kib=median(rss),
+                median_minor_faults=median(faults),
+                median_rchar_bytes=median(read_bytes) if None not in read_bytes else None,
+                median_read_calls=median(read_calls) if None not in read_calls else None)
+
+
 def compare(baseline, candidate):
     payload = receipt()
     paths = {"baseline": baseline, "candidate": candidate}
@@ -99,12 +118,13 @@ def compare(baseline, candidate):
                 runs[name].append(result)
     report = dict(samples=SAMPLES, receipt_bytes=len(payload))
     for name, rows in runs.items():
-        wall, rss, faults, read_bytes, read_calls = zip(*rows)
-        report[name] = dict(binary=name, median_wall_ms=round(median(wall), 3),
-                            peak_rss_kib=max(rss), median_peak_rss_kib=median(rss),
-                            median_minor_faults=median(faults),
-                            median_rchar_bytes=median(read_bytes) if None not in read_bytes else None,
-                            median_read_calls=median(read_calls) if None not in read_calls else None)
+        report[name] = summarize(name, rows)
+
+    compact = compact_receipt()
+    sample(candidate, compact, "claude")  # Warmup.
+    rows = [sample(candidate, compact, "claude") for _ in range(SAMPLES)]
+    report["candidate_claude_compact"] = dict(provider="claude", receipt_bytes=len(compact),
+                                              **summarize("candidate", rows))
     return report
 
 

@@ -1,6 +1,11 @@
 """Compare 16 MiB SSH pulls offline on Linux against v0.3.1.
 
-Wall and CPU time cover CLI launch through exit, including the mock SSH sender.
+Wall time, wait4 user and system CPU totals and Linux logical I/O cover the
+CLI and its mock SSH sender through exit, including final publication.
+The rchar and wchar counters include startup, file and pipe I/O, so the same
+payload can count more than once. Report null if a counter is unavailable
+in any measured trial. These counters are informational only.
+
 After flushing the last payload bytes and before exiting, the sender samples
 the parent CLI's VmHWM. This excludes sender memory and later CLI allocations.
 Fixture generation and verification are untimed. Discard one warmup per binary.
@@ -60,6 +65,15 @@ def fixture(root):
     return digest.hexdigest()
 
 
+def io_snapshot():
+    try:
+        data = Path("/proc/self/io").read_bytes()
+        fields = dict(line.split(b": ") for line in data.splitlines())
+        return int(fields[b"rchar"]), int(fields[b"wchar"]), len(data)
+    except (OSError, KeyError, ValueError):
+        return None, None, 0
+
+
 def sample(binary, root, expected):
     dest = root / "download.bin"
     metrics = root / "metrics"
@@ -73,8 +87,15 @@ def sample(binary, root, expected):
                    (os.POSIX_SPAWN_DUP2, err.fileno(), 2)]
         start = time.perf_counter()
         pid = os.posix_spawn(args[0], args, env, file_actions=actions)
-        _, status, usage = os.wait4(pid, 0)
+        os.waitid(os.P_PID, pid, os.WEXITED | os.WNOWAIT)
         wall = (time.perf_counter() - start) * 1000
+        # Linux adds child I/O to our counters at reap. Subtract the bytes
+        # read by the first snapshot itself and keep verification outside.
+        r0, w0, overhead = io_snapshot()
+        _, status, usage = os.wait4(pid, 0)
+        r1, w1, _ = io_snapshot()
+        reads = r1 - r0 - overhead if r0 is not None and r1 is not None else None
+        writes = w1 - w0 if w0 is not None and w1 is not None else None
         cpu = (usage.ru_utime + usage.ru_stime) * 1000
         out.seek(0)
         reply = (expected + "\n").encode()
@@ -94,7 +115,7 @@ def sample(binary, root, expected):
     if digest.hexdigest() != expected:
         raise ValueError("incorrect download digest")
     dest.unlink()
-    return wall, cpu, int(rss)
+    return wall, cpu, int(rss), reads, writes
 
 
 def compare(baseline, candidate):
@@ -110,9 +131,11 @@ def compare(baseline, candidate):
                     runs[name].append(result)
     report = dict(operation="pull", transport="mock_ssh", samples=SAMPLES, file_bytes=SIZE)
     for name, rows in runs.items():
-        wall, cpu, rss = zip(*rows)
+        wall, cpu, rss, reads, writes = zip(*rows)
         report[name] = dict(median_wall_ms=round(median(wall), 3), median_cpu_ms=round(median(cpu), 3),
-                            peak_rss_kib=max(rss), median_peak_rss_kib=median(rss))
+                            peak_rss_kib=max(rss), median_peak_rss_kib=median(rss),
+                            median_cli_rchar_bytes=median(reads) if None not in reads else None,
+                            median_cli_wchar_bytes=median(writes) if None not in writes else None)
     return report
 
 

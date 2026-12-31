@@ -43,6 +43,8 @@ def report(provider, limit, responses, *, repeat=1, success=False, names=(), cap
             if capture is not None:
                 option = "--capture" if provider in ("codex", "ssh") else "--tail"
                 assert args[args.index(option) + 1] == str(capture), args
+            if names == ("both-streams-2300",):
+                assert args[-2:] == ["--script", "-"] and call.kwargs["input"], args
             job_id = json.loads(response.stdout)["id"]
         else:
             assert args == ["fake-stratopass", "logs", job_id]
@@ -144,3 +146,30 @@ for wrong in (True, None, 0, 2):
         job("g", stdout_dropped=3, stderr_dropped=wrong), logs(b"\n", b"\0"),
     ], names=("binary",), capture=1)
     assert bad["results"][0]["mismatches"] == ["stderr"]
+
+
+def check_both_streams(streams, counts, mismatches):
+    result = report("gemini", 1, [job("h", 23, **counts), logs(**streams)],
+                    names=("both-streams-2300",), capture=2300, success=not mismatches)
+    [row] = result["results"]
+    assert result["capture_bytes_per_stream"] == 2300
+    assert row["case"] == "both-streams-2300" and row["exit"] == 23, row
+    assert row["mismatches"] == mismatches, row
+
+
+# Equal retained lengths hide different original lengths and opposite byte orders.
+binary = bytes(range(256))
+tails = dict(stdout=(binary * 12)[-2300:], stderr=(binary[::-1] * 10)[-2300:])
+drops = dict(stdout_dropped=772, stderr_dropped=260)
+check_both_streams(tails, drops, [])
+for stream, data in tails.items():
+    corrupt = bytearray(data)
+    corrupt[len(data) // 2] ^= 1
+    check_both_streams({**tails, stream: bytes(corrupt)}, drops, [stream])
+
+    key = stream + "_dropped"
+    missing = drops.copy()
+    count = missing.pop(key)
+    check_both_streams(tails, missing, [stream])
+    for wrong in (count + 1, -1, None, True, str(count), float(count)):
+        check_both_streams(tails, {**drops, key: wrong}, [stream])

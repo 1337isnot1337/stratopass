@@ -118,10 +118,13 @@ def run_case(command, case, iteration, account=None, provider=None, capture=None
         if logs.returncode:
             mismatches.append("logs")
         else:
+            # Full-stream jobs may omit counts. Requested or reported capture
+            # needs both integers, even when the entire output fits.
+            require_counts = capture is not None or job.get("capture") is True
             for stream in ("stdout", "stderr"):
                 expected = getattr(case, stream)
                 dropped = max(0, len(expected) - capture) if capture is not None else 0
-                observed = job.get(stream + "_dropped", 0 if capture is None else None)
+                observed = job.get(stream + "_dropped", None if require_counts else 0)
                 if (type(observed) is not int or observed != dropped or
                         getattr(logs, stream) != expected[dropped:]):
                     mismatches.append(stream)

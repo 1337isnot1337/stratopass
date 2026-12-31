@@ -142,6 +142,8 @@ def sample(binary, capture):
         if bounded and 100 * (request + response) >= sum(SIZES.values()):
             raise BenchmarkError("capture must reduce traffic by more than 99% including its request")
         state_bytes = sum(p.stat().st_size for p in state.rglob("*") if p.is_file())
+        if bounded and state_bytes > stored + 65536:
+            raise BenchmarkError("bounded job retained over 64 KiB beyond the requested logs")
         counts = dict(wire, request_bytes=request, response_bytes=response, wire_bytes=request + response,
                       log_bytes=stored, state_bytes=state_bytes,
                       stdout_dropped=job.get("stdout_dropped", 0), stderr_dropped=job.get("stderr_dropped", 0))
