@@ -17,7 +17,8 @@ if seconds > 86400:
     sys.exit(98)
 
 try:
-    child = subprocess.Popen(sys.argv[5:], start_new_session=True)
+    # Match GNU timeout, which preserves the script reader’s acknowledgment fd.
+    child = subprocess.Popen(sys.argv[5:], start_new_session=True, close_fds=False)
 except FileNotFoundError:
     sys.exit(127)
 except OSError:

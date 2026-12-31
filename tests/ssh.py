@@ -119,9 +119,9 @@ def check(argv, *, host="build", script=None, cwd=None, code=0, disconnect=None,
         listing = subprocess.run([cli, "list", "--json"], cwd=root, env=env,
                                  capture_output=True, check=True, timeout=5)
         [job] = json.loads(listing.stdout)
-        state = "unknown" if disconnect else "failed" if code else "done"
+        state = "unknown" if disconnect or truncate else "failed" if code else "done"
         assert job["state"] == state, job
-        assert job["exit"] == (None if disconnect else code), job
+        assert job["exit"] == (None if disconnect or truncate else code), job
         [out] = store.rglob("stdout")
         assert out.read_bytes() == stdout, result
         assert out.with_name("stderr").read_bytes() == stderr, result
@@ -179,6 +179,9 @@ check([], script="cat\nprintf '%s' reached\n", stdout=b"reached")
 check([], stdin=b"read line && exit 99\nprintf '%s' reached\n", stdout=b"reached")
 # A clean EOF after a complete command must fail before that command creates the marker.
 check([], stdin=b"printf partial > injected\nexit 0\n", truncate=True, code=125)
+for code in (125, 254, 255):
+    check([], stdin=f"printf .; printf err >&2; exit {code}".encode(), code=code,
+          stdout=b".", stderr=b"err")
 # Keep large scripts off the command line and literal here-doc contents intact.
 check(args, script="#" * (160 * 1024) + """
 cat <<'LITERAL'

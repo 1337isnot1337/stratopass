@@ -21,10 +21,21 @@ namespace {
 // identical suffix) survives. A missing record is an inconclusive result.
 // A subshell restores the program's stderr without loading a second /bin/sh.
 // The waiting shell sends its own signal diagnostics to /dev/null.
-constexpr auto wrapper = R"sh(exec 3>&2 2>/dev/null
+constexpr auto invoke = R"sh(exec 3>&2 2>/dev/null
 (exec 2>&3 3>&-; exec "$@")
 rc=$?
-case "$rc" in
+)sh";
+
+// Only the script reader can write to fd 5. Confirm that it received all
+// bytes before interpreting the exit code, including an intentional 125.
+// Redirect stdout back to the client before timeout or the script can run.
+constexpr auto invoke_script = R"sh(exec 3>&2 4>&1 2>/dev/null
+ready=$(exec 5>&1 1>&4 4>&- 2>&3 3>&-; exec "$@")
+rc=$?
+[ "$ready" = . ] || exit 255
+)sh";
+
+constexpr auto finish = R"sh(case "$rc" in
     254|255) printf "stratopass-status=%s" "$rc" >&3 && exit 254; exit 255 ;;
 esac
 exit "$rc")sh";
@@ -187,14 +198,21 @@ Outcome run_ssh(const Job &j, const Save &save) {
             // SSH joins remote arguments. Cache only the constant, quoted prefixes
             // and leave cwd handling off the wire when no directory was requested.
             remote.reserve(256);
+            const auto prefix = [](bool script, bool cwd) {
+                std::string wrapper;
+                if (cwd) wrapper = "CDPATH= cd -P -- \"$1\" || exit 126\nshift\n";
+                wrapper += script ? invoke_script : invoke;
+                wrapper += finish;
+                return "exec " + shell_join({"/bin/sh", "-c", wrapper, "stratopass"});
+            };
             if (j.cwd.empty()) {
-                static const auto prefix = "exec " + shell_join({"/bin/sh", "-c", wrapper, "stratopass"});
-                remote += prefix;
+                static const auto program = prefix(false, false);
+                static const auto script = prefix(true, false);
+                remote += j.script.empty() ? program : script;
             } else {
-                static const auto prefix = "exec " + shell_join({
-                    "/bin/sh", "-c", std::string("CDPATH= cd -P -- \"$1\" || exit 126\nshift\n") + wrapper,
-                    "stratopass"});
-                remote += prefix;
+                static const auto program = prefix(false, true);
+                static const auto script = prefix(true, true);
+                remote += j.script.empty() ? program : script;
                 remote += ' ';
                 append_quoted(remote, j.cwd);
             }
@@ -215,6 +233,8 @@ case "$1" in *.) ;; *) exit 125 ;; esac
                 remote += std::to_string(body.size() + 1);
                 remote += R"sh( ]) || exit 125
 exec </dev/null
+printf . >&5 || exit 125
+exec 5>&-
 eval "shift
 ${1%.}"' '/bin/sh')sh";
             }
