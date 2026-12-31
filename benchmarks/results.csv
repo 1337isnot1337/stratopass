@@ -72,3 +72,15 @@ cf66ec0,gemini,ascii,blocked,,55265.09,false
 cf66ec0,gemini,ascii,done,0,10161.53,true
 cf66ec0,gemini,binary,done,0,8321.72,true
 cf66ec0,gemini,nonzero,failed,23,8260.0,true
+849bfb3,codex-agent,argv,done,0,49045.79,true
+849bfb3,codex-agent,script,done,0,40984.48,true
+849bfb3,gemini,ascii,done,0,6536.88,true
+849bfb3,gemini,empty,done,0,9152.6,true
+849bfb3,gemini,binary,done,0,10878.57,true
+849bfb3,gemini,nonzero,failed,23,8250.12,true
+849bfb3,gemini,argv,done,0,6777.7,true
+849bfb3,gemini,cwd,done,0,7725.44,true
+849bfb3,gemini,script,done,0,8468.58,true
+849bfb3,gemini,unicode,done,0,7431.32,true
+849bfb3,gemini,stderr,done,0,7438.28,true
+849bfb3,gemini,stdin_eof,done,0,7445.11,true

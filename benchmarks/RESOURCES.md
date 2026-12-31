@@ -33,3 +33,40 @@ Each suite discards one warmup and varies execution order over three measured ro
 `peak_rss_kib` is the highest individual process reading across samples. Inherited launcher memory can mask differences near the `/bin/true` control. Do not subtract the control or infer total process tree memory.
 
 State bytes count file contents, excluding fixtures and filesystem overhead. SSH timings include the local workload and relay. Wire bytes count the command, stdin and both output streams before SSH framing, encryption or compression. The simulation measures no network latency.
+
+## Release measurements
+
+The [v0.3.0 verification job](https://github.com/1337isnot1337/stratopass/actions/runs/53039646323/job/164237145321) compared both packaged binaries on one Linux x64 runner. Times are medians of three measured rounds after warmup.
+
+| Workload | v0.2.0 | v0.3.0 |
+| --- | ---: | ---: |
+| Detached local submit and wait | 155.45 ms | 15.80 ms |
+| 32 mixed programs, wall time | 88.53 ms | 81.22 ms |
+| 32 mixed programs, CPU | 47.86 ms | 44.06 ms |
+| 24 shell commands, wall time | 97.45 ms | 98.88 ms |
+| Statistics over 20,000 jobs, wall time | 463.81 ms | 460.99 ms |
+| Same statistics, peak RSS | 6,188 KiB | 6,200 KiB |
+
+Waiting on a worker lock removed polling delays on Unix. The short shell and history runs changed little. These local measurements exclude provider startup and model time.
+
+### Choosing a smaller result
+
+| 10 MiB simulated SSH output | v0.2.0 full | v0.3.0 full | v0.3.0 with `--capture 512` |
+| --- | ---: | ---: | ---: |
+| Request and response bytes | 10,486,350 | 10,486,236 | 3,021 |
+| Local job bytes | 10,486,001 | 10,486,001 | 1,381 |
+| CPU including relay | 72.91 ms | 72.75 ms | 88.67 ms |
+| Peak RSS | 15,012 KiB | 15,012 KiB | 16,176 KiB |
+
+The smaller result traded CPU and memory for a 99.97% reduction in application traffic. Each retained stream ended in the expected 512 bytes, and exit 23 survived. Use full capture when you need the complete output.
+
+Listing only the last ten of 5,000 jobs reduced JSON output from 755,002 to 1,512 bytes. Peak RSS fell from 11,296 to 6,252 KiB relative to the old full listing. The new full listing used 11,352 KiB.
+
+### Account preflight
+
+In a separate Linux x64 comparison, `accounts.py` measured two development builds with identical synthetic inputs. Version 0.2.0 had no named accounts. The newer build reads the registry once for the serial validation pass, then rechecks each live job before dispatch.
+
+| 256 offline plans | `cf66ec0` | `849bfb3` |
+| --- | ---: | ---: |
+| 11 aliases | 23.89 ms | 10.08 ms |
+| 256 aliases | 252.60 ms | 10.70 ms |

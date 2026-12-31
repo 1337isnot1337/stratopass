@@ -18,6 +18,8 @@ This submits ten small programs. It compares stdout and stderr as bytes and chec
 
 With named accounts at `cf66ec0`, all three completed Codex probes matched (median 41.36 s) and all three completed Gemini probes matched (median 8.32 s). Three other Gemini attempts stopped before dispatch. A fresh session lacked an ID, another job held the account lock, and a creation-time ID failed to reopen the workspace. Reopening the named conversation in the remote picker gave a usable UUID. Gemini ran each program directly after setup.
 
+The [Linux x64 build](https://github.com/1337isnot1337/stratopass/actions/runs/53039289257) at `849bfb3` passed all ten Gemini cases (median 7.59 s) and both additional Codex cases (`argv` and `script`, 49.05 s and 40.98 s). The release changed only test fixtures and documentation after this build. The Codex provider did not report token totals. These samples exercise specific cases and cannot estimate general availability.
+
 The median covers `run` through completion, excluding subsequent log reads. These targets and suites differ. To reproduce a run, select the appropriate command below. Each sends real jobs.
 
 ```sh
