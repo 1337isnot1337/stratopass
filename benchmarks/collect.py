@@ -3,6 +3,8 @@
 GNU time measures CLI peak RSS and minor page faults without Python's RSS
 floor. Wall time includes the launcher and stdin transfer. Discard one warmup
 per binary and alternate order. Only correctness failures stop the comparison.
+Linux logical bytes (rchar) and read calls (syscr) cover the whole invocation,
+including GNU time and the harness's pipe reads. Missing counters report null.
 """
 import argparse
 from base64 import b64encode
@@ -19,6 +21,17 @@ SAMPLES = 3
 JOB = "0123456789abcdef"
 STREAMS = {"stdout": b"\x00ok\xff", "stderr": b"E\x00\n"}
 DROPPED = {"stdout_dropped": 3, "stderr_dropped": 0}
+
+
+def read_counters():
+    try:
+        # One unbuffered read lets us subtract the snapshot's own cost.
+        with open("/proc/self/io", "rb", buffering=0) as stats:
+            data = stats.read(4096)
+        fields = dict(line.split(b": ") for line in data.splitlines())
+        return int(fields[b"rchar"]), int(fields[b"syscr"]), len(data)
+    except (OSError, KeyError, ValueError):
+        return None
 
 
 def receipt():
@@ -41,20 +54,29 @@ def sample(binary, payload):
         env = dict(HOME=tmp, PATH=tmp, STRATO_STATE=tmp)
         metrics = root / "metrics"
         args = ["/usr/bin/time", "-f", "%M %R", "-o", metrics, binary, "collect", JOB, "-", "--json"]
+        before = read_counters()
         start = time.perf_counter()
-        result = subprocess.run(args, input=payload, env=env, capture_output=True, timeout=10, check=True)
+        result = subprocess.run(args, input=payload, env=env, capture_output=True, timeout=10)
         elapsed = (time.perf_counter() - start) * 1000
+        # Linux adds child I/O to the parent's counters on reap.
+        after = read_counters()
+        read_bytes = read_calls = None
+        if before is not None and after is not None:
+            read_bytes = after[0] - before[0] - before[2]
+            read_calls = after[1] - before[1] - 1
+        if result.returncode:
+            raise ValueError("collection exited unsuccessfully")
         record = json.loads(result.stdout)
         expected = dict(initial, state="done", exit=0, manual=True, **DROPPED)
         if (result.stderr or json.loads(meta.read_text()) != record or
                 any(record[k] != v or type(record[k]) != type(v) for k, v in expected.items()) or
                 json.loads((job / "receipt.json").read_text()) != DROPPED):
-            raise ValueError(f"{binary} incorrect collection metadata or unexpected stderr")
+            raise ValueError("incorrect collection metadata or unexpected stderr")
         for name, stream in STREAMS.items():
             if (job / name).read_bytes() != stream:
-                raise ValueError(f"{binary} incorrect collected {name}")
+                raise ValueError(f"incorrect collected {name}")
         rss, faults = map(int, metrics.read_text().split())
-        return elapsed, rss, faults
+        return elapsed, rss, faults, read_bytes, read_calls
 
 
 def compare(baseline, candidate):
@@ -68,17 +90,36 @@ def compare(baseline, candidate):
                 runs[name].append(result)
     report = dict(samples=SAMPLES, receipt_bytes=len(payload))
     for name, rows in runs.items():
-        wall, rss, faults = zip(*rows)
-        report[name] = dict(binary=str(paths[name]), median_wall_ms=round(median(wall), 3),
+        wall, rss, faults, read_bytes, read_calls = zip(*rows)
+        report[name] = dict(binary=name, median_wall_ms=round(median(wall), 3),
                             peak_rss_kib=max(rss), median_peak_rss_kib=median(rss),
-                            median_minor_faults=median(faults))
+                            median_minor_faults=median(faults),
+                            median_rchar_bytes=median(read_bytes) if None not in read_bytes else None,
+                            median_read_calls=median(read_calls) if None not in read_calls else None)
     return report
 
 
-if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+class BenchmarkParser(argparse.ArgumentParser):
+    def error(self, message):
+        self.exit(2, "Expected collect.py BASELINE CANDIDATE\n")
+
+
+def main():
+    parser = BenchmarkParser(prog="collect.py", description=__doc__)
     parser.add_argument("baseline", type=Path)
     parser.add_argument("candidate", type=Path)
     args = parser.parse_args()
     report = compare(args.baseline.resolve(strict=True), args.candidate.resolve(strict=True))
     print(json.dumps(report, separators=(",", ":")))
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except KeyboardInterrupt:
+        raise SystemExit(130) from None
+    except subprocess.TimeoutExpired:
+        raise SystemExit("collection benchmark timed out") from None
+    except Exception:
+        # OS and subprocess errors can include paths, job IDs and child output.
+        raise SystemExit("collection benchmark failed") from None

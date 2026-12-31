@@ -23,6 +23,10 @@ SAMPLES = 3
 BURST = 24
 
 
+class WorkloadError(ValueError):
+    """A fidelity check failed. Only include fixed workload labels and exit codes."""
+
+
 def measure(binary, env, args, code, stdout, stderr):
     with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
         actions = [(os.POSIX_SPAWN_OPEN, 0, os.devnull, os.O_RDONLY, 0),
@@ -34,17 +38,17 @@ def measure(binary, env, args, code, stdout, stderr):
         wall = time.perf_counter() - start
         actual = os.waitstatus_to_exitcode(status)
         if actual != code:
-            raise ValueError(f"{binary} {args[0]} exited {actual}, expected {code}")
+            raise WorkloadError(f"{args[0]} exited {actual}, expected {code}")
         out.seek(0)
         err.seek(0)
         if err.read() != stderr:
-            raise ValueError(f"{binary} {args[0]} stderr mismatch")
+            raise WorkloadError(f"{args[0]} stderr mismatch")
         if args[0] == "status":
             job = json.load(out)
             if type(job["exit"]) is not int or any(job[key] != value for key, value in stdout.items()):
-                raise ValueError(f"{binary} incorrect status for {args[1]}")
+                raise WorkloadError("incorrect job status")
         elif out.read() != stdout:
-            raise ValueError(f"{binary} {args[0]} stdout mismatch")
+            raise WorkloadError(f"{args[0]} stdout mismatch")
         return wall * 1000, (usage.ru_utime + usage.ru_stime) * 1000, usage.ru_maxrss
 
 
@@ -96,10 +100,10 @@ def trial(binary):
             for job in (state / "jobs").iterdir():
                 out = (job / "stdout").read_bytes()
                 if out not in expected:
-                    raise ValueError(f"{binary} unexpected saved stdout in {name}")
+                    raise WorkloadError(f"unexpected saved stdout in {name}")
                 code, err = expected.pop(out)
                 if (job / "stderr").read_bytes() != err or (job / "script").exists():
-                    raise ValueError(f"{binary} incorrect saved files in {name}")
+                    raise WorkloadError(f"incorrect saved files in {name}")
                 if name == "shell_burst":
                     fields = dict(id=job.name, provider="local", state="failed" if code else "done", exit=code)
                     queries.append(measure(binary, env, ["status", job.name, "--json"], 0, fields, b""))
@@ -108,7 +112,7 @@ def trial(binary):
                         replay = measure(binary, env, [verb, job.name], result, out, err)
                         yield verb, [replay], sizes
             if expected:
-                raise ValueError(f"{binary} missing jobs in {name}")
+                raise WorkloadError(f"missing jobs in {name}")
             if queries:
                 yield "status", queries, {}
 
@@ -128,7 +132,7 @@ def submit_wait(binary):
         elapsed = (time.perf_counter() - start) * 1000
         if submitted.stderr or (result.returncode, result.stdout, result.stderr) != (
                 17, b"work\0done\n", b"warning\n"):
-            raise ValueError(f"{binary} incorrect submit/wait result for {job_id}")
+            raise WorkloadError("incorrect submit/wait result")
         fields = dict(id=job_id, provider="local", state="failed", exit=17)
         measure(binary, env, ["status", job_id, "--json"], 0, fields, b"")
         return elapsed
@@ -155,16 +159,28 @@ def compare(paths):
             elapsed = submit_wait(paths[i])
             if iteration:
                 detached[i].append(elapsed)
-    for path, cases, wall in zip(paths, samples, detached):
-        yield {"binary": path, "samples": SAMPLES,
+    for cases, wall in zip(samples, detached):
+        yield {"samples": SAMPLES,
                "submit_wait": {"commands": 2, "median_wall_ms": round(median(wall), 3)},
                **{name: summarize(rows) for name, rows in cases.items()}}
 
 
+class WorkloadParser(argparse.ArgumentParser):
+    def error(self, message):
+        # The default parser quotes unexpected arguments, including paths.
+        super().error("expected baseline and candidate executables")
+
+
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = WorkloadParser(description=__doc__)
     parser.add_argument("baseline")
     parser.add_argument("candidate")
     options = parser.parse_args()
-    for report in compare([os.path.abspath(options.baseline), os.path.abspath(options.candidate)]):
-        print(json.dumps(report, separators=(",", ":")))
+    try:
+        for report in compare([os.path.abspath(options.baseline), os.path.abspath(options.candidate)]):
+            print(json.dumps(report, separators=(",", ":")))
+    except WorkloadError as error:
+        raise SystemExit(str(error)) from None
+    except Exception:
+        # Process, file and decoding exceptions can include argv, job IDs or raw output.
+        raise SystemExit("workload benchmark failed") from None

@@ -11,6 +11,7 @@ import argparse
 import json
 import os
 from pathlib import Path
+import re
 from statistics import median
 import sys
 import tempfile
@@ -62,11 +63,13 @@ raise SystemExit(code)
 '''
 
 
-def check_logs(state, job, bounded):
+def check_logs(state, job, capture):
+    if not re.fullmatch("[0-9a-f]{16}", job["id"]):
+        raise ValueError("invalid SSH job ID")
     folder = state / "jobs" / job["id"]
     stored = 0
     for name, size in SIZES.items():
-        keep = CAPTURE if bounded else size
+        keep = size if capture is None else capture
         dropped = job.get(name + "_dropped", 0)
         path = folder / name
         if type(dropped) is not int or dropped != size - keep or path.stat().st_size != keep:
@@ -81,7 +84,8 @@ def check_logs(state, job, bounded):
     return stored
 
 
-def sample(binary, bounded):
+def sample(binary, capture):
+    bounded = capture is not None
     with tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
         root = Path(tmp)
         state = root / "state"
@@ -92,7 +96,7 @@ def sample(binary, bounded):
         env = {"HOME": tmp, "STRATO_STATE": str(state), "PATH": tmp}
         args = [binary, "run", "--json", "--provider", "ssh", "-w", "synthetic", "--timeout", "20"]
         if bounded:
-            args += ["--capture", str(CAPTURE)]
+            args += ["--capture", str(capture)]
         args += ["--", "python3", "-I", "-c", PROGRAM]
         actions = [(os.POSIX_SPAWN_OPEN, 0, os.devnull, os.O_RDONLY, 0),
                    (os.POSIX_SPAWN_DUP2, out.fileno(), 1),
@@ -102,18 +106,22 @@ def sample(binary, bounded):
         _, status, usage = os.wait4(pid, 0)
         wall = (time.perf_counter() - start) * 1000
         code = os.waitstatus_to_exitcode(status)
-        err.seek(0)
-        error = err.read(512)
-        if code != EXIT or error:
-            raise ValueError(f"{binary} capture={bounded} exited {code}, stderr={error!r}")
+        error_bytes = os.fstat(err.fileno()).st_size
+        if code != EXIT or error_bytes:
+            raise ValueError(f"SSH run exited {code} with {error_bytes} stderr bytes")
         out.seek(0)
         job = json.load(out)
         if (job["provider"] != "ssh" or job["state"] != "failed" or
                 type(job["exit"]) is not int or job["exit"] != EXIT or
-                job.get("capture", False) is not bounded or (bounded and job["tail"] != CAPTURE)):
-            raise ValueError(f"incorrect SSH job status from {binary}")
-        stored = check_logs(state, job, bounded)
+                job.get("capture", False) is not bounded or
+                (bounded and (type(job["tail"]) is not int or job["tail"] != capture))):
+            raise ValueError("incorrect SSH job status")
+        stored = check_logs(state, job, capture)
         wire = json.loads((root / "wire.json").read_bytes())
+        if (not isinstance(wire, dict) or
+                wire.keys() != {"command_bytes", "stdin_bytes", "stdout_bytes", "stderr_bytes"} or
+                any(type(n) is not int or n < 0 for n in wire.values())):
+            raise ValueError("invalid SSH byte counts")
         if bounded:
             if not wire["stdin_bytes"] or not wire["stdout_bytes"] or wire["stderr_bytes"]:
                 raise ValueError("expected a wrapper on stdin and a receipt on stdout")
@@ -133,12 +141,16 @@ def sample(binary, bounded):
 
 
 def compare(baseline, candidate):
-    cases = {"baseline_default": (baseline, False), "candidate_default": (candidate, False),
-             "candidate_capture_512": (candidate, True)}
+    cases = {"baseline_default": (baseline, None), "candidate_default": (candidate, None),
+             "candidate_capture_512": (candidate, CAPTURE), "candidate_capture_0": (candidate, 0)}
     runs = {name: [] for name in cases}
     for trial in range(SAMPLES + 1):
         for name in reversed(cases) if trial % 2 else cases:
-            result = sample(*cases[name])
+            try:
+                result = sample(*cases[name])
+            except (OSError, KeyError, TypeError, UnicodeError, json.JSONDecodeError, RecursionError) as exc:
+                # Paths can contain job IDs and parse errors can contain child output.
+                raise ValueError(f"{name} failed ({type(exc).__name__})") from None
             if trial:
                 runs[name].append(result)
     report = dict(synthetic=True, samples=SAMPLES, exit=EXIT, generated_bytes=SIZES,
@@ -147,7 +159,8 @@ def compare(baseline, candidate):
                         "payload only. State bytes are logical file sizes. Peak RSS is per process.")
     for name, rows in runs.items():
         wall, cpu, rss, counts = zip(*rows)
-        report[name] = dict(binary=cases[name][0], median_wall_ms=round(median(wall), 3),
+        report[name] = dict(binary=name.partition("_")[0], capture_bytes_per_stream=cases[name][1],
+                            median_wall_ms=round(median(wall), 3),
                             median_cpu_ms=round(median(cpu), 3), peak_rss_kib=max(rss),
                             **{k: median(row[k] for row in counts) for k in counts[0]})
     bounded = report["candidate_capture_512"]

@@ -2,8 +2,9 @@
 
 Use one private history for all commands. Discard one warmup per command,
 then rotate the order over three rounds. GNU time measures CLI peak RSS.
-Wall and CPU times include that launcher. Only correctness and the strictly
-greater than 99% stdout reduction are pass/fail criteria.
+Wall time, CPU time and logical read bytes (rchar) include that launcher.
+Report null if procfs does not expose rchar. Only correctness and the
+strictly greater than 99% stdout reduction are pass/fail criteria.
 """
 
 import argparse
@@ -36,6 +37,14 @@ def seed(root):
     return sorted(records, key=lambda row: row["created_ms"], reverse=True)
 
 
+def rchar():
+    try:
+        data = Path("/proc/self/io").read_bytes()
+        return int(dict(line.split(b": ") for line in data.splitlines())[b"rchar"]), len(data)
+    except (OSError, KeyError, ValueError):
+        return None, 0
+
+
 def measure(args, env, expected):
     # GNU time forks after exec, keeping the Python heap out of the CLI's RSS.
     # wait4 includes the reaped CLI's CPU without GNU time's 10 ms rounding.
@@ -45,25 +54,31 @@ def measure(args, env, expected):
         actions = [(os.POSIX_SPAWN_OPEN, 0, os.devnull, os.O_RDONLY, 0),
                    (os.POSIX_SPAWN_DUP2, out.fileno(), 1),
                    (os.POSIX_SPAWN_DUP2, err.fileno(), 2)]
+        # Linux adds reaped child I/O to ours. Exclude the first counter read
+        # and take the second snapshot before reading any output or RSS data.
+        before, overhead = rchar()
         start = time.perf_counter()
         pid = os.posix_spawn(command[0], command, env, file_actions=actions)
         _, status, usage = os.wait4(pid, 0)
         wall_ms = (time.perf_counter() - start) * 1000
+        after, _ = rchar()
+        reads = None if before is None or after is None else after - before - overhead
         if status or err.seek(0, os.SEEK_END):
-            raise RuntimeError(f"{args} failed or wrote stderr (exit {os.waitstatus_to_exitcode(status)})")
+            raise RuntimeError(f"list failed or wrote stderr (exit {os.waitstatus_to_exitcode(status)})")
         size = out.seek(0, os.SEEK_END)
         out.seek(0)
         if json.load(out) != expected:
-            raise ValueError(f"{args} did not return the newest {len(expected)} records in order")
-        return wall_ms, (usage.ru_utime + usage.ru_stime) * 1000, int(metrics.read_text()), size
+            raise ValueError(f"list did not return the newest {len(expected)} records in order")
+        return wall_ms, (usage.ru_utime + usage.ru_stime) * 1000, int(metrics.read_text()), size, reads
 
 
 def summarize(samples):
-    wall, cpu, rss, sizes = zip(*samples)
+    wall, cpu, rss, sizes, reads = zip(*samples)
     if len(set(sizes)) != 1:
         raise ValueError("list output size varied across identical requests")
     return dict(median_wall_ms=round(median(wall), 3), median_cpu_ms=round(median(cpu), 3),
-                peak_rss_kib=max(rss), output_bytes=sizes[0])
+                peak_rss_kib=max(rss), output_bytes=sizes[0],
+                median_cli_rchar_bytes=median(reads) if None not in reads else None)
 
 
 def compare(baseline, candidate):

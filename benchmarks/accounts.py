@@ -1,4 +1,6 @@
-"""Time offline account validation. Compare builds that support --account."""
+"""Time offline account validation for builds supporting --account, in argument order.
+Probe counts include one CLI warmup excluded from each median.
+"""
 import argparse
 import json
 import os
@@ -8,6 +10,12 @@ from statistics import median
 import subprocess
 import tempfile
 import time
+
+
+class BenchmarkParser(argparse.ArgumentParser):
+    def error(self, message):
+        # argparse normally echoes unrecognized arguments verbatim.
+        super().error("invalid account benchmark arguments")
 
 
 def environment(root, rows):
@@ -22,7 +30,8 @@ def environment(root, rows):
 def measure(binary, command, env):
     start = time.monotonic_ns()
     usage = resource.getrusage(resource.RUSAGE_CHILDREN)
-    result = subprocess.run([binary, *command], env=env, capture_output=True, check=True, timeout=10)
+    result = subprocess.run([binary, *command], env=env, stdin=subprocess.DEVNULL,
+                            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, check=True, timeout=10)
     wall = (time.monotonic_ns() - start) / 1e6
     end = resource.getrusage(resource.RUSAGE_CHILDREN)
     cpu = (end.ru_utime - usage.ru_utime + end.ru_stime - usage.ru_stime) * 1000
@@ -68,16 +77,17 @@ def compare(binaries, root, size, fixture):
                         {p.stem for p in slots.glob("node*.lock")} != rows.keys() or
                         len(list(slots.glob(".pin-*.lock"))) != pins):
                     raise ValueError("unexpected pinned inventory or slot count")
-            if trial:
-                results[binary].append(sample)
-    for binary, samples in results.items():
+            results[binary].append(sample)
+    for index, probes in enumerate(results.values(), start=1):
+        samples = probes[1:]
         wall, cpu = map(median, zip(*samples))
-        print(json.dumps(dict(binary=str(binary), accounts=size, **details,
+        print(json.dumps(dict(binary=f"build-{index}", accounts=size, **details,
+                              probes=len(probes), samples=len(samples),
                               median_wall_ms=round(wall, 3), median_cpu_ms=round(cpu, 3))))
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = BenchmarkParser(prog="accounts.py", description=__doc__)
     parser.add_argument("--pinned-fixture", action="store_true",
                         help="time offline inventory with distinct and shared pins instead of batch plans")
     parser.add_argument("binary", type=Path, nargs="+")
@@ -90,4 +100,12 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except KeyboardInterrupt:
+        raise SystemExit(130) from None
+    except subprocess.TimeoutExpired:
+        raise SystemExit("account benchmark probe timed out") from None
+    except Exception:
+        # Paths, command lines and untrusted child output can all appear in exceptions.
+        raise SystemExit("account benchmark failed") from None

@@ -1,10 +1,12 @@
-"""Compare 16 MiB SSH pushes offline on Linux, with no performance thresholds.
+"""Compare 16 MiB SSH pushes offline on Linux.
 
 Wall time includes the streaming Python receiver. It reads the native CLI's
 VmHWM just before acknowledging the push, excluding its own memory and any
 later CLI allocations. Discard one warmup per binary and alternate order.
-With --account, only the candidate uses a temporary SSH account. Account
-creation is outside the timed push.
+Fail after JSON output if the candidate's median peak RSS exceeds both
+32,768 KiB and 80% of the baseline. With --account, skip this check since
+only the candidate uses a temporary SSH account. Account creation is outside
+the timed push.
 """
 import argparse
 import hashlib
@@ -83,16 +85,17 @@ def sample(binary, root, expected, account=False):
         out, err = cli.communicate()
     elapsed = (time.perf_counter() - start) * 1000
     if cli.returncode or err or out != (expected + "\n").encode():
-        raise ValueError(f"{binary}: unexpected push result (exit {cli.returncode})")
+        raise ValueError("unexpected push result")
     pid, rss, unit = metrics.read_text().split()
     metrics.unlink()
     if int(pid) != cli.pid or unit != "kB" or int(rss) <= 0:
-        raise ValueError(f"{binary}: invalid native CLI high-water mark")
+        raise ValueError("invalid native CLI high-water mark")
     return elapsed, int(rss)
 
 
 def compare(baseline, candidate, account=False):
     paths = {"baseline": baseline, "candidate": candidate}
+    modes = {"baseline": "workspace", "candidate": "account" if account else "workspace"}
     runs = {name: [] for name in paths}
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
@@ -104,26 +107,38 @@ def compare(baseline, candidate, account=False):
                            capture_output=True, timeout=10, check=True)
         for trial in range(SAMPLES + 1):
             for name in (reversed(paths) if trial % 2 else paths):
-                result = sample(paths[name], root, expected, account and name == "candidate")
+                result = sample(paths[name], root, expected, modes[name] == "account")
                 if trial:
                     runs[name].append(result)
-    report = dict(samples=SAMPLES, file_bytes=SIZE)
+    report = dict(operation="push", transport="mock_ssh", samples=SAMPLES, file_bytes=SIZE)
     for name, rows in runs.items():
         wall, rss = zip(*rows)
-        report[name] = dict(binary=str(paths[name]), median_wall_ms=round(median(wall), 3),
+        report[name] = dict(target_mode=modes[name], median_wall_ms=round(median(wall), 3),
                             peak_rss_kib=max(rss), median_peak_rss_kib=median(rss))
-    if account:
-        report["candidate"]["account"] = "fixture"
     return report
 
 
+class Parser(argparse.ArgumentParser):
+    def error(self, message):
+        # The default diagnostic echoes unrecognized arguments, including paths.
+        self.exit(2, "Expected transfer.py BASELINE CANDIDATE [--account]\n")
+
+
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = Parser(description=__doc__)
     parser.add_argument("baseline", type=Path)
     parser.add_argument("candidate", type=Path)
     parser.add_argument("--account", action="store_true", help="push via a temporary account on the candidate")
     args = parser.parse_args()
     if sys.platform != "linux":
-        parser.error("Linux with /proc is required")
-    report = compare(args.baseline.resolve(strict=True), args.candidate.resolve(strict=True), args.account)
+        parser.exit(2, "Linux with procfs is required\n")
+    try:
+        report = compare(args.baseline.resolve(strict=True), args.candidate.resolve(strict=True), args.account)
+    except (OSError, RuntimeError, ValueError, subprocess.SubprocessError):
+        sys.exit("Transfer benchmark failed")
     print(json.dumps(report, separators=(",", ":")))
+    if not args.account:
+        baseline_rss = report["baseline"]["median_peak_rss_kib"]
+        candidate_rss = report["candidate"]["median_peak_rss_kib"]
+        if candidate_rss > 32768 and candidate_rss > 0.8 * baseline_rss:
+            sys.exit("Push median peak RSS exceeds both 32768 KiB and 80% of the baseline")
