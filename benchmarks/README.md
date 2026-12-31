@@ -10,7 +10,7 @@ This submits ten small programs. It compares stdout and stderr as bytes and chec
 
 ### Measurements on 2026-12-31
 
-[Individual results](https://github.com/1337isnot1337/stratopass/blob/main/benchmarks/results.csv) cover one pass per target. A match requires the expected exit status and byte-for-byte stdout and stderr. A test that expects a nonzero exit can pass with a job state of `failed`.
+[Individual results](https://github.com/1337isnot1337/stratopass/blob/main/benchmarks/results.csv) include attempts across revisions. A match requires the expected exit status and byte-for-byte stdout and stderr. A test that expects a nonzero exit can pass with a job state of `failed`.
 
 * On a separate Linux host over OpenSSH 10.6p2, all 50 cases matched (median 454 ms, commit `750d9ac`). The test included the CLI's own exit code. This exercised the SSH transport used by the default adapter. The host was outside Codex Cloud.
 * On Codex Cloud through `codex-agent` with Codex CLI 0.180.0, all three probes matched (median 40.8 s, commit `c0e1438`). This earlier run checked the exit code in the result and both streams. The harness now also checks the CLI exit code. Three probes give limited evidence about reliability.
@@ -24,12 +24,73 @@ python3 benchmarks/verify.py build/stratopass --provider codex-agent --case asci
 python3 benchmarks/verify.py build/stratopass --provider gemini -w SESSION_UUID --case ascii --case binary --case nonzero
 ```
 
-### Token measurements
+### Version 0.2.0 checks
 
-SSH sends commands directly. It needs no model request from StratoPass once the workspace is ready. For the optional Codex agent path, the fixed `hello` example went from 677 request tokens at `0fdc0e4` to 440 at `750d9ac` (35% smaller). The expected JSON response adds 120 tokens. The measurement uses `o200k_base`, a fixed job ID, a 120-second deadline and a 512-byte tail. To count tokens locally, run
+The live Codex Cloud checks on `ca74601` matched ASCII, binary output and a deliberate exit 23, including the CLI status and both streams. The median elapsed time was 48.2 seconds. A fourth probe passed a script and an argument containing the same 8,192-byte string. That attempt returned `unknown`. Checking the session showed that the wrapper failed before launching the program because the VM had no writable temporary directory.
+
+After the fix, the same probe on `4940536` verified both compressed fields, the literal arguments, the two 8-byte binary tails, 8,189 omitted bytes on each stream and exit 23. The original failure remains in the results. All three standard probes also passed again on this release build (median 42.1 seconds). That makes four matches in four live Codex checks on the release build, and seven in eight across these two revisions. The samples are small. Claude attachment tests used a simulated CLI and terminal.
+
+### Prompt size
+
+Direct SSH sends no model request per program after workspace setup. The optional Codex agent path has the following visible request sizes, measured offline with a fixed job ID, 120-second timeout, 512-byte tail and `o200k_base`.
+
+| Request | v0.1.0 tokens | v0.2.0 tokens | v0.1.0 bytes | v0.2.0 bytes |
+| --- | ---: | ---: | ---: | ---: |
+| Shell hello | 440 | 419 | 1,400 | 1,298 |
+| 100 one-byte arguments | 751 | 435 | 2,066 | 1,345 |
+| 1 KiB repetitive script | 1,322 | 556 | 2,818 | 1,528 |
+| Latency report script | 978 | 752 | 2,282 | 1,812 |
+
+The expected hello receipt adds 120 tokens. Live Codex jobs returned no usable counters. Billed usage remains unknown. These counts exclude server instructions, tools, reasoning and network framing. Larger inputs benefit more when they compress well.
+
+Run the single-prompt check once to cache the vocabulary, then run the offline matrix. Both commands use a fake Codex executable.
 
 ```sh
 uv run --with tiktoken==0.14.0 python benchmarks/prompt_size.py build/stratopass
+uv run --with tiktoken==0.14.0 python benchmarks/prompt_matrix.py build/stratopass
 ```
 
-The live Codex runs returned no usable token counters. Total usage and billing remain unknown. The sample counts omit server instructions, tools and reasoning. To check for provider-reported usage, run `python3 benchmarks/codex_usage.py --cli codex THREAD_UUID`. Counters may cover multiple turns in that thread.
+Use `python3 benchmarks/codex_usage.py --cli codex THREAD_UUID` for provider-reported usage when available. Counters may cover several turns.
+
+### Local overhead
+
+[Runner results](https://github.com/1337isnot1337/stratopass/actions/runs/53032900124) compare the two Linux x64 binaries on the same machine. Each median covers three measured samples after warmup. Batch runs are serial. These checks measure CLI overhead, excluding network time and VM startup.
+
+| Workload | v0.1.0 wall | v0.2.0 wall | v0.1.0 CPU | v0.2.0 CPU |
+| --- | ---: | ---: | ---: | ---: |
+| One local command | 3.14 ms | 3.22 ms | 2.13 ms | 2.18 ms |
+| Plan 32 commands | 842.40 ms | 1.42 ms | 41.86 ms | 1.39 ms |
+| Run 8 commands | 459.11 ms | 20.63 ms | 37.72 ms | 7.82 ms |
+
+Summarizing 5,000 synthetic jobs used 6,384 KiB peak RSS on v0.2.0 and 10,832 KiB on v0.1.0. The launcher limited memory measurements on the smaller workloads. See the [measurement method](https://github.com/1337isnot1337/stratopass/blob/main/benchmarks/RESOURCES.md).
+
+### Reproduce the compressed probe
+
+This optional check makes one real Codex agent request. It intentionally exits 23. Run in an empty directory with StratoPass on PATH and an authorized cloud account.
+
+```sh
+python3 - <<'PY'
+from pathlib import Path
+import json
+import subprocess
+import tempfile
+
+value = "abcdefgh" * 1024
+with tempfile.TemporaryDirectory() as directory:
+    script = Path(directory) / "test.sh"
+    script.write_text("s=" + value + "\n" + r'''[ "$#" -eq 4 ] && [ "$1" = "$s" ] && [ -z "$2" ] && [ "$3" = 'a b' ] && [ -z "$4" ] || exit 79
+printf '%sOUT\000\377' "$1"
+printf '%sERR\200\000' "$s" >&2
+exit 23
+''')
+    result = subprocess.run(["stratopass", "run", "--provider", "codex-agent", "--json",
+                             "--timeout", "180", "--tail", "8", "--script", script,
+                             "--", value, "", "a b", ""], capture_output=True)
+job = json.loads(result.stdout)
+assert result.returncode == job["exit"] == 23 and job["state"] == "failed", job
+assert job["stdout_dropped"] == job["stderr_dropped"] == 8189
+logs = subprocess.run(["stratopass", "logs", job["id"]], capture_output=True, check=True)
+assert logs.stdout == b"fghOUT\x00\xff" and logs.stderr == b"fghERR\x80\x00"
+print("Matched status, retained bytes and dropped counts")
+PY
+```

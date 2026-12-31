@@ -55,3 +55,11 @@ c0e1438,codex-agent,nonzero,failed,23,47573.24,true
 72b14cd,gemini,ascii,done,0,10217.64,true
 72b14cd,gemini,binary,done,0,10345.8,true
 72b14cd,gemini,nonzero,failed,23,8576.94,true
+ca74601,codex-agent,ascii,done,0,37082.14,true
+ca74601,codex-agent,binary,done,0,48177.29,true
+ca74601,codex-agent,nonzero,failed,23,52726.86,true
+ca74601,codex-agent,compressed,unknown,,60635.42,false
+4940536,codex-agent,compressed,failed,23,60755.22,true
+4940536,codex-agent,ascii,done,0,41529.5,true
+4940536,codex-agent,binary,done,0,42148.26,true
+4940536,codex-agent,nonzero,failed,23,43105.9,true
