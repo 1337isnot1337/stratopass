@@ -34,10 +34,10 @@ with tempfile.TemporaryDirectory() as tmp:
     jobs = state / "jobs"
     for row in reversed(expected):
         directory = jobs / row["id"]
-        directory.mkdir(mode=0o700)
+        directory.mkdir(mode=0o777 if os.name == "nt" else 0o700)
         (directory / "meta.json").write_text(json.dumps(row), encoding="utf-8")
     # An incomplete job must not consume a slot.
-    (jobs / "ffffffffffffffff").mkdir(mode=0o700)
+    (jobs / "ffffffffffffffff").mkdir(mode=0o777 if os.name == "nt" else 0o700)
 
     for limit in (1, 2, 3, 5, len(expected), 100000):
         result = listing("--json", "--limit", str(limit))

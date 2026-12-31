@@ -7,7 +7,8 @@ import tempfile
 
 
 cli = Path(sys.argv[1]).resolve()
-fake = r'''
+fresh_id = "1638d27f-21fe-49b3-89ce-ec8fa85aed61"
+fake = f"fresh_id = {fresh_id!r}\n" + r'''
 import json, os, shlex, subprocess, sys
 from pathlib import Path
 
@@ -33,7 +34,12 @@ if args[0] == "new-session":
     assert settings["title"]["enabled"] and settings["title"]["type"] == "command"
     callback = shlex.split(settings["title"]["command"])
     assert callback[:4] == ["python3", "-I", "-S", "-c"]
-    metadata = dict(agent_state="idle", conversation_id=args[-1], email="private")
+    session_id = args[-1] if "--resume" in args else fresh_id
+    metadata = dict(agent_state="idle", conversation_id=session_id, email="private")
+    if mode == "fresh-short":
+        metadata["conversation_id"] = fresh_id[:8]
+    if mode == "fresh-malformed":
+        metadata["conversation_id"] = fresh_id[:-1] + "g"
     if mode == "mismatch":
         metadata["conversation_id"] = "deadbeef" + args[-1][8:]
     if mode == "same-prefix":
@@ -70,7 +76,13 @@ elif args == ["capture-pane", "-p", "-J"]:
             screen = screen.replace("$N", str(len(data))).replace("$COMMAND", data)
         print(screen)
 elif args == ["display-message", "-p", "#{pane_title}"]:
-    print("agy idle · remote" if mode == "local" else (root / "title").read_text().strip())
+    title = (root / "title").read_text().strip()
+    if mode == "fresh-suffix":
+        title += " extra"
+    if mode == "fresh-switched" and ["paste-buffer", "-p", "-d"] in calls:
+        # A different full UUID with the same prefix appears just before Enter.
+        title = title.replace(fresh_id, fresh_id[:-1] + "2")
+    print("agy idle · remote" if mode == "local" else title)
 elif args == ["load-buffer", "-"]:
     data = sys.stdin.buffer.read()
     assert data and all(32 <= b <= 126 for b in data)
@@ -138,13 +150,26 @@ def check(mode, screens, actions, code=None, workspace=conversation):
         if mode in ("old", "invalid"):
             assert not calls, calls
         else:
-            assert calls and calls[0][0] == "new-session" and calls[0][-3:] == [
-                "--remote-agent", "--resume", conversation
-            ], calls
-            assert calls[0][-6:-4] == ["agy", "--settings"]
+            assert calls and calls[0][0] == "new-session", calls
+            launch = calls[0][calls[0].index("agy"):]
+            assert launch[:2] == ["agy", "--settings"], launch
+            if workspace == "new":
+                assert launch[3:] == ["--remote-agent"] and "--resume" not in calls[0], launch
+                assert job.get("remote_id") == (fresh_id if submit[-1] in actions else None), job
+            else:
+                assert launch[3:] == ["--remote-agent", "--resume", conversation], launch
             writes = [c for c in calls[1:] if c[0] not in ("capture-pane", "display-message")]
             assert writes == [*actions, ["kill-server"]], (mode, calls)
-            assert calls.count(["capture-pane", "-p", "-J"]) >= len(screens), (mode, calls)
+            captures = calls.count(["capture-pane", "-p", "-J"])
+            assert captures >= len(screens), (mode, calls)
+            if mode in ("fresh-trust", "fresh-approval", "fresh-switched"):
+                # Refuse the unsafe frame itself, before the scripted terminal disappears.
+                assert captures == len(screens), (mode, calls)
+            if mode in ("fresh-ready", "fresh-switched"):
+                title = ["display-message", "-p", "#{pane_title}"]
+                assert title in calls[:calls.index(toggle)], calls
+                end = calls.index(submit[-1]) if mode == "fresh-ready" else len(calls)
+                assert title in calls[calls.index(paste[-1]) + 1:end], calls
         if code is None:
             expected = "unknown" if mode in ("disconnect", "damaged") else "blocked"
             assert result.returncode != 0 and job["state"] == expected, (mode, job, result)
@@ -191,6 +216,16 @@ check("success", ["Loading conversation", remote, bash, bash, collapsed], submit
 check("failure", [remote, bash, "! $COMMAND\n" + bash], submit, 23, workspace=conversation.upper())
 check("compressed-script", [remote, bash, collapsed], submit, 37)
 check("expand", [remote, bash, collapsed], [*submit, ["send-keys", "C-o"]], 0)
+
+check("fresh-short", [remote], [], workspace="new")
+check("fresh-malformed", [remote], [], workspace="new")
+check("fresh-suffix", [remote], [], workspace="new")
+check("queued", [remote], [], workspace="new")
+check("fresh-trust", [remote + "\nDo you trust this folder?"], [], workspace="new")
+check("fresh-approval", [remote, bash, collapsed + "\nAllow once"], paste, workspace="new")
+check("fresh-switched", [remote, bash, collapsed], paste, workspace="new")
+check("disconnect", [remote, bash, collapsed], submit, workspace="new")
+check("fresh-ready", [remote, bash, collapsed], submit, 0, workspace="new")
 
 def compact(prompt):
     return remote + "\n──────\n" + prompt + "\n──────\nremote"

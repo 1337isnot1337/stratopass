@@ -33,6 +33,9 @@ if mode == "corrupt":
     receipt = json.loads(reply)
     receipt["stderr_sha256"] = "0" * 64
     reply = json.dumps(receipt).encode()
+if mode == "truncated":
+    # Even a valid JSON prefix cannot confirm a truncated transport response.
+    reply = reply.ljust(4 * 1024 * 1024 + 1, b" ")
 sys.stdout.buffer.write(reply)
 if mode == "disconnect":
     sys.exit(255)
@@ -48,7 +51,7 @@ sys.exit(int(sys.argv[1]))
 streams = (bytes(range(256)) * 259 + b"\xff\0", b"err\0\x80!\r\n")
 
 
-def check(provider, limit, code=0, mode="capture"):
+def check(provider, limit, code=0, mode="capture", *, payload=program, expected=streams):
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
         env = dict(HOME=tmp, PATH=tmp, STRATO_STATE=str(root / "state"), MODE=mode)
@@ -63,7 +66,7 @@ def check(provider, limit, code=0, mode="capture"):
 
         option = "--tail" if mode == "raw" else "--capture"
         run = invoke("run", "--provider", provider, "-w", "build", option, str(limit),
-                     "--json", "--", "python3", "-I", "-c", program, str(code))
+                     "--json", "--", "python3", "-I", "-c", payload, str(code))
         assert run.stdout, run
         assert (root / "calls").read_text().splitlines() == ["ssh"], run
         job = json.loads(run.stdout)
@@ -71,22 +74,23 @@ def check(provider, limit, code=0, mode="capture"):
         assert query.returncode == 0, query
         status = json.loads(query.stdout)
         assert (job["state"], job["exit"]) == (status["state"], status["exit"]), status
+        assert status["tail"] == limit and status.get("capture", False) == (mode != "raw"), status
         logs = invoke("logs", job["id"])
         assert logs.returncode == 0, logs
         if mode == "raw":
-            assert run.returncode == code and (logs.stdout, logs.stderr) == streams, job
+            assert run.returncode == code and (logs.stdout, logs.stderr) == expected, job
             return
 
         wire = json.loads((root / "wire").read_bytes())
         assert (wire["job"], wire["exit"]) == (job["id"], code), wire
-        if mode in ("corrupt", "disconnect"):
+        if mode in ("corrupt", "disconnect", "truncated"):
             assert run.returncode == 125 and status["state"] == "unknown" and status["exit"] is None, status
             assert not logs.stdout and not logs.stderr, logs
             return
 
         assert run.returncode == code and status["exit"] == code, status
         assert status["state"] == ("failed" if code else "done"), status
-        for key, full in zip(("stdout", "stderr"), streams):
+        for key, full in zip(("stdout", "stderr"), expected):
             tail = full[-limit:] if limit else b""
             assert wire[key] == b64encode(tail).decode("ascii"), key
             assert getattr(logs, key) == tail, key
@@ -104,10 +108,27 @@ with tempfile.TemporaryDirectory() as tmp:
             result = subprocess.run([*args, option, "1", "--", "true"], env=env, cwd=tmp,
                                     capture_output=True, timeout=5)
             assert result.returncode == expected, result
+    for options in (["--capture", "1048577"], ["--capture", "1", "--tail", "1"]):
+        result = subprocess.run([cli, "run", "--dry-run", "-w", "build", *options, "--", "true"],
+                                env=env, cwd=tmp, capture_output=True, timeout=5)
+        assert result.returncode == 125, result
 
 check("ssh", 5, code=255)
 check("codex", 0)
 check("codex", 4097)
 check("ssh", 5, mode="corrupt")
 check("codex", 5, mode="disconnect")
-check("ssh", 0, mode="raw")
+check("ssh", 5, mode="truncated")
+
+# Two distinct 1 MiB streams, both at the capture limit and one byte over it.
+large = """
+import sys
+sys.stdout.buffer.write(bytes(range(256)) * 4096)
+sys.stderr.buffer.write(bytes(range(255, -1, -1)) * 4096)
+sys.exit(int(sys.argv[1]))
+"""
+block = bytes(range(256)) * 4096
+both = (block, block[::-1])
+check("ssh", 1048576, code=255, payload=large, expected=both)
+check("codex", 1048575, payload=large, expected=both)
+check("ssh", 0, mode="raw", payload=large, expected=both)

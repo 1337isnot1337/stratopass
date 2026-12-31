@@ -1,4 +1,5 @@
 """Offline POSIX checks for quota decisions before account dispatch."""
+import fcntl
 import json
 from pathlib import Path
 import subprocess
@@ -8,7 +9,9 @@ import tempfile
 
 cli = Path(sys.argv[1]).resolve(strict=True)
 identity = "ab12cd34" * 8
-ready = dict(state="ready", busy=False, age_s=1, remaining_pct={"weekly": 50}, identity=identity)
+changed = "cd34ef56" * 8
+unidentified = dict(state="ready", busy=False, age_s=1, remaining_pct={"weekly": 50})
+ready = dict(unidentified, identity=identity)
 
 with tempfile.TemporaryDirectory(prefix="stratopass quota ") as tmp:
     root = Path(tmp).resolve()
@@ -45,7 +48,8 @@ printf dispatched
         trace.write_text("")
         result = subprocess.run([cli, *args], cwd=root, env=env, stdin=subprocess.DEVNULL,
                                 capture_output=True, timeout=15)
-        assert identity.encode() not in result.stdout + result.stderr, args
+        for digest in (identity, changed):
+            assert digest.encode() not in result.stdout + result.stderr, args
         assert result.returncode == code, result
         assert trace.read_text() == calls, (args, trace.read_text(), calls)
         return result.stdout
@@ -59,29 +63,60 @@ printf dispatched
     plan = json.loads(invoke(*run, "--dry-run", *command))
     assert plan["state"] == "planned" and not list(state.rglob("meta.json")), plan
 
-    def check(rows, *, error=0, allowed=False):
+    def set_reply(rows, error=0):
         reply.write_text(f"{error}\n{json.dumps(rows)}\n")
+
+    def check(rows, expected_state="ready", *, error=0, locked=False):
+        set_reply(rows, error)
         account = json.loads(invoke("accounts", "--json", calls="Q"))["edge"]
-        assert (account["state"] == "ready") == allowed, account
-        job = json.loads(invoke(*run, *command, code=0 if allowed else 125,
-                                calls="QS" if allowed else "Q"))
+        assert account["state"] == expected_state, account
+        assert account["busy"] == (expected_state == "busy"), account
+        allowed = expected_state == "ready"
+        calls = "" if locked else "QS" if allowed else "Q"
+        job = json.loads(invoke(*run, *command, code=0 if allowed else 125, calls=calls))
         expected = ("done", 0) if allowed else ("blocked", None)
         assert (job["state"], job["exit"]) == expected and job["account"] == "edge", job
         if allowed:
             assert invoke("logs", job["id"]) == b"dispatched"
 
-    check({"edge": dict(ready, age_s=86400)})
-    check({"edge": dict(ready, busy=True)})
-    check({"other": ready})
-    check({"edge": dict(ready, remaining_pct={"weekly": 0})})
+    check({"edge": dict(ready, age_s=86400)}, "stale")
+    check({"edge": dict(ready, busy=True)}, "busy")
+    check({"other": ready}, "unavailable")
+    check({"edge": dict(ready, remaining_pct={"weekly": 0})}, "depleted/reserved")
     # A ready-looking response is invalid when the adapter itself failed.
-    check({"edge": ready}, error=17)
-    check({"edge": {k: v for k, v in ready.items() if k != "identity"}}, allowed=True)
-    check({"edge": ready}, allowed=True)
+    check({"edge": ready}, "unavailable", error=17)
+    check({"edge": unidentified})
+    check({"edge": ready})
+
+    locks = root / "shared locks"
+    locks.mkdir(mode=0o700)
+    pin = ["accounts", "quota", adapter, "--pin", "--lock-dir", locks]
+    config = Path(env["STRATO_ACCOUNTS"])
+    before = config.read_bytes()
+    set_reply({"edge": unidentified})
+    invoke(*pin, code=125, calls="Q")
+    assert config.read_bytes() == before
+
+    set_reply({"edge": ready})
+    invoke(*pin, calls="Q")
+    check({"edge": dict(ready, identity=changed)}, "identity-changed")
+    invoke("accounts", calls="Q")
     invoke("accounts", "--brief", calls="Q")
+    assert json.loads(invoke(*run, "--dry-run", *command))["state"] == "planned"
+    check({"edge": unidentified}, "identity-changed")
+    check({"edge": ready})
+
+    # Inventory still checks quota, but a contended slot blocks dispatch before the adapter.
+    with (locks / "edge.lock").open("r+b") as slot:
+        fcntl.flock(slot, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        check({"edge": ready}, "busy", locked=True)
+    check({"edge": ready})
+
     invoke("list", "--json")
     for meta in state.rglob("meta.json"):
-        assert identity.encode() not in meta.read_bytes()
+        raw = meta.read_bytes()
+        for digest in (identity, changed):
+            assert digest.encode() not in raw
 
     invoke("accounts", "quota", "off")
     assert json.loads(invoke("accounts", "--json"))["edge"]["state"] == "ready"

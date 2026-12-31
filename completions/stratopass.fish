@@ -74,6 +74,8 @@ function __stratopass_options
                 set -a used env
             case --capture
                 set -a used capture
+            case --tail
+                set -a used tail
         end
         set -e words[1..2]
     end
@@ -89,7 +91,9 @@ function __stratopass_options
             test "$provider" = codex-agent
         case capture
             # Without a selector the provider defaults to Codex over SSH.
-            not contains -- env $used; and contains -- "$provider" '' codex ssh
+            not contains -- tail $used; and not contains -- env $used; and contains -- "$provider" '' codex ssh
+        case tail
+            not contains -- capture $used
         case bin
             return 0
         case providers
@@ -116,7 +120,7 @@ complete -c stratopass -n "$run; and __stratopass_options account" -l account -x
 complete -c stratopass -n "$run; and __stratopass_options env" -l env -x -d 'Codex agent environment ID'
 complete -c stratopass -n "$run; and __stratopass_options capture" -l capture -x -d 'Limit SSH output capture in bytes'
 complete -c stratopass -n "$run" -l timeout -x -d 'Timeout in seconds'
-complete -c stratopass -n "$run" -l tail -x -d 'Bytes to retain per output stream'
+complete -c stratopass -n "$run; and __stratopass_options tail" -l tail -x -d 'Bytes to retain per output stream'
 complete -c stratopass -n "$run" -l cwd -x -a '(__fish_complete_directories)' -d 'Working directory'
 complete -c stratopass -n "$run" -l script -rF -d 'Local script file'
 complete -c stratopass -n "$run" -a -- -d 'Pass the program and arguments'
@@ -135,10 +139,24 @@ set -l quota '__stratopass_command accounts; and test (count (commandline -opc))
 complete -c stratopass -n "$quota" -a off -d 'Disable quota checks'
 complete -c stratopass -n "$quota" -a / -d 'Absolute path to the quota executable'
 complete -c stratopass -n "$quota; and string match -qr '^~?/' -- (commandline -ct)" -F
+
+function __stratopass_lock_dir
+    set -l token (commandline -ct)
+    if test -z "$token"
+        echo /
+    else if string match -qr '^~?/' -- "$token"
+        __fish_complete_directories
+    end
+end
+
+set -l quota_options '__stratopass_command accounts; and test (count (commandline -opc)) -ge 4; and test (commandline -opc)[3] = quota; and test (commandline -opc)[4] != off'
+complete -c stratopass -n "$quota_options; and not contains -- --pin (commandline -opc)" -l pin -d 'Pin the identity of each configured account'
+complete -c stratopass -n "$quota_options; and not contains -- --lock-dir (commandline -opc)[5..-2]" -l lock-dir -x -a '(__stratopass_lock_dir)' -d 'Absolute directory for account locks'
+
 set -l add '__stratopass_command accounts; and test (count (commandline -opc)) -ge 4; and test (commandline -opc)[3] = add'
 complete -c stratopass -n "$add; and __stratopass_options selector" -l provider -x -a '(__stratopass_options providers)' -d 'Account provider'
 complete -c stratopass -n "$add; and __stratopass_options bin" -l bin -rF -d 'Provider executable'
-complete -c stratopass -n "$add; and __stratopass_options workspace" -s w -x -d 'Provider workspace'
+complete -c stratopass -n "$add; and __stratopass_options workspace" -s w -l workspace -x -d 'Provider workspace'
 
 complete -c stratopass -n '__stratopass_command list health prune; and not contains -- --json (commandline -opc)' -l json -d 'Print JSON'
 complete -c stratopass -n '__stratopass_command list; and not contains -- --limit (commandline -opc)[3..-2]' -l limit -x -d 'Maximum number of jobs to list'

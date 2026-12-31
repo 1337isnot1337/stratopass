@@ -14,7 +14,7 @@ using json = nlohmann::json;
 using Args = std::vector<std::string>;
 using Save = std::function<void(const json &)>;
 struct Job {
-    std::string id, provider, workspace, bin, script, env, cwd, profile, account, account_revision;
+    std::string id, provider, workspace, bin, script, env, cwd, profile, account, account_revision, launcher_dir;
     bool capture = false;
     Args argv;
     int timeout = 900;
@@ -74,7 +74,7 @@ Outcome run_local(const Job &, const Save &);
 
 namespace sf {
 Job load_profile(const std::string &name);
-using BatchRun = std::function<int(const Args&, bool, json&)>;
+using BatchRun = std::function<int(const Args&, bool, json&, std::string&)>;
 int batch(const Args &args, const BatchRun &run);
 using JobVisitor = std::function<void(json)>;
 using ScanJobs = void (*)(const JobVisitor &);
@@ -87,6 +87,7 @@ int prune(const Args &args, ScanLockedJobs scan, bool as_json);
 fs::path accounts_path();
 json read_accounts(const fs::path &path);
 Job account_job(const std::string &name, const json &record);
+void check_environment(const Job &job);
 void check_account_name(const std::string &name);
 json quota_snapshot(const std::string &absolute_bin);
 int transfer(const std::string &action, const Args &args);

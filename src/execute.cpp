@@ -54,7 +54,18 @@ struct Fd {
 
 struct Channel {
     Fd parent, child;
-    explicit Channel(bool input) {
+    enum Kind { read_output, write_input, empty_input };
+    explicit Channel(Kind kind) {
+        // Empty stdin needs only a read end. If /dev/null is unavailable,
+        // fall back to closing the socket peer immediately after spawning.
+        if (kind == empty_input) {
+            child.value = ::open("/dev/null", O_RDONLY | O_CLOEXEC | O_NOCTTY);
+            if (child.value >= 0) {
+                child.above_stdio();
+                return;
+            }
+        }
+        const bool input = kind != read_output;
         int ends[2];
         // A socket for stdin lets us suppress SIGPIPE without changing signal handlers.
 #ifdef __APPLE__
@@ -301,7 +312,8 @@ Capture execute(const Proc& p) {
 
     const auto deadline = Clock::now() + std::chrono::seconds(p.timeout);
     Output out(p.out_file, result.out), err(p.err_file, result.err);
-    Channel input(true), output(false), error(false);
+    Channel input(p.input.empty() ? Channel::empty_input : Channel::write_input);
+    Channel output(Channel::read_output), error(Channel::read_output);
     pid_t pid = -1;
     const int rc = launch(p, input.child.value, output.child.value, error.child.value, pid);
     if (rc) {

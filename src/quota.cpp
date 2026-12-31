@@ -29,10 +29,14 @@ json normalize(const json &row) {
         remaining[key] = *it;
     }
     if (state == "ready") {
-        if (age.is_null() || age < 0 || age > 900) state = "stale";
-        else if (remaining.empty()) state = "unavailable";
-        else if (depleted) state = "depleted/reserved";
-        else if (busy.get<bool>()) state = "busy";
+        if (age.is_null() || age < 0 || age > 900)
+            state = "stale";
+        else if (remaining.empty())
+            state = "unavailable";
+        else if (depleted)
+            state = "depleted/reserved";
+        else if (busy.get<bool>())
+            state = "busy";
     }
 
     // Whitelist fields instead of copying provider-specific account metadata.
@@ -40,7 +44,10 @@ json normalize(const json &row) {
     if (const auto id = row.find("identity"); id != row.end() && !id->is_null()) {
         const auto &hex = id->get_ref<const std::string &>();
         require(hex.size() == 64 && hex.find_first_not_of("0123456789abcdefABCDEF") == hex.npos);
-        result["identity"] = hex;
+        auto lower = hex;
+        for (auto &c : lower)
+            if (c >= 'A' && c <= 'F') c += 'a' - 'A';
+        result["identity"] = std::move(lower);
     }
     return result;
 }

@@ -1,5 +1,6 @@
 #include "sf.hpp"
 
+#include <algorithm>
 #include <chrono>
 #include <string_view>
 #include <thread>
@@ -89,15 +90,19 @@ Outcome run_dock(const Job &j, const Save &save) {
                 "Unconfirmed submission. Check dock jobs -w " + j.workspace + " --json before retrying"};
     save({{"state", "running"}, {"remote_id", id}});
 
-    auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(j.timeout) + 45s;
+    using Clock = std::chrono::steady_clock;
+    auto deadline = Clock::now() + std::chrono::seconds(j.timeout) + 45s;
+    auto delay = 100ms;
     bool cancel_sent = false;
     int failures = 0;
-    while (std::chrono::steady_clock::now() < deadline) {
+    while (Clock::now() < deadline) {
         if (!cancel_sent && fs::exists(cancel)) {
             dock({"cancel", id});
             cancel_sent = true; // Only status can confirm cancellation.
-            deadline = std::chrono::steady_clock::now() + 30s;
+            deadline = Clock::now() + 30s;
+            delay = 100ms;
         }
+        const auto started = Clock::now();
         auto status = reply(dock({"status", id, "--json"}));
         if (status.is_null()) {
             if (++failures == 3) break;
@@ -132,7 +137,13 @@ Outcome run_dock(const Job &j, const Save &save) {
             }
             if (!code.is_null()) break;
         }
-        std::this_thread::sleep_for(1s);
+        // Back off faster for costly CLI calls. Keep the original one-second
+        // spacing on transport failures so retries aren't exhausted in a burst.
+        const auto now = Clock::now();
+        const auto cost = std::chrono::ceil<std::chrono::milliseconds>(now - started);
+        delay = failures ? 1000ms : std::clamp(cost, delay, 1000ms);
+        std::this_thread::sleep_until(std::min(deadline, now + delay));
+        delay = std::min(delay * 2, 1000ms);
     }
     return {"unknown", {}, "Unconfirmed result. Check dock status " + id + " --json"};
 }

@@ -28,7 +28,7 @@ fs::path slot_path(const json &config, const std::string &name) {
 }
 
 json snapshot(const json &config) {
-    return config.contains("quota_command")
+    return config.contains("quota_command") && executable(config.at("quota_command").get<std::string>())
                ? quota_snapshot(config.at("quota_command").get<std::string>())
                : json::object();
 }
@@ -42,12 +42,11 @@ json describe(const Job &job, const json &config, const json &quota) {
         auto it = quota.find(job.account);
         if (it == quota.end())
             info["state"] = "unavailable";
-        else {
+        else if (record.contains("identity") && record.at("identity") != it->value("identity", ""))
+            info["state"] = "identity-changed";
+        else
             for (auto key : {"age_s", "remaining_pct", "state"})
                 info[key] = it->at(key);
-            if (record.contains("identity") && record.at("identity") != it->value("identity", ""))
-                info["state"] = "identity-changed";
-        }
     } else if (record.contains("identity"))
         info["state"] = "unavailable";
     if (!executable(job.bin.empty() ? provider_bin(provider) : job.bin) ||
@@ -107,6 +106,9 @@ void configure_quota(json &config, const Args &args) {
     }
     if (args.size() < 2 || !fs::path(args[1]).is_absolute() || !executable(args[1]))
         throw Error("expected an absolute quota executable path or off");
+#ifdef _WIN32
+    if (!fs::path(args[1]).has_extension()) throw Error("include the quota executable extension");
+#endif
     bool pin = false;
     std::string locks;
     for (size_t i = 2; i < args.size(); ++i) {
@@ -157,6 +159,9 @@ std::unique_ptr<Lock> claim_account(const Job &job) {
     auto slot = std::make_unique<Lock>(slot_path(config, job.account));
     if (!slot->held || describe(job, config, snapshot(config)).at("state") != "ready")
         throw Error("account unavailable");
+    // A slow adapter may have overlapped a disable, rebind or quota change.
+    if (revision(read_accounts(accounts_path()), job.account) != job.account_revision)
+        throw Error("account changed during preflight");
     return slot;
 }
 
@@ -187,6 +192,8 @@ int accounts(const Args &args) {
             for (size_t i = 2; i < args.size(); i += 2) {
                 const auto &arg = args[i];
                 const std::string key = arg == "-w" || arg == "--workspace" ? "workspace"
+                                        : arg == "--env"                    ? "env"
+                                        : arg == "--launcher-dir"           ? "launcher_dir"
                                         : arg == "--provider"               ? "provider"
                                         : arg == "--bin"                    ? "bin"
                                                                             : "";

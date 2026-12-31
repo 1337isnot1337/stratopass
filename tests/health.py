@@ -35,7 +35,7 @@ with tempfile.TemporaryDirectory() as tmp:
                    email="canary@example.org", argv=["canary"], stdout="canary", stderr="canary")
         job.update(fields)
         directory = store / "jobs" / f"{i:016x}"
-        directory.mkdir(mode=0o700)
+        directory.mkdir(mode=0o777 if os.name == "nt" else 0o700)
         (directory / "meta.json").write_text(json.dumps(job), encoding="utf-8")
         return directory
 
@@ -44,7 +44,8 @@ with tempfile.TemporaryDirectory() as tmp:
     record(3, "failed", 10, exit=124, stderr_dropped=3)
     record(4, "blocked", 15, exit=None)
     record(5, "unknown", 30, provider="codex", account="lab")
-    record(6, "awaiting_receipt", 90, provider="claude", account=None)
+    record(6, "awaiting_receipt", 90, provider="claude", account=None,
+           remote_id="canary", url="https://canary.invalid/")
     record(7, "cancelled", 110, exit=130)
     record(8, "failed", 90000, exit=2)
     record(9, "failed", 0, created_ms=None)
@@ -62,11 +63,14 @@ with tempfile.TemporaryDirectory() as tmp:
     failures = report["recent_failures"]
     assert [row["id"] for row in failures] == [f"{i:016x}" for i in (3, 4, 2, 5, 11, 6)]
     assert failures[0]["exit"] == 124 and failures[0]["kind"] == "possible_timeout"
+    assert "has_remote_id" not in failures[0]
+    assert failures[3]["has_remote_id"] is False and failures[-1]["has_remote_id"] is True
     assert not report["recent_failures_truncated"]
     assert "stratopass collect" in report["hint"] and "before retrying" in report["hint"]
     text = health()
     assert "build-1" in text and "possible_timeout=1" in text and "before retrying" in text
-    assert json.loads(health("--since", "60", "--json"))["overall"]["jobs"] == 6
+    short = json.loads(health("--since", "60", "--json"))
+    assert short["overall"]["jobs"] == 6 and "collect" not in short["hint"]
     assert json.loads(health("--json", "--since", "100000"))["overall"]["jobs"] == 9
 
     if os.name == "posix":
@@ -101,10 +105,10 @@ with tempfile.TemporaryDirectory() as tmp:
     damaged = json.loads(health("--json"))
     assert damaged["accounts"] == {} and damaged["overall"]["jobs"] == 6
     assert damaged["overall"]["unknown"] == 6 and damaged["overall"]["success"] == 0
-    assert all(set(row) == {"id", "created_ms", "provider", "kind", "exit"}
+    assert all(set(row) == {"id", "created_ms", "provider", "kind", "exit", "has_remote_id"}
                for row in damaged["recent_failures"])
     assert [row["exit"] for row in damaged["recent_failures"]] == [None, 1, 0, None, None, None]
-    health()
+    assert "collect" not in health()
 
     # A program can also exit with a status normally used for a launch failure.
     record(9, "failed", 9, exit=126)
@@ -118,3 +122,23 @@ with tempfile.TemporaryDirectory() as tmp:
     workers = [line for line in health().splitlines() if line.startswith("account=worker-")]
     assert len(workers) == 32 and all("=0" not in line and "success=1" in line for line in workers)
     assert json.loads(health("--json"))["accounts"]["worker-20"]["blocked"] == 0
+
+    # A remote ID can help with reconciliation. Its presence alone never authorizes collection.
+    store = Path(tmp) / "recovery"
+    env["STRATO_STATE"] = str(store)
+    health("--json")
+    record(1, "unknown", 1, remote_id="canary", url="https://canary.invalid/")
+    record(2, "unknown", 2, provider="codex", remote_id="")
+    record(3, "unknown", 3, provider="local", remote_id={"id": "canary"})
+    record(4, "blocked", 4, provider="claude")
+    ssh = json.loads(health("--json"))
+    assert "collect" not in ssh["hint"] and "before retrying" in ssh["hint"]
+    unknown = [row for row in ssh["recent_failures"] if row["kind"] == "unknown"]
+    assert [row["has_remote_id"] for row in unknown] == [True, False, False]
+    text = health()
+    assert "collect" not in text and "has_remote_id=true" in text and "has_remote_id=false" in text
+    record(5, "unknown", 5, provider="codex-agent", remote_id="canary")
+    mixed = json.loads(health("--json"))
+    assert "codex-agent" in mixed["hint"] and "stratopass collect" in mixed["hint"]
+    assert "ssh" not in mixed["hint"] and "claude" not in mixed["hint"]
+    assert mixed["recent_failures"][-1]["has_remote_id"] is True

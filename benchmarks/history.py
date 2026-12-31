@@ -1,9 +1,9 @@
 """Compare v0.2.0 and candidate list output offline on Linux.
 
 Use one private history for all commands. Discard one warmup per command,
-then rotate the order over three rounds. CPU and peak RSS come from wait4.
-Peak RSS can include inherited launcher memory. Only correctness and the
-strictly greater than 99% stdout reduction are pass/fail criteria.
+then rotate the order over three rounds. GNU time measures CLI peak RSS.
+Wall and CPU times include that launcher. Only correctness and the strictly
+greater than 99% stdout reduction are pass/fail criteria.
 """
 
 import argparse
@@ -27,8 +27,8 @@ def seed(root):
     for i in range(JOBS):
         directory = jobs / f"{i:016x}"
         directory.mkdir(mode=0o700)
-        # Coprime stride gives unique timestamps unrelated to ID or insertion order.
-        created = (i * 7919) % JOBS
+        # Fixed Unix milliseconds with unique times out of ID and insertion order.
+        created = 1_700_000_000_000 + (i * 7919) % JOBS
         row = dict(id=directory.name, provider="local", state="done", exit=0,
                    created_ms=created, started_ms=created + 1, finished_ms=created + 2)
         (directory / "meta.json").write_text(json.dumps(row), encoding="utf-8")
@@ -37,12 +37,16 @@ def seed(root):
 
 
 def measure(args, env, expected):
+    # GNU time forks after exec, keeping the Python heap out of the CLI's RSS.
+    # wait4 includes the reaped CLI's CPU without GNU time's 10 ms rounding.
+    metrics = Path(env["STRATO_STATE"]) / "rss"
+    command = ["/usr/bin/time", "-f", "%M", "-o", str(metrics), *args]
     with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
         actions = [(os.POSIX_SPAWN_OPEN, 0, os.devnull, os.O_RDONLY, 0),
                    (os.POSIX_SPAWN_DUP2, out.fileno(), 1),
                    (os.POSIX_SPAWN_DUP2, err.fileno(), 2)]
         start = time.perf_counter()
-        pid = os.posix_spawn(args[0], args, env, file_actions=actions)
+        pid = os.posix_spawn(command[0], command, env, file_actions=actions)
         _, status, usage = os.wait4(pid, 0)
         wall_ms = (time.perf_counter() - start) * 1000
         if status or err.seek(0, os.SEEK_END):
@@ -51,7 +55,7 @@ def measure(args, env, expected):
         out.seek(0)
         if json.load(out) != expected:
             raise ValueError(f"{args} did not return the newest {len(expected)} records in order")
-        return wall_ms, (usage.ru_utime + usage.ru_stime) * 1000, usage.ru_maxrss, size
+        return wall_ms, (usage.ru_utime + usage.ru_stime) * 1000, int(metrics.read_text()), size
 
 
 def summarize(samples):

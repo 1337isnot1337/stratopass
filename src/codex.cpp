@@ -147,7 +147,9 @@ Outcome run_codex(const Job& j, const Save& save) {
         // cannot fit even before framing, before the CLI creates a thread.
         if (p.input.size() >= 64 * 1024 * 1024)
             return {"blocked", {}, "Prompt exceeds the Codex Cloud request limit"};
-        p.timeout = j.timeout;
+        // The VM enforces the program deadline. Allow setup and delivery
+        // of the final receipt even for a one-second program budget.
+        p.timeout = j.timeout + 120;
         p.limit = 8 * 1024 * 1024;
 
         save({{"state", "submitting"}});
@@ -205,7 +207,11 @@ Outcome run_codex(const Job& j, const Save& save) {
         if (result.code != 0 || result.timed_out || result.cancelled || result.truncated ||
             !complete || message.empty())
             return {"unknown", {}, "Codex completion could not be confirmed"};
-        return import_receipt(j, message);
+        // Only the completed final answer is eligible. A provider may add
+        // Markdown fences, but conflicting receipts must still fail closed.
+        auto receipt = find_receipt(message,j.id);
+        if (!receipt) return {"unknown", {}, "No unique verified Codex receipt"};
+        return import_receipt(j, *receipt);
     } catch (const std::exception&) {
         // Parser and transport exceptions can contain prompt or event data.
         if (!submitted) return {"blocked", {}, "Could not prepare Codex submission"};

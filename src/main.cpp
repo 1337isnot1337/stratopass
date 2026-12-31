@@ -61,9 +61,10 @@ constexpr auto usage = R"(StratoPass 0.3.0  |  Run programs on cloud workspaces 
   stratopass doctor|stats [--json]
   stratopass list [--limit N] [--json]
   stratopass accounts [--brief|--json]
-  stratopass accounts add NAME --provider NAME [-w WORKSPACE] [--bin ABSOLUTE_PATH]
+  stratopass accounts add NAME --provider NAME [-w WORKSPACE] [--bin PATH]
+                        [--env ID] [--launcher-dir DIR]
   stratopass accounts enable|disable|remove NAME
-  stratopass accounts quota ABSOLUTE_PATH|off
+  stratopass accounts quota ABSOLUTE_PATH|off [--pin] [--lock-dir DIR]
   stratopass health [--since SECONDS] [--json]
   stratopass prune --older-than SECONDS [--apply] [--json]
 
@@ -220,11 +221,10 @@ Request parse(const Args &args) {
     if (j.workspace.size() > 255 || j.workspace.find_first_of("\r\n\t\033") != std::string::npos)
         throw Error("invalid workspace");
     if (options.contains("--env")) {
+        if (!j.env.empty() && options.at("--env") != j.env)
+            throw Error("account already selects the environment");
         j.env = options.at("--env");
-        constexpr auto allowed_env = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_.-";
-        if (j.provider != "codex-agent" || j.env.size() > 255 || j.env.find_first_of("_.-") == 0 ||
-            j.env.find_first_not_of(allowed_env) != std::string::npos)
-            throw Error("expected a valid --env ID for codex-agent");
+        check_environment(j);
     }
     if (options.contains("--capture")) {
         if ((j.provider != "codex" && j.provider != "ssh") || options.contains("--tail"))
@@ -432,11 +432,21 @@ int report(const fs::path &dir, const json &m, bool machine, bool logs = false, 
         std::cout << m.dump() << '\n';
     else {
         if (logs || m.at("exit").is_number()) {
-            if (m.value("logs_pruned", false)) throw Error("job logs were pruned");
+            std::unique_ptr<Lock> replay_lock;
+            if (previous && m.at("state") == "done") {
+                // Hold the same lock as prune across both streams. A just-finished
+                // worker may be publishing its exit before releasing the lock.
+                for (int i = 0;; ++i) {
+                    replay_lock = std::make_unique<Lock>(dir / "worker.lock");
+                    if (replay_lock->held) break;
+                    if (i == 10) throw Error("job logs busy; retry result");
+                    std::this_thread::sleep_for(10ms);
+                }
+                if (metadata(dir).value("logs_pruned", false)) throw Error("job logs were pruned");
+            }
             replay(dir / "stdout", STDOUT_FILENO);
             replay(dir / "stderr", STDERR_FILENO);
-            if (previous && (logs || m.at("state") == "done") &&
-                metadata(dir).value("logs_pruned", false))
+            if (previous && logs && !replay_lock && metadata(dir).value("logs_pruned", false))
                 throw Error("job logs were pruned");
         }
         if (!logs && !m.at("exit").is_number()) {
@@ -670,8 +680,16 @@ int command(const std::string &action, Args args) {
     if (action == "_worker") return worker(args);
 #endif
     if (action == "batch")
-        return batch(args, [](const Args &row, bool dry, json &output) {
+        return batch(args, [](const Args &row, bool dry, json &output, std::string &revision) {
             auto req = parse(row);
+            if (dry)
+                revision = req.job.account_revision;
+            else if (revision != req.job.account_revision) {
+                output = {{"state", "blocked"},
+                          {"exit", nullptr},
+                          {"message", "account changed after batch preflight"}};
+                return 125;
+            }
             req.dry = dry;
             req.machine = true;
             return start(std::move(req), false, &output);

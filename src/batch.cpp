@@ -114,6 +114,7 @@ namespace {
 int run_rows(json::array_t &rows, const BatchRun &run, bool dry, size_t jobs) {
     Scripts scripts;
     std::vector<int> codes(rows.size());
+    std::vector<std::string> revisions(rows.size());
     std::vector<Args> commands(dry ? 0 : rows.size());
     Args scratch;
     for (size_t index = 0; index < rows.size(); ++index) {
@@ -146,7 +147,7 @@ int run_rows(json::array_t &rows, const BatchRun &run, bool dry, size_t jobs) {
             // Validate the exact copy used at execution, even if the original
             // changes during preflight. Dry runs never create staging files.
             if (!dry && script && !script->empty()) scripts.snapshot(*script);
-            codes[index] = run(command, true, row);
+            codes[index] = run(command, true, row, revisions[index]);
             if (!dry) {
                 if (codes[index] != 0) throw std::invalid_argument("preflight failed");
                 row = nullptr;
@@ -162,7 +163,7 @@ int run_rows(json::array_t &rows, const BatchRun &run, bool dry, size_t jobs) {
         try {
             // Release finished commands without waiting for the slowest row.
             const auto command = std::move(commands[i]);
-            codes[i] = run(command, false, rows[i]);
+            codes[i] = run(command, false, rows[i], revisions[i]);
         } catch (const std::exception &e) {
             codes[i] = 125;
             rows[i] = unknown(e.what());

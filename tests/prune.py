@@ -10,7 +10,7 @@ import time
 
 binary = Path(sys.argv[1]).resolve()
 
-with tempfile.TemporaryDirectory() as tmp, ExitStack() as cleanup:
+with tempfile.TemporaryDirectory() as tmp, ExitStack() as lock:
     store = Path(tmp) / "state"
     env = dict(os.environ, STRATO_STATE=str(store), HOME=tmp)
 
@@ -48,7 +48,8 @@ with tempfile.TemporaryDirectory() as tmp, ExitStack() as cleanup:
 
     def fixture(**fields):
         directory = jobs / f"{len(protected):016x}"
-        directory.mkdir(mode=0o700)
+        # Use the default Windows mode to inherit the CLI's private ACL.
+        directory.mkdir(mode=0o777 if os.name == "nt" else 0o700)
         meta = dict(job, id=directory.name)
         meta.update(fields)
         (directory / "meta.json").write_text(json.dumps(meta))
@@ -82,14 +83,11 @@ with tempfile.TemporaryDirectory() as tmp, ExitStack() as cleanup:
     unsafe = fixture()
     (unsafe / "stderr").unlink()
     (unsafe / "stderr").mkdir()
-    # Windows locks use an exclusive handle. POSIX additionally needs flock.
-    locked = cleanup.enter_context((fixture() / "worker.lock").open("r+b"))
+    lock_path = fixture() / "worker.lock"
     if os.name == "nt":
         readonly = fixture() / "stderr"
         readonly.chmod(0o400)
     else:
-        import fcntl
-        fcntl.flock(locked, fcntl.LOCK_EX)
         fixture().chmod(0o755)
         alias = fixture()
         outside = alias.rename(Path(tmp) / alias.name)
@@ -106,6 +104,17 @@ with tempfile.TemporaryDirectory() as tmp, ExitStack() as cleanup:
                 for path in directory.iterdir() if path.is_file()}
 
     original = snapshot()
+    if os.name == "nt":
+        # Match the native worker's zero sharing mode. Snapshot outside the lock.
+        import _winapi
+        handle = _winapi.CreateFile(str(lock_path), _winapi.GENERIC_READ | _winapi.GENERIC_WRITE,
+                                    0, _winapi.NULL, _winapi.OPEN_EXISTING, 0, _winapi.NULL)
+        lock.callback(_winapi.CloseHandle, handle)
+    else:
+        import fcntl
+        locked = lock.enter_context(lock_path.open("r+b"))
+        fcntl.flock(locked, fcntl.LOCK_EX)
+
     preview = dict(dry_run=True, older_than=60, jobs=1, files=2, bytes=size)
     assert prune() == preview
     assert "--apply" in cli("prune", "--older-than", "60").stdout
@@ -122,14 +131,19 @@ with tempfile.TemporaryDirectory() as tmp, ExitStack() as cleanup:
     assert (target / "artifact").read_bytes() == b"keep"
     assert (target / "receipt.json").read_bytes() == b"{}"
     assert prune("--apply") == dict(preview, dry_run=False, jobs=0, files=0, bytes=0)
+    lock.close()
     assert snapshot() == original
     assert not cli("result", silent.name).stdout
+    # Prove the lock alone kept this otherwise eligible job out of the scan.
+    assert prune("--apply") == dict(preview, dry_run=False, bytes=6)
+    assert not (lock_path.parent / "stdout").exists()
 
     # Simulate interruptions after marking the job and after removing one stream.
     partial = fixture(logs_pruned=True)
     assert "pruned" in cli("logs", partial.name, expected=125).stderr
     assert prune() == dict(preview, bytes=6)
     (partial / "stdout").unlink()
+    assert prune() == dict(preview, files=1, bytes=3)
     (partial / "stderr").write_bytes(b"")
     assert prune("--apply") == dict(preview, dry_run=False, files=1, bytes=0)
     assert not (partial / "stderr").exists()

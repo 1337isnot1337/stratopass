@@ -6,6 +6,7 @@
 #include <chrono>
 #include <iostream>
 #include <iterator>
+#include <set>
 #include <utility>
 
 namespace sf {
@@ -16,10 +17,15 @@ const json &field(const json &job, const char *key) {
     return it == job.end() ? missing : *it;
 }
 
+// Match the providers accepted by collect. SSH, Codex SSH and local jobs have no receipt.
+const std::set<std::string> receipt_providers{"codex-agent", "claude", "gemini", "colab",
+                                              "colab-ssh",   "raft",   "dock"};
+
 std::string provider_name(const json &value) {
-    for (const char *name : {"codex", "ssh", "dock", "raft", "colab", "colab-ssh", "gemini",
-                             "codex-agent", "claude", "local"})
-        if (value == name) return name;
+    if (!value.is_string()) return "unknown";
+    const auto &name = value.get_ref<const std::string &>();
+    if (name == "codex" || name == "ssh" || name == "local" || receipt_providers.contains(name))
+        return name;
     return "unknown";
 }
 
@@ -119,6 +125,7 @@ int health(ScanJobs scan, const Args &args) {
     std::map<std::string, Summary> providers, accounts;
     using Key = std::pair<std::uint64_t, std::string>;
     std::map<Key, json, std::greater<>> recent;
+    std::set<std::string> collectible;
     bool limited = false, possible_launch_error = false;
     scan([&](const json &job) {
         const auto &created = field(job, "created_ms");
@@ -129,7 +136,8 @@ int health(ScanJobs scan, const Args &args) {
         const auto provider = provider_name(field(job, "provider"));
         const auto account = account_name(field(job, "account"));
         const auto code = exit_code(field(job, "exit"));
-        const auto kind = classify(field(job, "state"), code);
+        const auto &state = field(job, "state");
+        const auto kind = classify(state, code);
         auto dropped = [&](const char *key) {
             const auto &value = field(job, key);
             return value.is_number_unsigned() && value != 0;
@@ -139,6 +147,8 @@ int health(ScanJobs scan, const Args &args) {
         providers[provider].add(kind, truncated);
         if (!account.empty()) accounts[account].add(kind, truncated);
         if (kind == Success || kind == Active || kind == Cancelled) return;
+        if ((state == "unknown" || state == "awaiting_receipt") && receipt_providers.contains(provider))
+            collectible.insert(provider);
         if (kind == ProgramFailed && (code == 126 || code == 127)) possible_launch_error = true;
 
         // scan_history verifies the job ID. Never copy arbitrary fields or free-form provider messages.
@@ -156,13 +166,26 @@ int health(ScanJobs scan, const Args &args) {
                         {"kind", labels[kind]},
                         {"exit", code ? json(*code) : json(nullptr)}};
         if (!account.empty()) failure["account"] = account;
+        if (kind == Unknown || kind == AwaitingReceipt) {
+            const auto &remote = field(job, "remote_id");
+            failure["has_remote_id"] =
+                remote.is_string() && !remote.get_ref<const std::string &>().empty();
+        }
         recent.emplace(std::move(key), std::move(failure));
     });
 
     std::string hint;
     if (overall.counts[Unknown] || overall.counts[AwaitingReceipt])
-        hint = "Unverified jobs may have run. Check the original workspace before retrying. "
-               "Use stratopass status ID and, for a matching receipt, stratopass collect ID FILE.";
+        hint = "Unverified jobs may have run. Check stratopass status ID and the original workspace "
+               "before retrying.";
+    if (!collectible.empty()) {
+        hint += " For matching receipts from ";
+        for (const auto &name : collectible) {
+            if (name != *collectible.begin()) hint += ", ";
+            hint += name;
+        }
+        hint += " only, use stratopass collect ID FILE.";
+    }
     if (possible_launch_error) {
         if (!hint.empty()) hint += ' ';
         hint +=
@@ -194,7 +217,9 @@ int health(ScanJobs scan, const Args &args) {
             std::cout << key.second << ' ' << row.at("provider").get<std::string>();
             if (row.contains("account"))
                 std::cout << " account=" << row.at("account").get<std::string>();
-            std::cout << ' ' << row.at("kind").get<std::string>() << " exit=" << row.at("exit") << '\n';
+            std::cout << ' ' << row.at("kind").get<std::string>() << " exit=" << row.at("exit");
+            if (row.contains("has_remote_id")) std::cout << " has_remote_id=" << row.at("has_remote_id");
+            std::cout << '\n';
         }
         if (limited) std::cout << "Showing the 10 most recent failures.\n";
         if (!hint.empty()) std::cout << hint << '\n';

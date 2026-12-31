@@ -54,6 +54,10 @@ if mode == "malformed":
     print('{"private-event":')
     sys.exit(0)
 text = receipt
+if mode == "fenced":
+    text = chr(96)*3 + "json\n" + text + chr(96)*3
+elif mode == "ambiguous":
+    text += json.dumps(dict(json.loads(receipt), exit=98))
 if mode == "no-receipt":
     text = "private-event"
 elif mode == "corrupt":
@@ -106,6 +110,8 @@ def check(mode, args, state, code, *, script=None, stdout=b"", stderr=b""):
             return subprocess.run([cli, *argv], env=env, cwd=root, capture_output=True,
                                   stdin=subprocess.DEVNULL, timeout=10)
 
+        if mode == "timeout":
+            options.extend(["--timeout","1"])
         if mode == "environment":
             invalid = run("run", "--provider", "codex-agent", "--env", "--model", "--", *args)
             assert invalid.returncode == 125 and not (root / "calls").exists(), invalid
@@ -168,10 +174,12 @@ def check(mode, args, state, code, *, script=None, stdout=b"", stderr=b""):
         assert out.read_bytes() == stdout and out.with_name("stderr").read_bytes() == stderr
 
 
-for mode in ("no-ack", "no-thread", "commentary-only", "no-receipt", "corrupt",
+for mode in ("ambiguous", "no-ack", "no-thread", "commentary-only", "no-receipt", "corrupt",
              "failed-turn", "incomplete", "transport-error", "malformed"):
     check(mode, ["/bin/echo", "unverified"], "unknown", 0, stdout=b"unverified\n")
 
+check("timeout", ["/bin/sleep", "5"], "failed", 124)
+check("fenced", ["/bin/echo", "ok"], "done", 0, stdout=b"ok\n")
 check("environment", ["/bin/echo", "--env", "literal"], "done", 0, stdout=b"--env literal\n")
 check("account", ["/bin/echo", "account"], "done", 0, stdout=b"account\n")
 literal = ["", "two words", "$HOME", "$(echo expanded)", "*", "a'b", "a\nb", "--provider"]

@@ -36,12 +36,20 @@ std::string conversation_id(std::string id) {
 // Keep the launcher directory stable for installations that require workspace
 // trust. Neither job data nor the tmux socket belongs in this directory.
 fs::path launcher(const Job &job) {
-    auto dir = fs::absolute(job.dir).parent_path().parent_path() / "gemini-workspace";
-    if (auto override = std::getenv("STRATO_GEMINI_DIR"); override && *override) {
+    fs::path dir = job.launcher_dir;
+    if (!dir.empty()) {
+        if (!dir.is_absolute()) throw std::runtime_error("Gemini launcher_dir must be absolute");
+    } else if (auto override = std::getenv("STRATO_GEMINI_DIR"); override && *override) {
         dir = override;
         if (!dir.is_absolute()) throw std::runtime_error("STRATO_GEMINI_DIR must be absolute");
-    } else if (::mkdir(dir.c_str(), 0700) && errno != EEXIST)
-        throw std::runtime_error("Cannot create the Gemini launcher directory");
+    } else {
+        dir = fs::absolute(job.dir).parent_path().parent_path() / "gemini-workspace";
+        if (::mkdir(dir.c_str(), 0700) && errno != EEXIST)
+            throw std::runtime_error("Cannot create the Gemini launcher directory");
+    }
+    // A trailing slash or /. makes lstat follow a final symlink.
+    while (dir.has_relative_path() && (!dir.has_filename() || dir.filename() == "."))
+        dir = dir.parent_path();
     struct stat st{};
     if (::lstat(dir.c_str(), &st) || !S_ISDIR(st.st_mode) || st.st_uid != ::geteuid() ||
         (st.st_mode & 0077) || !fs::is_empty(dir))
@@ -84,10 +92,12 @@ Proc client(const fs::path &dir) {
     return p;
 }
 
-bool idle(const Terminal &terminal, const std::string &id) {
+std::string idle_conversation(const Terminal &terminal) {
+    constexpr std::string_view prefix = "stratopass idle ";
     auto title = terminal.call({"display-message", "-p", "#{pane_title}"});
     title.resize(title.find_last_not_of(" \t\r\n") + 1);
-    return title == "stratopass idle " + id;
+    if (!title.starts_with(prefix)) return {};
+    return conversation_id(title.substr(prefix.size()));
 }
 
 // agy's default title is optional and user-configurable. Request only
@@ -221,10 +231,10 @@ Outcome run_gemini(const Job &job, const Save &save) {
     try {
         if (cancelled()) return stopped;
         const auto agy = job.bin.empty() ? "agy" : job.bin;
-        const auto id = conversation_id(job.workspace);
-        if (id.empty())
-            throw std::runtime_error("Set --workspace to a full Gemini remote conversation UUID. "
-                                     "Start agy --remote-agent and send one message first");
+        const bool fresh = job.workspace == "new";
+        auto id = conversation_id(job.workspace);
+        if (!fresh && id.empty())
+            throw std::runtime_error("Set --workspace to a full Gemini remote conversation UUID or new");
         // tmux interprets a trailing semicolon as a command separator even
         // when new-session receives an argument vector directly.
         if (agy.ends_with(';') || agy.starts_with('-'))
@@ -251,8 +261,10 @@ Outcome run_gemini(const Job &job, const Save &save) {
             throw std::runtime_error("Gemini remote Bash requires Antigravity CLI 1.6.4 or newer");
 
         Terminal terminal(std::move(p));
-        terminal.call({"new-session", "-d", "-x", "4096", "-y", "80", agy, "--settings",
-                       title_settings(), "--remote-agent", "--resume", id});
+        Args launch{"new-session", "-d", "-x", "4096", "-y", "80", agy, "--settings",
+                    title_settings(), "--remote-agent"};
+        if (!fresh) launch.insert(launch.end(), {"--resume", id});
+        terminal.call(launch);
         const auto marker = "{\"job\":\"" + job.id + "\"";
         size_t previous_hints = 0;
         std::string previous;
@@ -275,9 +287,17 @@ Outcome run_gemini(const Job &job, const Save &save) {
                             "Gemini already shows output for this job. Check the remote session");
                     previous_hints = std::max(previous_hints, expansion_count(before));
                 }
-                if (matched && idle(terminal, id)) {
-                    compact = next_compact;
-                    return true;
+                if (matched) {
+                    const auto active = idle_conversation(terminal);
+                    // Only a fresh remote workspace can supply its own ID.
+                    // Once bound, never follow the terminal to a different session.
+                    if (fresh && !bash && id.empty()) id = active;
+                    if (!active.empty() && active == id) {
+                        compact = next_compact;
+                        return true;
+                    }
+                    if (bash && !active.empty())
+                        throw std::runtime_error("Gemini conversation changed before submission");
                 }
                 std::this_thread::sleep_until(std::min(until, Clock::now() + delay));
                 delay = std::min(delay * 2, bash ? 300ms : 800ms);
@@ -286,7 +306,7 @@ Outcome run_gemini(const Job &job, const Save &save) {
         };
         if (!wait_ready(false, 55s))
             throw std::runtime_error(
-                "Check local python3, agy --remote-agent --resume and workspace trust in " +
+                "Check local python3, agy --remote-agent and workspace trust in " +
                 dir.string());
         terminal.call({"send-keys", "-l", "!"});
         if (!wait_ready(true, 5s)) throw std::runtime_error("Gemini did not confirm remote Bash mode");
@@ -297,7 +317,7 @@ Outcome run_gemini(const Job &job, const Save &save) {
         terminal.call({"paste-buffer", "-p", "-d"});
         if (!wait_ready(true, 4s, command))
             throw std::runtime_error("Could not verify the complete Gemini Bash paste");
-        save({{"state", "submitting"}});
+        save({{"state", "submitting"}, {"remote_id", id}});
         if (cancelled()) return stopped;
         submitted = true;
         terminal.call({"send-keys", "Enter"});
@@ -322,7 +342,7 @@ Outcome run_gemini(const Job &job, const Save &save) {
                 can_expand = pos == view.npos ? expansion_count(view) > previous_hints
                                               : view.find(expand_hint, pos) != view.npos;
             }
-            if (!expanded && can_expand && idle(terminal, id)) {
+            if (!expanded && can_expand && idle_conversation(terminal) == id) {
                 terminal.call({"send-keys", "C-o"});
                 expanded = true;
                 delay = 125ms;

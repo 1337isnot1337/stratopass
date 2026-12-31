@@ -45,14 +45,43 @@ with tempfile.TemporaryDirectory() as tmp:
     for invalid in [
         dict(entry, unexpected=True),
         dict(entry, bin="./transport"),
+        dict(entry, bin=str(tool) + "\0extra"),
+        dict(entry, workspace="-option"),
+        dict(entry, identity="z" * 64),
+        dict(entry, launcher_dir=str(root)),
+        dict(entry, provider="gemini", launcher_dir="."),
         dict(provider="local", bin=str(tool), disabled=False),
         *(dict(entry, disabled=value) for value in (1, "false", None)),
     ]:
         write(json.dumps({"accounts": {"edge": invalid}}))
         invoke("accounts", "--json")
 
+    # Validate every record before a quota probe, lookup or edit, even disabled ones.
+    damaged = json.dumps({"accounts": {"edge": entry, "other": dict(entry, disabled=True, typo=1)},
+                          "quota_command": str(tool)})
+    write(damaged)
+    invoke("accounts", "--json")
+    invoke("run", "--account", "edge", *dry)
+    invoke("accounts", "disable", "edge")
+    assert accounts.read_text() == damaged
+
     write(valid)
     assert json.loads(invoke("accounts", "--json", code=0))["edge"]["state"] == "ready"
+    assert json.loads(invoke("run", "--account", "edge", *dry, code=0))["workspace"] == "builder"
+
+    # The relative path resolves in cwd, and the hard link has a different name.
+    env["STRATO_ACCOUNTS"] = accounts.name
+    invoke("accounts", "--json")
+    env["STRATO_ACCOUNTS"] = str(accounts)
+    alias = root / "profile-alias.json"
+    os.link(accounts, alias)
+    for path in (accounts, alias):
+        env["STRATO_CONFIG"] = str(path)
+        invoke("accounts", "disable", "edge")
+        assert accounts.samefile(alias) and accounts.read_text() == valid
+    env["STRATO_CONFIG"] = str(profiles)
+    alias.unlink()
+
     # Only the path form changes between the rejected and accepted additions.
     other = root / "other-tool"
     other.write_bytes(tool.read_bytes())

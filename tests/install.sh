@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
+umask 022
 repo=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)
 binary=${1:?pass the absolute path to the built stratopass executable}
 tmp=$(mktemp -d /tmp/stratopass-install.XXXXXXXX)
@@ -71,6 +72,20 @@ done
 install_local --prefix "$tmp/custom prefix"
 test -x "custom prefix/bin/stratopass"
 cmp "$binary" "custom prefix/bin/stratopass"
+
+# Reject unsafe directories without changing their permissions or staging below them.
+mkdir unsafe
+chmod 775 unsafe
+reject "$tmp/unsafe"
+test ! -e unsafe/bin
+chmod 755 unsafe
+mkdir unsafe/bin
+chmod 757 unsafe/bin
+reject "$tmp/unsafe"
+test ! -e unsafe/bin/stratopass
+chmod 755 unsafe/bin
+install_local --prefix "$tmp/unsafe"
+cmp "$binary" unsafe/bin/stratopass
 
 # Only the selected archive is available. All fixtures carry the host binary.
 check_target() {
@@ -147,6 +162,25 @@ cmp expected "$stamp"
 install -m 755 original managed/bin/stratopass
 reject "$tmp/managed"
 cmp original managed/bin/stratopass
+cmp expected "$stamp"
+
+# Fail just the receipt rename after replacing the executable. A retry must
+# repair the old receipt without replacing the already verified executable.
+install -m 600 valid-stamp "$stamp"
+cat > tools/mv <<'EOF'
+#!/bin/sh
+if [ "${2##*/}" = .stratopass.sha256 ]; then exit 1; fi
+exec /bin/mv "$@"
+EOF
+chmod +x tools/mv
+if install_local --prefix "$tmp/managed" >diagnostic 2>&1; then exit 1; fi
+grep -Fq "Cannot record $tmp/$stamp" diagnostic
+cmp "$binary" managed/bin/stratopass
+cmp valid-stamp "$stamp"
+ln managed/bin/stratopass verified
+rm tools/mv
+install_local --prefix "$tmp/managed"
+[[ verified -ef managed/bin/stratopass ]]
 cmp expected "$stamp"
 
 # Simulate pinned release digests only for the old executable.

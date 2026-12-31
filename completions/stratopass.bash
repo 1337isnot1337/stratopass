@@ -9,16 +9,36 @@ _stratopass() {
     elif [[ $cmd == accounts && COMP_CWORD -eq 2 ]]; then
         words='--json --brief add remove enable disable quota'
     elif [[ $cmd == accounts && ${COMP_WORDS[2]} == quota ]]; then
-        (( COMP_CWORD == 3 )) || return 0
-        if [[ $cur == /* ]]; then
-            compopt -o default
-            return 0
+        if (( COMP_CWORD == 3 )); then
+            if [[ $cur == /* || $cur == '~/'* ]]; then
+                compopt -o default
+                return 0
+            fi
+            words='off /'
+        else
+            [[ ${COMP_WORDS[3]} != off ]] || return 0
+            words='--lock-dir --pin'
+            for ((i = 4; i < COMP_CWORD; ++i)); do
+                case ${COMP_WORDS[i]} in
+                    --pin) words=${words/--pin/} ;;
+                    --lock-dir)
+                        words=${words/--lock-dir/}
+                        if (( ++i == COMP_CWORD )); then
+                            case $cur in
+                                '') COMPREPLY=(/); compopt -o nospace ;;
+                                /*|'~/'*) compopt -o dirnames ;;
+                            esac
+                            return 0
+                        fi
+                        ;;
+                    *) return 0 ;;
+                esac
+            done
         fi
-        words='off /'
     else
         case $cmd in
             run|submit|accounts)
-                local start=2 have_bin=0 have_env=0 have_capture=0
+                local start=2 have_bin=0 have_env=0 limit=''
                 if [[ $cmd == accounts ]]; then
                     # Only "accounts add NAME" takes options after the name.
                     [[ ${COMP_WORDS[2]} == add && COMP_CWORD -ge 4 ]] || return 0
@@ -31,7 +51,7 @@ _stratopass() {
                             --profile|--account) provider=$pending ;;
                             --bin) have_bin=1 ;;
                             --env) have_env=1 ;;
-                            --capture) have_capture=1 ;;
+                            --capture|--tail) limit=$pending ;;
                             -w|--workspace) workspace=1 ;;
                             --script) script=1 ;;
                         esac
@@ -50,7 +70,7 @@ _stratopass() {
                 done
                 case $pending in
                     --provider)
-                        if (( have_capture )); then
+                        if [[ $limit == --capture ]]; then
                             words='codex ssh'
                         elif (( have_env )); then
                             words='codex-agent'
@@ -71,13 +91,16 @@ _stratopass() {
                             [[ -n $provider ]] || words+=' --provider'
                             (( have_bin )) || words+=' --bin'
                         else
-                            words='--timeout --tail --cwd --script --json --dry-run --'
+                            words='--timeout --cwd --script --json --dry-run --'
                             if [[ -z $provider ]]; then
                                 words+=' --provider --profile'
                                 (( workspace )) || words+=' --account'
                             fi
-                            if [[ ${provider:-codex} == codex || $provider == ssh ]] && (( !have_capture && !have_env )); then
-                                words+=' --capture'
+                            if [[ -z $limit ]]; then
+                                words+=' --tail'
+                                if [[ ${provider:-codex} == codex || $provider == ssh ]] && (( !have_env )); then
+                                    words+=' --capture'
+                                fi
                             fi
                             if [[ $provider == codex-agent ]] && (( !have_env )); then
                                 words+=' --env'
@@ -86,10 +109,7 @@ _stratopass() {
                         case ${provider:-codex} in
                             --account|colab|codex-agent|claude|local) ;;
                             *)
-                                if (( !workspace && !have_env )); then
-                                    words+=' -w'
-                                    [[ $cmd == accounts ]] || words+=' --workspace'
-                                fi
+                                (( workspace || have_env )) || words+=' -w --workspace'
                                 ;;
                         esac
                         ;;

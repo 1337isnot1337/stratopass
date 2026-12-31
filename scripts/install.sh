@@ -50,6 +50,19 @@ legacy_release() {
     esac
 }
 
+file_mode() {
+    stat -c %a "$1" 2>/dev/null || stat -f %Lp "$1"
+}
+
+ensure_directory() {
+    local dir=$1 mode
+    if [[ ! -e $dir && ! -L $dir ]]; then mkdir -p "$dir"; fi
+    [[ ! -L $dir && -d $dir && -O $dir ]] || fail "Refusing unsafe directory $dir"
+    mode=$(file_mode "$dir")
+    [[ $mode =~ ^[0-7]{1,4}$ ]] && (( (8#$mode & 022) == 0 )) ||
+        fail "Refusing unsafe directory $dir"
+}
+
 [[ -n $prefix ]] || prefix=${HOME:?Set HOME or use --prefix}/.local
 [[ $prefix == /* ]] || prefix=$PWD/$prefix
 while [[ $prefix != / && $prefix == */ ]]; do prefix=${prefix%/}; done
@@ -57,12 +70,12 @@ while [[ $prefix != / && $prefix == */ ]]; do prefix=${prefix%/}; done
 bin=${prefix%/}/bin
 dest=$bin/stratopass
 stamp=$bin/.stratopass.sha256
-[[ ! -L $prefix && ! -L $bin && ! -L $dest ]] || fail "Refusing a symlink at $prefix, $bin or $dest"
-[[ ! -e $dest || ( -f $dest && -x $dest ) ]] || fail "Refusing to replace $dest"
-mkdir -p "$bin"
+ensure_directory "$prefix"
+ensure_directory "$bin"
+[[ ! -L $dest && ( ! -e $dest || ( -f $dest && -x $dest ) ) ]] || fail "Refusing to replace $dest"
 stage=$(mktemp -d "$bin/.stratopass.XXXXXXXX")
 trap 'rm -rf "$stage"' EXIT
-trap 'exit 1' HUP INT TERM
+trap 'fail "Installation interrupted. Rerun the v$version installer with the same source to recover."' HUP INT TERM
 
 # Check the local receipt before fetching anything. Pin the file and accept
 # exactly one private, user-owned record for this target. Never open a path
@@ -71,7 +84,7 @@ saved=
 if [[ -e $stamp || -L $stamp ]]; then
     [[ ! -L $stamp && -f $stamp ]] || fail "Refusing unsafe $stamp"
     ln "$stamp" "$stage/old-stamp"
-    mode=$(stat -c %a "$stage/old-stamp" 2>/dev/null || stat -f %Lp "$stage/old-stamp")
+    mode=$(file_mode "$stage/old-stamp")
     [[ ! -L $stage/old-stamp && -O $stage/old-stamp && $mode == 600 ]] || fail "Refusing unsafe $stamp"
     IFS= read -r -n 64 saved < "$stage/old-stamp" || fail "Invalid $stamp"
     printf '%s  %s\n' "$saved" "$target" > "$stage/check"
@@ -115,8 +128,8 @@ chmod 755 "$exe"
 reported=$("$exe" --version </dev/null) || fail "Cannot run the staged executable"
 [[ $reported == "stratopass $version" ]] || fail "Expected stratopass $version"
 
-# The archive checksum and the installed executable checksum cover different
-# bytes. Reuse the latter for future upgrades, never to bypass verification.
+# The local receipt identifies neither the version nor a trusted download.
+# Reuse it for replacement decisions only, never to bypass verification.
 fresh=$("${sha[@]}" < "$exe")
 fresh=${fresh%% *}
 if [[ -n $saved ]]; then
@@ -143,11 +156,16 @@ elif ! cmp -s "$exe" "$dest"; then
     [[ ! -L $dest && $dest -ef $stage/previous ]] || fail "Changed during install: $dest"
     mv -f "$exe" "$bin/"
 fi
+# Keep the verified executable if receipt publication fails. On retry, cmp
+# above recognizes the same release and only the receipt needs replacing.
+receipt_failed() {
+    fail "Cannot record $stamp. Rerun the v$version installer with the same source to repair it."
+}
 if [[ -z $saved ]]; then
-    ln "$stage/.stratopass.sha256" "$bin/" || fail "Cannot record $stamp"
+    ln "$stage/.stratopass.sha256" "$bin/" || receipt_failed
 elif [[ $saved != "$fresh" ]]; then
     [[ ! -L $stamp && $stamp -ef $stage/old-stamp ]] || fail "Changed during install: $stamp"
-    mv -f "$stage/.stratopass.sha256" "$bin/"
+    mv -f "$stage/.stratopass.sha256" "$bin/" || receipt_failed
 fi
 printf 'Installed %s at %s\n' "$reported" "$dest"
 if [[ :${PATH:-}: != *":$bin:"* ]]; then

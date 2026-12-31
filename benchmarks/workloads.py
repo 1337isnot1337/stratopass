@@ -4,6 +4,8 @@ Each sample sums launch-to-exit wall time and wait4 CPU across serial commands.
 Peak RSS is the largest single-process reading, including any inherited launcher
 memory. State bytes count regular file contents after completion, excluding
 fixtures. Only fidelity failures are fatal. Compare timings on the same host.
+The submit/wait sample records end-to-end wall time only. Linux wait4 on
+either CLI misses the detached worker's CPU and memory usage.
 """
 
 import argparse
@@ -11,11 +13,12 @@ import json
 import os
 from pathlib import Path
 from statistics import median
+import subprocess
 import tempfile
 import time
 
 
-RUN = ["run", "--provider", "local", "--timeout", "10"]
+LOCAL = ["--provider", "local", "--timeout", "10"]
 SAMPLES = 3
 BURST = 24
 
@@ -81,7 +84,7 @@ def trial(binary):
         for name, commands, sizes in workloads(root):
             state = root / name
             env = {"HOME": tmp, "PATH": os.defpath, "STRATO_STATE": str(state)}
-            runs = [measure(binary, env, [*RUN, *args], code, out, err)
+            runs = [measure(binary, env, ["run", *LOCAL, *args], code, out, err)
                     for args, code, out, err in commands]
             state_bytes = sum(p.stat().st_size for p in state.rglob("*") if p.is_file())
             yield name, runs, dict(sizes, state_bytes=state_bytes)
@@ -110,6 +113,27 @@ def trial(binary):
                 yield "status", queries, {}
 
 
+def submit_wait(binary):
+    # Give wait a chance to observe the running worker. Either scheduling
+    # order is valid, so only check the final state, bytes and return code.
+    body = r"""sleep 0.01 || exit 90; printf 'work\000done\n'; printf 'warning\n' >&2; exit 17"""
+    with tempfile.TemporaryDirectory() as tmp:
+        env = {"HOME": tmp, "PATH": os.defpath, "STRATO_STATE": str(Path(tmp) / "state")}
+        options = dict(env=env, stdin=subprocess.DEVNULL, capture_output=True, timeout=15)
+        start = time.perf_counter()
+        submitted = subprocess.run([binary, "submit", *LOCAL, "--", "/bin/sh", "-c", body],
+                                   check=True, **options)
+        job_id = submitted.stdout.decode("ascii").strip()
+        result = subprocess.run([binary, "wait", job_id], **options)
+        elapsed = (time.perf_counter() - start) * 1000
+        if submitted.stderr or (result.returncode, result.stdout, result.stderr) != (
+                17, b"work\0done\n", b"warning\n"):
+            raise ValueError(f"{binary} incorrect submit/wait result for {job_id}")
+        fields = dict(id=job_id, provider="local", state="failed", exit=17)
+        measure(binary, env, ["status", job_id, "--json"], 0, fields, b"")
+        return elapsed
+
+
 def summarize(samples):
     runs, sizes = zip(*samples)
     return dict(commands=len(runs[0]),
@@ -121,14 +145,19 @@ def summarize(samples):
 
 def compare(paths):
     samples = [{} for _ in paths]
+    detached = [[] for _ in paths]
     for iteration in range(SAMPLES + 1):
         order = range(len(paths))
         for i in (reversed(order) if iteration % 2 else order):
             for name, runs, sizes in trial(paths[i]):
                 if iteration:  # discard one warmup per binary
                     samples[i].setdefault(name, []).append((runs, sizes))
-    for path, cases in zip(paths, samples):
+            elapsed = submit_wait(paths[i])
+            if iteration:
+                detached[i].append(elapsed)
+    for path, cases, wall in zip(paths, samples, detached):
         yield {"binary": path, "samples": SAMPLES,
+               "submit_wait": {"commands": 2, "median_wall_ms": round(median(wall), 3)},
                **{name: summarize(rows) for name, rows in cases.items()}}
 
 

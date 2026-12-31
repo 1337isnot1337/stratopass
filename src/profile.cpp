@@ -8,6 +8,7 @@
 #ifdef _WIN32
 #include <cwchar>
 #include <memory>
+#include <windows.h>
 #else
 #include <cerrno>
 #include <fcntl.h>
@@ -98,14 +99,14 @@ json parse_config(const std::string& text) {
     return config;
 }
 
-fs::path absolute_path(const json& value) {
+const std::string& absolute_path(const json& value) {
     if (!value.is_string()) throw std::invalid_argument("expected an absolute path string");
     const auto& text = value.get_ref<const std::string&>();
     if (text.find_first_of("\0\r\n", 0, 3) != std::string::npos)
         throw std::invalid_argument("invalid character in account path");
     fs::path path(std::u8string(text.begin(), text.end()));
     if (!path.is_absolute()) throw std::invalid_argument("account paths must be absolute");
-    return path;
+    return text;
 }
 
 void check_name(const std::string& name) {
@@ -196,12 +197,24 @@ fs::path accounts_path() {
     return path;
 }
 
+void check_environment(const Job &job) {
+    constexpr auto allowed = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_.-";
+    if (job.provider!="codex-agent" || job.env.empty() || job.env.size()>255 ||
+        job.env.find_first_of("_.-")==0 || job.env.find_first_not_of(allowed)!=std::string::npos)
+        throw std::invalid_argument("expected a valid --env ID for codex-agent");
+}
+
 Job account_job(const std::string& name, const json& record) {
     if (!record.is_object()) throw std::invalid_argument("expected an account object");
     json fields = json::object();
+    std::string launcher_dir;
     for (const auto& [key, value] : record.items()) {
         if (key == "provider" || key == "workspace" || key == "bin") {
             fields[key] = value;
+        } else if (key == "env") {
+            if (!value.is_string()) throw std::invalid_argument("expected environment ID");
+        } else if (key == "launcher_dir") {
+            launcher_dir = absolute_path(value);
         } else if (key == "disabled") {
             if (!value.is_boolean()) throw std::invalid_argument("expected a boolean disabled flag");
         } else if (key == "identity") {
@@ -214,6 +227,13 @@ Job account_job(const std::string& name, const json& record) {
     }
     Job job = profile_job(name, fields);
     if (record.contains("bin")) absolute_path(record.at("bin"));
+    if (!launcher_dir.empty() && job.provider != "gemini")
+        throw std::invalid_argument("launcher_dir requires a Gemini account");
+    job.launcher_dir = std::move(launcher_dir);
+    if (record.contains("env")) {
+        job.env = record.at("env").get<std::string>();
+        check_environment(job);
+    }
     if (job.provider == "codex-agent" || job.provider == "claude" || job.provider == "colab") {
         if (record.contains("workspace"))
             throw std::invalid_argument("account provider does not take a workspace");
@@ -234,8 +254,15 @@ json read_accounts(const fs::path& path) {
     try {
         text = read_config(path);
     } catch (const fs::filesystem_error& e) {
-        if (e.code() == std::errc::no_such_file_or_directory) return {{"accounts", json::object()}};
-        throw;
+#ifdef _WIN32
+        // read_file reports native CreateFileW errors in the system category.
+        if (e.code().category() != std::system_category() ||
+            (e.code().value() != ERROR_FILE_NOT_FOUND && e.code().value() != ERROR_PATH_NOT_FOUND))
+            throw;
+#else
+        if (e.code() != std::errc::no_such_file_or_directory) throw;
+#endif
+        return {{"accounts", json::object()}};
     }
     auto config = parse_config(text);
     if (!config.contains("accounts") || !config.at("accounts").is_object())
@@ -244,19 +271,8 @@ json read_accounts(const fs::path& path) {
         if (key == "accounts") continue;
         if (key != "quota_command" && key != "quota_lock_dir")
             throw std::invalid_argument("unknown accounts config field");
-        const auto target = absolute_path(value);
-        if (key == "quota_lock_dir") {
-            if (!fs::is_directory(target)) throw std::invalid_argument("invalid quota lock directory");
-        } else {
-            if (!fs::is_regular_file(target)) throw std::invalid_argument("invalid quota command");
-#ifdef _WIN32
-            const auto ext = target.extension().native();
-            if (::_wcsicmp(ext.c_str(), L".exe") && ::_wcsicmp(ext.c_str(), L".com"))
-#else
-            if (::access(target.c_str(), X_OK) != 0)
-#endif
-                throw std::invalid_argument("quota command must be executable");
-        }
+        // A removed adapter or lock directory must not prevent "accounts quota off".
+        absolute_path(value);
     }
     for (const auto& [name, record] : config.at("accounts").items()) account_job(name, record);
     return config;
