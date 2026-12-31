@@ -174,7 +174,10 @@ Outcome run_ssh(const Job &j, const Save &save) {
                 if (!j.script_body) p.input = read_file(j.script, 1024 * 1024);
                 const auto& body = j.script_body ? *j.script_body : p.input;
                 if (body.find('\0') != std::string::npos) return {"blocked", {}, "NUL in shell script"};
-                remote += " '/bin/sh' '-s' '--'";
+                // With sh -s, a program that reads stdin can consume the rest
+                // of the script. Source the SSH stream on a separate descriptor
+                // and give commands EOF, just like local and bounded runs.
+                remote += " '/bin/sh' '-c' 'exec 3<&0 </dev/null; . /dev/fd/3' '/bin/sh'";
             }
             append_args(remote, j.argv);
             if (remote.size() >= 128 * 1024)

@@ -176,7 +176,7 @@ ctest --test-dir "$1" --output-on-failure
 SH
 ```
 
-StratoPass reads the script before submission, including for dry runs. Stdin must contain a nonempty script with no NUL bytes. Use a file for batch jobs and `./-` for a file named `-`. On Windows, a file preserves the original bytes across shells that re-encode text pipelines.
+StratoPass reads the script before submission, including for dry runs. Stdin must contain a nonempty script with no NUL bytes. Commands in the script receive EOF unless redirected. Direct SSH scripts need a remote shell with access to `/dev/fd`. Use a file for batch jobs and `./-` for a file named `-`. On Windows, a file preserves the original bytes across shells that re-encode text pipelines.
 
 Scripts can be up to 1 MiB before transport-specific limits. Dock accepts up to 96 KiB and needs an encoded request under 112 KiB. Gemini needs a shell command under 128 KiB after encoding. The script runs with `/bin/sh`. Ordinary program arguments refer to files already on the target. To move one regular file up to 16 MiB on an SSH workspace, use a new destination name. Transfers require Python 3 and hard-link support, verify the SHA-256 digest, and refuse to overwrite a destination.
 

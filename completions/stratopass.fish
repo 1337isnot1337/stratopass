@@ -122,7 +122,7 @@ complete -c stratopass -n "$run; and __stratopass_options capture" -l capture -x
 complete -c stratopass -n "$run" -l timeout -x -d 'Timeout in seconds'
 complete -c stratopass -n "$run; and __stratopass_options tail" -l tail -x -d 'Bytes to retain per output stream'
 complete -c stratopass -n "$run" -l cwd -x -a '(__fish_complete_directories)' -d 'Working directory'
-complete -c stratopass -n "$run" -l script -rF -d 'Local script file'
+complete -c stratopass -n "$run" -l script -rF -d 'Local script file or - for stdin'
 complete -c stratopass -n "$run" -a -- -d 'Pass the program and arguments'
 complete -c stratopass -n '__stratopass_command run submit stats doctor' -l json -d 'Print JSON'
 complete -c stratopass -n "$run" -l dry-run -d 'Validate without running'
@@ -158,7 +158,8 @@ complete -c stratopass -n "$add; and __stratopass_options selector" -l provider 
 complete -c stratopass -n "$add; and __stratopass_options bin" -l bin -rF -d 'Provider executable'
 complete -c stratopass -n "$add; and __stratopass_options workspace" -s w -l workspace -x -d 'Provider workspace'
 
-complete -c stratopass -n '__stratopass_command list health prune; and not contains -- --json (commandline -opc)' -l json -d 'Print JSON'
+complete -c stratopass -n '__stratopass_command list health prune; and not contains -- --json (commandline -opc); and not contains -- --brief (commandline -opc)' -l json -d 'Print JSON'
+complete -c stratopass -n '__stratopass_command health; and not contains -- --json (commandline -opc); and not contains -- --brief (commandline -opc)' -l brief -d 'Print job totals on one line'
 complete -c stratopass -n '__stratopass_command list; and not contains -- --limit (commandline -opc)[3..-2]' -l limit -x -d 'Maximum number of jobs to list'
 complete -c stratopass -n '__stratopass_command health; and not contains -- --since (commandline -opc)[3..-2]' -l since -x -d 'Look back this many seconds'
 complete -c stratopass -n '__stratopass_command prune; and not contains -- --older-than (commandline -opc)[3..-2]' -l older-than -x -d 'Minimum job age in seconds'

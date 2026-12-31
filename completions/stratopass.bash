@@ -144,7 +144,7 @@ _stratopass() {
                 ;;
             health|list|prune)
                 case $cmd in
-                    health) words='--json --since' ;;
+                    health) words='--brief --json --since' ;;
                     list) words='--json --limit' ;;
                     prune) words='--older-than --apply --json' ;;
                 esac
@@ -152,7 +152,9 @@ _stratopass() {
                 for ((i = 2; i < COMP_CWORD; ++i)); do
                     opt=${COMP_WORDS[i]}
                     case $opt in
-                        --json|--apply) ;;
+                        --json) words=${words/--brief/} ;;
+                        --brief) words=${words/--json/} ;;
+                        --apply) ;;
                         --since|--limit|--older-than) (( ++i < COMP_CWORD )) || return 0 ;;
                         *) return 0 ;;
                     esac

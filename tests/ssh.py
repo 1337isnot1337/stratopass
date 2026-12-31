@@ -166,6 +166,9 @@ printf '%s' "${PWD##*/}" >&2
 check(args, stdin="""printf '%s\\0' "$@"
 printf 'café\r\n' >&2""".encode(), stdout=expected, stderr="café\r\n".encode())
 
+# A command reading stdin must not eat the remaining script.
+check([], script="cat\nprintf '%s' reached\n", stdout=b"reached")
+check([], stdin=b"read line && exit 99\nprintf '%s' reached\n", stdout=b"reached")
 check(["/bin/sh", "-c", "exit 17"], code=17)
 for code in (254, 255):
     # User bytes resembling the wrapper's status record must survive verbatim.

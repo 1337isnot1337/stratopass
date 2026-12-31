@@ -22,7 +22,7 @@ int main(int argc, char **argv) {
     const std::string_view host = argv[argc - 2], command = argv[argc - 1];
     if (host == "script.invalid") {
         if (!command.starts_with("exec '/bin/sh' '-c' ") ||
-            !command.ends_with(" '/bin/sh' '-s' '--' 'two words'"))
+            !command.ends_with(" '/bin/sh' '-c' 'exec 3<&0 </dev/null; . /dev/fd/3' '/bin/sh' 'two words'"))
             return 87;
         char bytes[4096];
         DWORD count = 0;

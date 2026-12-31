@@ -99,8 +99,8 @@ int main() try {
     hello.tail = 512;
     hello.argv = {"/bin/sh", "-c", "printf 'hello\\n'"};
     const auto bytes = sf::make_prompt(hello).size();
-    if (bytes > 1160)
-        throw std::runtime_error("Codex shell-hello prompt exceeds 1160 bytes (" +
+    if (bytes > 1120)
+        throw std::runtime_error("Codex shell-hello prompt exceeds 1120 bytes (" +
                                  std::to_string(bytes) + " bytes)");
 
     TempDir temp;
