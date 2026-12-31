@@ -14,7 +14,7 @@ import zipfile
 repo = Path(__file__).resolve().parents[1]
 publisher = repo / "scripts" / "publish.py"
 release = runpy.run_path(str(publisher))
-tag = "v0.3.2"
+tag = "v0.3.3"
 targets = ("linux-x86_64", "linux-arm64", "macos-x86_64", "macos-arm64",
            "windows-x86_64", "windows-arm64")
 
@@ -58,7 +58,7 @@ with tempfile.TemporaryDirectory(prefix="release checks ") as temp:
     archive = artifact(artifacts, first)
     archives.append(archive)
     reject("wrong version", b"version matching v9.9.9", "v9.9.9")
-    reject("missing tag prefix", b"expected a release tag", "0.3.2")
+    reject("missing tag prefix", b"expected a release tag", "0.3.3")
 
     sums = archive.parent / "SHA256SUMS"
     valid = sums.read_bytes()

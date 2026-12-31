@@ -41,7 +41,13 @@ case $1 in
     *) exit 1 ;;
 esac
 EOF
-chmod +x tools/uname
+cat > tools/sysctl <<'EOF'
+#!/bin/sh
+[ "$#" -eq 2 ] && [ "$1" = -in ] && [ "$2" = sysctl.proc_translated ] || exit 1
+[ "$TRANSLATED" != missing ] || exit 1
+echo "$TRANSLATED"
+EOF
+chmod +x tools/uname tools/sysctl
 for tool in curl wget gh git ssh; do
     printf '%s\n' '#!/bin/sh' 'touch "$HOME/network-attempt"' 'exit 99' > "tools/$tool"
     chmod +x "tools/$tool"
@@ -49,7 +55,7 @@ done
 install_local() {
     env -i HOME="$tmp/home" TMPDIR="$tmp" PATH="$tmp/tools:/usr/bin:/bin" \
         KERNEL="${kernel:-Linux}" MACHINE="${machine:-x86_64}" \
-        OLD_DIGEST="${old_digest:-}" \
+        TRANSLATED="${translated:-0}" OLD_DIGEST="${old_digest:-}" \
         bash "$repo/scripts/install.sh" --from "$tmp/release" "$@"
 }
 reject() {
@@ -89,15 +95,19 @@ cmp "$binary" unsafe/bin/stratopass
 
 # Only the selected archive is available. All fixtures carry the host binary.
 check_target() {
+    local translated=${4:-0} prefix="$tmp/$3${4:+-$4}"
     mv "release/$archive" "release/stratopass-$3.tar.gz"
     manifest "stratopass-$3.tar.gz"
-    kernel=$1 machine=$2 install_local --prefix "$tmp/$3"
-    cmp "$binary" "$3/bin/stratopass"
+    kernel=$1 machine=$2 install_local --prefix "$prefix"
+    cmp "$binary" "$prefix/bin/stratopass"
+    expected_stamp "$3" | cmp - "$prefix/bin/.stratopass.sha256"
     mv "release/stratopass-$3.tar.gz" "release/$archive"
 }
 check_target Linux aarch64 linux-arm64
 check_target Darwin arm64 macos-arm64
 check_target Darwin x86_64 macos-x86_64
+check_target Darwin x86_64 macos-x86_64 missing
+check_target Darwin x86_64 macos-arm64 1
 manifest "$archive"
 machine=i686 reject "$tmp/unsupported"
 

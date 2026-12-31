@@ -16,9 +16,14 @@ seconds = int(sys.argv[4][:-1])
 if seconds > 86400:
     sys.exit(98)
 
+# Only the SSH script wrapper opens an acknowledgment pipe on fd 5.
+pass_fds = ()
+with suppress(OSError):
+    if os.get_inheritable(5):
+        pass_fds = (5,)
+
 try:
-    # Match GNU timeout, which preserves the script reader’s acknowledgment fd.
-    child = subprocess.Popen(sys.argv[5:], start_new_session=True, close_fds=False)
+    child = subprocess.Popen(sys.argv[5:], start_new_session=True, pass_fds=pass_fds)
 except FileNotFoundError:
     sys.exit(127)
 except OSError:

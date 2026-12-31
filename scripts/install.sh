@@ -4,7 +4,7 @@ set -euo pipefail
 umask 077
 unset TAR_OPTIONS GZIP
 
-version=0.3.2
+version=0.3.3
 base=https://github.com/1337isnot1337/stratopass/releases/download/v$version
 prefix=
 from=
@@ -33,6 +33,10 @@ case $(uname -m) in
     aarch64|arm64) arch=arm64 ;;
     *) fail "x86_64 or ARM64 is required" ;;
 esac
+# A shell translated by Rosetta reports x86_64 even on Apple Silicon.
+if [[ $os == macos && $arch == x86_64 ]] && [[ $(sysctl -in sysctl.proc_translated 2>/dev/null || :) == 1 ]]; then
+    arch=arm64
+fi
 target=stratopass-$os-$arch
 archive=$target.tar.gz
 if command -v sha256sum >/dev/null; then sha=(sha256sum); else sha=(shasum -a 256); fi
