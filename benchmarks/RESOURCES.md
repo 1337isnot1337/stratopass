@@ -47,12 +47,12 @@ The [v0.3.2 candidate verification](https://github.com/1337isnot1337/stratopass/
 | Stage a 1 MiB foreground SSH script on disk | 1 MiB | 0 B |
 | Collect a 291-byte receipt, wall time | 5.16 ms | 3.64 ms |
 | Same collection, minor page faults | 1,385 | 359 |
-| Push 16 MiB to a mock SSH receiver, peak CLI RSS | 40,420 KiB | 24,384 KiB |
+| Push 16 MiB to a mock SSH receiver, CLI peak RSS at acknowledgment | 40,420 KiB | 24,384 KiB |
 | Replay 10 MiB of saved logs, output bytes | 10,485,760 | 1,024 with `--tail 512` |
 
 Batch planning reuses a snapshot of the script. Actual job execution and VM startup are outside that measurement. Log replay with a tail reads the end of each stream and preserves both full files on disk. The SSH fixtures measure local processing only.
 
-To reproduce, set `baseline` to v0.3.1 and `candidate` to v0.3.2.
+To reproduce, set `baseline` to v0.3.1 and `candidate` to the v0.3.2 candidate at `f314104`.
 
 ```sh
 for suite in collect scripts transfer batch_scripts log_tail
@@ -60,6 +60,8 @@ do
     python3 "benchmarks/$suite.py" "$baseline" "$candidate" || exit 1
 done
 ```
+
+Additional checks on newer builds include `transfer.py --account` for a saved alias, `accounts.py --pinned-fixture` for shared and distinct identities and `receipt_size.py` for deterministic response sizes. The transfer test uses a local receiver. It samples the CLI high-water mark before acknowledgement and misses later allocations.
 
 ### Earlier releases
 

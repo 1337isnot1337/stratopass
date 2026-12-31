@@ -97,8 +97,15 @@ printf dispatched
     invoke(*pin, code=125, calls="Q")
     assert config.read_bytes() == before
 
+    # Pinning and inventory have no job. A caller's cancel file is unrelated.
+    cancel = root / "cancel"
+    cancel.write_text("unrelated")
     set_reply({"edge": ready})
     invoke(*pin, calls="Q")
+    assert json.loads(invoke("accounts", "--json", calls="Q"))["edge"]["state"] == "ready"
+    assert cancel.read_text() == "unrelated"
+    cancel.unlink()
+
     pinned = config.read_bytes()
     for update in (dict(ready, identity=changed), dict(ready, age_s=901)):
         set_reply({"edge": update})

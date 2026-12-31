@@ -10,48 +10,83 @@ import tempfile
 import time
 
 
-def measure(binary, rows, root):
-    manifest = root / "batch.json"
-    names = list(rows)
-    chosen = [names[i % len(names)] for i in range(256)]
-    manifest.write_text(json.dumps([["--account", name, "--", "true"] for name in chosen]))
+def environment(root, rows):
+    root.mkdir(mode=0o700)
     config = root / "accounts.json"
     config.write_text(json.dumps({"accounts": rows}))
     config.chmod(0o600)
-    env = dict(HOME=str(root), PATH=os.defpath, STRATO_ACCOUNTS=str(config),
-               STRATO_STATE=str(root / "state"), STRATO_CONFIG=str(root / "profiles.json"))
+    return dict(HOME=str(root), PATH=os.defpath, STRATO_ACCOUNTS=str(config),
+                STRATO_STATE=str(root / "state"), STRATO_CONFIG=str(root / "profiles.json"))
+
+
+def measure(binary, command, env):
     start = time.monotonic_ns()
     usage = resource.getrusage(resource.RUSAGE_CHILDREN)
-    result = subprocess.run([binary, "batch", manifest, "--dry-run", "--json"], env=env,
-                            capture_output=True, check=True, timeout=10)
+    result = subprocess.run([binary, *command], env=env, capture_output=True, check=True, timeout=10)
     wall = (time.monotonic_ns() - start) / 1e6
     end = resource.getrusage(resource.RUSAGE_CHILDREN)
     cpu = (end.ru_utime - usage.ru_utime + end.ru_stime - usage.ru_stime) * 1000
-    plans = json.loads(result.stdout)
-    if ([p["account"] for p in plans] != chosen or
-            any(p["state"] != "planned" or p["provider"] != "ssh" for p in plans) or
-            (root / "state").exists()):
-        raise ValueError("account preflight changed the plan or wrote job state")
-    return wall, cpu
+    return json.loads(result.stdout), (wall, cpu)
+
+
+def compare(binaries, root, size, fixture):
+    rows = {f"node{i}": {"provider": "ssh", "workspace": f"host{i}"} for i in range(size)}
+    if fixture == "batch":
+        manifest = root / "batch.json"
+        names = list(rows)
+        chosen = [names[i % len(names)] for i in range(256)]
+        manifest.write_text(json.dumps([["--account", name, "--", "true"] for name in chosen]))
+        command = ["batch", manifest, "--dry-run", "--json"]
+        details = dict(commands=len(chosen))
+    else:
+        # Inventory probes slots even without a quota adapter. Omit the adapter
+        # to isolate lock and identity costs from process and snapshot overhead.
+        pins = 1 if fixture == "shared" else size
+        for i, row in enumerate(rows.values()):
+            row["identity"] = f"{i % pins:064x}"
+        command = ["accounts", "--json"]
+        details = dict(fixture=fixture, identities=pins)
+
+    # Each build must create its own slots on warmup.
+    results = {p.resolve(strict=True): [] for p in binaries}
+    environments = {p: environment(root / str(i), rows) for i, p in enumerate(results)}
+    for trial in range(4):
+        for binary in list(results)[::1 if trial % 2 else -1]:
+            env = environments[binary]
+            output, sample = measure(binary, command, env)
+            if Path(env["STRATO_STATE"]).exists():
+                raise ValueError("account preflight wrote job state")
+            if fixture == "batch":
+                if ([p["account"] for p in output] != chosen or
+                        any(p["state"] != "planned" or p["provider"] != "ssh" for p in output)):
+                    raise ValueError("account preflight changed the plan")
+            else:
+                slots = Path(env["HOME"]) / ".slots"
+                if (output.keys() != rows.keys() or
+                        any(r["state"] != "unavailable" or r["busy"] or r["quota_checked"]
+                            or r["provider"] != "ssh" for r in output.values()) or
+                        {p.stem for p in slots.glob("node*.lock")} != rows.keys() or
+                        len(list(slots.glob(".pin-*.lock"))) != pins):
+                    raise ValueError("unexpected pinned inventory or slot count")
+            if trial:
+                results[binary].append(sample)
+    for binary, samples in results.items():
+        wall, cpu = map(median, zip(*samples))
+        print(json.dumps(dict(binary=str(binary), accounts=size, **details,
+                              median_wall_ms=round(wall, 3), median_cpu_ms=round(cpu, 3))))
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--pinned-fixture", action="store_true",
+                        help="time offline inventory with distinct and shared pins instead of batch plans")
     parser.add_argument("binary", type=Path, nargs="+")
     args = parser.parse_args()
-    with tempfile.TemporaryDirectory() as directory:
-        for size in (11, 256):
-            rows = {f"node{i}": {"provider": "ssh", "workspace": f"host{i}"} for i in range(size)}
-            results = {p.resolve(strict=True): [] for p in args.binary}
-            for trial in range(4):
-                for binary in list(results)[::1 if trial % 2 else -1]:
-                    sample = measure(binary, rows, Path(directory))
-                    if trial:
-                        results[binary].append(sample)
-            for binary, samples in results.items():
-                wall, cpu = map(median, zip(*samples))
-                print(json.dumps(dict(binary=str(binary), accounts=size, commands=256,
-                                      median_wall_ms=round(wall, 3), median_cpu_ms=round(cpu, 3))))
+    fixtures = ("distinct", "shared") if args.pinned_fixture else ("batch",)
+    for size in (11, 256):
+        for fixture in fixtures:
+            with tempfile.TemporaryDirectory() as directory:
+                compare(args.binary, Path(directory).resolve(), size, fixture)
 
 
 if __name__ == "__main__":

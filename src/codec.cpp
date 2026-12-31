@@ -21,33 +21,43 @@
 #endif
 
 namespace sf {
+namespace {
+using Sha256Digest = std::array<unsigned char, 32>;
 
-std::string sha256(std::string_view s) {
+Sha256Digest raw_sha256(std::string_view s) {
+    Sha256Digest digest;
 #ifdef _WIN32
     if (s.size() > ULONG_MAX)
         throw std::length_error("SHA-256 input too large");
-    constexpr ULONG length = 32;
-    UCHAR digest[length];
     // BCryptHash declares its read-only input as a mutable pointer.
     auto* input = reinterpret_cast<PUCHAR>(const_cast<char*>(s.data()));
     if (BCryptHash(BCRYPT_SHA256_ALG_HANDLE, nullptr, 0, input, static_cast<ULONG>(s.size()),
-                   digest, length) < 0)
+                   digest.data(), static_cast<ULONG>(digest.size())) < 0)
         throw std::runtime_error("SHA-256 failed");
 #else
-    unsigned char digest[EVP_MAX_MD_SIZE];
     unsigned int length = 0;
-    if (EVP_Digest(s.data(), s.size(), digest, &length, EVP_sha256(), nullptr) != 1 ||
-        length != 32)
+    if (EVP_Digest(s.data(), s.size(), digest.data(), &length, EVP_sha256(), nullptr) != 1 ||
+        length != digest.size())
         throw std::runtime_error("SHA-256 failed");
 #endif
+    return digest;
+}
+} // namespace
 
+std::string sha256(std::string_view s) {
+    const auto digest = raw_sha256(s);
     constexpr char hex[] = "0123456789abcdef";
-    std::string out(2 * length, '\0');
-    for (size_t i = 0; i < length; ++i) {
+    std::string out(2 * digest.size(), '\0');
+    for (size_t i = 0; i < digest.size(); ++i) {
         out[2 * i] = hex[digest[i] >> 4];
         out[2 * i + 1] = hex[digest[i] & 15];
     }
     return out;
+}
+
+std::string sha256_base64(std::string_view s) {
+    const auto digest = raw_sha256(s);
+    return b64_encode(std::string(reinterpret_cast<const char*>(digest.data()), digest.size()));
 }
 
 std::string b64_encode(const std::string& s) {

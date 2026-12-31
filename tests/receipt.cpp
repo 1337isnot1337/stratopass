@@ -198,11 +198,75 @@ void test_receipts() {
     check(sf::read_file(job.dir / "stdout", job.tail) == large_out &&
           sf::read_file(job.dir / "stderr", job.tail) == large_err, "large stream bytes changed");
 }
+
+void test_compact_receipts() {
+    TempDir temp;
+    sf::Job job;
+    job.dir = temp.path;
+    job.id = "job-2";
+    job.provider = "codex-agent";
+    job.tail = 4;
+    const auto dropped = std::numeric_limits<std::uint64_t>::max();
+    auto compact = [&](const std::string& out, const std::string& err) {
+        const auto fields =
+            job.id + "\n17\n" + out + "\n" + std::to_string(dropped) + "\n" + err + "\n0";
+        return json{{"job", job.id}, {"exit", 17}, {"o", out}, {"od", dropped},
+                    {"e", err}, {"ed", 0}, {"h", sf::sha256_base64(fields)}};
+    };
+    const auto valid = compact("AP8KAA==", "+/8=");
+    const auto raw = valid.dump();
+    auto reject = [&](const std::string& input, const std::string& label) {
+        expect_rejection(job, input, label);
+        check(fs::is_empty(job.dir), "files created for " + label);
+    };
+
+    auto mixed = valid;
+    mixed["stdout"] = valid.at("o");
+    reject(mixed.dump(), "legacy field added to compact receipt");
+    mixed.erase("o");
+    reject(mixed.dump(), "legacy field replacing compact stdout");
+    // A parser that silently keeps the last value would see a valid digest.
+    const auto duplicate = R"({"\u006f":"AA==",)" + raw.substr(1);
+    reject(duplicate, "duplicate compact stdout");
+    check(!sf::find_receipt(duplicate, job.id), "found a compact receipt with duplicate keys");
+    check(!sf::find_receipt(duplicate + "\n" + raw, job.id), "ignored duplicate compact key");
+    auto changed = valid;
+    changed["od"] = std::to_string(dropped);
+    reject(changed.dump(), "compact dropped count as a string");
+    changed = valid;
+    changed["h"] = sf::sha256_base64("wrong");
+    reject(changed.dump(), "bad compact digest");
+    changed = valid;
+    changed["exit"] = 0;
+    reject(changed.dump(), "altered compact exit");
+    // Recompute the digest so these cases exercise stream validation.
+    reject(compact("AP8KAB==", "+/8=").dump(), "noncanonical compact stdout padding");
+    reject(compact("AP8KAA==", "+/8").dump(), "unpadded compact stderr");
+    reject(compact("AA==", "+/8=").dump(), "short compact tail with dropped bytes");
+    job.provider = "codex";
+    reject(raw, "compact receipt for Codex SSH");
+    job.provider = "codex-agent";
+
+    job.id = "job-3";
+    const auto stale = compact("AP8KAA==", "+/8=").dump();
+    job.id = "job-2";
+    check(sf::find_receipt(stale + "\n" + raw + "\n" + stale, job.id) == raw,
+          "stale compact receipt masked the current job");
+    check(!sf::find_receipt(raw + "\n" + raw, job.id), "accepted ambiguous compact answers");
+    check(sf::find_receipt("result\n" + raw, job.id) == raw, "missed compact receipt");
+    const auto result = sf::import_receipt(job, raw);
+    check(result.state == "failed" && result.code == 17, "wrong compact exit");
+    check(sf::read_file(job.dir / "stdout", 4) == "\0\xff\n\0"s &&
+          sf::read_file(job.dir / "stderr", 4) == "\xfb\xff"s, "compact stream bytes changed");
+    check(json::parse(sf::read_file(job.dir / "receipt.json", 1024)) ==
+              json{{"stdout_dropped", dropped}, {"stderr_dropped", 0}}, "wrong compact counts");
+}
 } // namespace
 
 int main() {
     try {
         test_receipts();
+        test_compact_receipts();
     } catch (const std::exception& e) {
         std::cerr << "receipt test failed: " << e.what() << '\n';
         return 1;

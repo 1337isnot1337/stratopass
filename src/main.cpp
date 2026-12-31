@@ -877,6 +877,7 @@ int command(const std::string &action, Args args) {
         Job j;
         j.id = args[0];
         j.dir = dir;
+        j.provider = m.at("provider").get<std::string>();
         j.tail = m.at("tail").get<int>();
         auto outcome = import_receipt(j, *receipt);
         m["manual"] = true;

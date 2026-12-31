@@ -11,6 +11,8 @@ import tempfile
 cli = Path(sys.argv[1]).resolve()
 thread = "019abcde-1234-7123-8123-123456789abc"
 fake = r'''#!/usr/bin/env python3
+from base64 import b64decode
+from hashlib import sha256
 import json, os, subprocess, sys
 from pathlib import Path
 
@@ -45,6 +47,16 @@ receipt = subprocess.check_output([sys.executable, "-I", "-"], input=packet,
                                   text=True, timeout=5)
 (root / "packet.json").write_text(receipt)
 
+def legacy_receipt():
+    # The old per-stream digests remain valid when a competing answer changes exit.
+    row = json.loads(receipt)
+    old = dict(job=row["job"], exit=row["exit"])
+    for key, name in (("o", "stdout"), ("e", "stderr")):
+        old[name] = row[key]
+        old[name + "_dropped"] = row[key + "d"]
+        old[name + "_sha256"] = sha256(b64decode(row[key], validate=True)).hexdigest()
+    return old
+
 def event(kind, **fields):
     print(json.dumps(dict(type=kind, **fields)))
 
@@ -67,7 +79,7 @@ text = receipt
 if mode == "fenced":
     text = chr(96)*3 + "json\n" + text + chr(96)*3
 elif mode == "ambiguous":
-    text += json.dumps(dict(json.loads(receipt), exit=98))
+    text += json.dumps(dict(legacy_receipt(), exit=98))
 if mode == "no-receipt":
     text = "private-event"
 elif mode in ("declined", "declined-first", "declined-last"):
@@ -86,14 +98,18 @@ elif mode == "two-answers":
     event("item.completed", item=dict(type="agent_message", phase="final_answer",
                                       text=json.dumps(dict(error="private-reason", executed=False))))
 elif mode == "corrupt":
-    text = json.dumps(dict(json.loads(receipt), stdout_sha256="0" * 64))
+    text = json.dumps(dict(legacy_receipt(), stdout_sha256="0" * 64))
+elif mode == "tampered-exit":
+    text = json.dumps(dict(json.loads(receipt), exit=98))
+elif mode == "legacy-receipt":
+    text = json.dumps(legacy_receipt())
 item = dict(type="agent_message", text=text)
 if mode != "legacy":
     item["phase"] = "commentary" if mode == "commentary-only" else "final_answer"
 event("item.completed", item=item)
 if mode == "backfill":
     # A late commentary message contains a valid receipt with a different exit.
-    other = json.dumps(dict(json.loads(receipt), exit=73))
+    other = json.dumps(dict(legacy_receipt(), exit=73))
     event("item.completed", item=dict(type="agent_message", phase="commentary", text=other))
 if mode == "failed-turn":
     event("turn.failed", error=dict(message="private-event"))
@@ -108,6 +124,14 @@ elif mode != "incomplete":
 if mode == "transport-error":
     sys.exit(9)
 '''
+
+
+def compact_receipt(job, code, stdout, stderr):
+    row = dict(job=job, exit=code, o=b64encode(stdout).decode("ascii"), od=0,
+               e=b64encode(stderr).decode("ascii"), ed=0)
+    payload = "\n".join(str(row[key]) for key in ("job", "exit", "o", "od", "e", "ed"))
+    row["h"] = b64encode(sha256(payload.encode("ascii")).digest()).decode("ascii")
+    return row
 
 
 def check(mode, args, state, code, *, script=None, stdin_script=None, stdout=b"", stderr=b""):
@@ -179,15 +203,11 @@ def check(mode, args, state, code, *, script=None, stdin_script=None, stdout=b""
         [job] = json.loads(listing.stdout)
         expected_thread = None if mode in ("no-ack", "no-thread") else thread
         assert job["state"] == state and job.get("remote_id") == expected_thread, (mode, job, result)
-        expected = {"job": job["id"], "exit": code}
-        for name, data in (("stdout", stdout), ("stderr", stderr)):
-            expected[name] = b64encode(data).decode()
-            expected[name + "_sha256"] = sha256(data).hexdigest()
-            expected[name + "_dropped"] = 0
+        expected = compact_receipt(job["id"], code, stdout, stderr)
         assert json.loads((root / "packet.json").read_text()) == expected, mode
         if mode == "no-receipt":
             wrong = root / "wrong.json"
-            wrong.write_text(json.dumps(dict(expected, job="different-job")))
+            wrong.write_text(json.dumps(compact_receipt("different-job", code, stdout, stderr)))
             assert run("collect", job["id"], wrong).returncode != 0
             [unchanged] = json.loads(run("list", "--json").stdout)
             assert unchanged["state"] == "unknown", unchanged
@@ -218,13 +238,14 @@ def check(mode, args, state, code, *, script=None, stdin_script=None, stdout=b""
 
 
 for mode in ("ambiguous", "no-ack", "no-thread", "commentary-only", "no-receipt", "corrupt",
-             "failed-turn", "incomplete", "transport-error", "malformed",
+             "tampered-exit", "failed-turn", "incomplete", "transport-error", "malformed",
              "declined", "declined-first", "declined-last", "declined-escape", "two-answers",
              "declined-extra", "declined-duplicate", "declined-earlier-turn"):
     check(mode, ["/bin/echo", "unverified"], "unknown", 0, stdout=b"unverified\n")
 
 check("timeout", ["/bin/sleep", "5"], "failed", 124)
 check("fenced", ["/bin/echo", "ok"], "done", 0, stdout=b"ok\n")
+check("legacy-receipt", ["/bin/echo", "old"], "done", 0, stdout=b"old\n")
 check("environment", ["/bin/echo", "--env", "literal"], "done", 0, stdout=b"--env literal\n")
 piped = br'''# private-script
 printf 'piped <%s>\n' "$1"

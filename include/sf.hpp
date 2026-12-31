@@ -54,14 +54,13 @@ void atomic_write(const fs::path &p, const std::string &data);
 std::string shell_quote(const std::string &s); // single shell argument
 std::string shell_join(const Args &args);
 std::string sha256(std::string_view s); // lower hex
+std::string sha256_base64(std::string_view s);
 std::string b64_encode(const std::string &s);
 std::string b64_decode(const std::string &s);
 std::string remote_command(const Job &j);
 std::string python_source(const Job &j);
-std::string make_prompt(
-    const Job &j); // Python3 wrapper in heredoc, returns only exact JSON object
-                   // {job,exit,stdout,stderr,stdout_sha256,stderr_sha256,stdout_dropped,stderr_dropped}
-                   // where stdout/err BASE64, sha256 is over decoded bytes, dropped counts integer
+// Agent receipts use the compact Codex or legacy two-digest schema.
+std::string make_prompt(const Job &j);
 Outcome
 import_receipt(const Job &j,
                const std::string &response); // throw on malformed, write stdout stderr only if valid

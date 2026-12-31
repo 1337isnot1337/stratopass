@@ -2,6 +2,7 @@
 
 #include <iostream>
 #include <random>
+#include <string_view>
 #include <vector>
 
 namespace {
@@ -65,6 +66,11 @@ void check_sha256(const std::string& bytes, const std::string& expected) {
         throw std::runtime_error("incorrect SHA-256 for " + std::to_string(bytes.size()) + " bytes");
 }
 
+void check_sha256_base64(std::string_view bytes, std::string_view expected) {
+    if (sf::sha256_base64(bytes) != expected)
+        throw std::runtime_error("incorrect Base64 SHA-256 for " + std::to_string(bytes.size()) + " bytes");
+}
+
 void test_sha256() {
     check_sha256("", "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855");
     check_sha256("abc", "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
@@ -73,6 +79,13 @@ void test_sha256() {
     std::string bytes;
     for (int i = 0; i < 256; ++i) bytes.push_back(static_cast<char>(i));
     check_sha256(bytes, "40aff2e9d2d8922e47afd4648e6967497158785fbd1da870e7110266bf944880");
+
+    // Expected values from Python's base64.b64encode(hashlib.sha256(data).digest()).
+    check_sha256_base64("", "47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU=");
+    check_sha256_base64(bytes, "QK/y6dLYki5Hr9RkjmlnSXFYeF+9Hahw5xECZr+USIA=");
+    // Compact receipt fields job, exit, o, od, e, ed with no final LF.
+    check_sha256_base64("0123456789abcdef\n17\nAP8=\n3\ngAo=\n0",
+                        "6/IbESCuH5My9FxsZJsFwI9HIamh6AxAgYagTUMwu50=");
 }
 } // namespace
 

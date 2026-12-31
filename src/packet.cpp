@@ -101,15 +101,15 @@ a[:0]=['/bin/sh',path]
     // Don't reap the leader while a descendant can still hold either pipe.
     // The process group stays addressable if we hit the deadline first.
     const auto tail = std::to_string(j.tail);
-    source += "size=[0,0]\n";
+    source += "s=[0,0]\n";
     if (j.tail <= 4096) {
-        source += "buf=[b'']*2\ndef keep(i,x):\n size[i]+=len(x)\n";
+        source += "buf=[b'']*2\ndef keep(i,x):\n s[i]+=len(x)\n";
         if (j.tail) source += " buf[i]=(buf[i]+x)[-" + tail + ":]\n";
     } else {
-        source += "buf=[bytearray(),bytearray()]\ndef keep(i,x):\n size[i]+=len(x)\n"
+        source += "buf=[bytearray(),bytearray()]\ndef keep(i,x):\n s[i]+=len(x)\n"
                   " buf[i]+=x\n del buf[i][:-" + tail + "]\n";
     }
-    return source + R"py(try: p=sp.Popen(a,stdin=sp.DEVNULL,stdout=-1,stderr=-1,start_new_session=True)py" + cwd + pass + R"py()
+    source += "try: p=sp.Popen(a,stdin=sp.DEVNULL,stdout=-1,stderr=-1,start_new_session=True" + cwd + pass + R"py()
 except OSError as e:
  keep(1,(e.strerror+'\n').encode())
  rc=127 if e.errno==2 else 126
@@ -131,12 +131,23 @@ else:
    except ProcessLookupError: p.kill()
    p.wait()
 r=dict(job=)py" + json(j.id).dump() + R"py(,exit=rc if rc>=0 else 128-rc)
-for k,x,total in zip(['stdout','stderr'],buf,size):
+)py";
+    // Compact receipts bind both streams, counts, job and exit together.
+    // Dict insertion order here is also the digest order in receipt.cpp.
+    if (readable) {
+        source += R"py(B=lambda x:b.b64encode(x).decode()
+for k,x,n in zip('oe',buf,s):r[k],r[k+'d']=B(x),n-len(x)
+r['h']=B(hashlib.sha256('\n'.join(map(str,r.values())).encode()).digest())
+)py";
+    } else {
+        source += R"py(for k,x,total in zip(['stdout','stderr'],buf,s):
  r[k]=b.b64encode(x).decode()
  r[k+'_dropped']=total-len(x)
  r[k+'_sha256']=hashlib.sha256(x).hexdigest()
-print(json.dumps(r,separators=(',',':')))
 )py";
+    }
+    source += "print(json.dumps(r,separators=(',',':')))\n";
+    return source;
 }
 
 std::string remote_command(const Job& j) {

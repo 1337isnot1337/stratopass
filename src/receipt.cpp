@@ -126,28 +126,51 @@ json parse_receipt(std::string_view input, const std::string& id, bool* claims_j
         return nullptr;
     }
     if (claims_job && !*claims_job && r.is_discarded()) *claims_job = mentions_job(input, id);
-    if (invalid || !r.is_object() || r.size() != 8) return nullptr;
+    // The DOM keeps only the last value of each key. Matching its size to
+    // the observed count also rejects duplicate keys in the shorter schema.
+    if (invalid || !r.is_object() || keys != r.size() || (keys != 7 && keys != 8)) return nullptr;
     const auto job = r.find("job");
     if (job == r.end() || !job->is_string() || job->get_ref<const std::string&>() != id) return nullptr;
-    for (const auto* field : {"stdout", "stderr", "stdout_sha256", "stderr_sha256"}) {
-        const auto it = r.find(field);
-        if (it == r.end() || !it->is_string()) return nullptr;
-    }
-    for (const auto* field : {"exit", "stdout_dropped", "stderr_dropped"}) {
-        const auto it = r.find(field);
-        if (it == r.end() || !it->is_number_unsigned()) return nullptr;
+    const auto text = [&](const char* key) { return r.contains(key) && r.at(key).is_string(); };
+    const auto number = [&](const char* key) { return r.contains(key) && r.at(key).is_number_unsigned(); };
+    if (!number("exit")) return nullptr;
+    if (keys == 7) {
+        if (!text("o") || !text("e") || !text("h") || !number("od") || !number("ed"))
+            return nullptr;
+    } else if (!text("stdout") || !text("stderr") || !text("stdout_sha256") || !text("stderr_sha256") ||
+               !number("stdout_dropped") || !number("stderr_dropped")) {
+        return nullptr;
     }
     if (r.at("exit").get<std::uint64_t>() > 255) return nullptr;
     return r;
 }
 
-std::string decode_tail(json& r, const std::string& name, size_t limit) {
+void verify_compact(const Job& j, const json& r, size_t limit) {
+    const auto& out = r.at("o").get_ref<const std::string&>();
+    const auto& err = r.at("e").get_ref<const std::string&>();
+    const auto& digest = r.at("h").get_ref<const std::string&>();
+    const auto encoded_limit = 4 * ((limit + 2) / 3);
+    if (j.provider != "codex-agent" || digest.size() != 44 ||
+        out.size() > encoded_limit || err.size() > encoded_limit)
+        throw std::runtime_error("Invalid compact receipt");
+
+    // Job IDs and canonical Base64 are single-line ASCII. Use fixed order
+    // and unsigned decimal integers regardless of the incoming JSON layout.
+    std::string fields;
+    fields.reserve(j.id.size() + out.size() + err.size() + 48);
+    fields.append(j.id).append("\n").append(std::to_string(r.at("exit").get<int>()));
+    fields.append("\n").append(out).append("\n").append(std::to_string(r.at("od").get<std::uint64_t>()));
+    fields.append("\n").append(err).append("\n").append(std::to_string(r.at("ed").get<std::uint64_t>()));
+    if (sha256_base64(fields) != digest) throw std::runtime_error("Invalid compact receipt digest");
+}
+
+std::string decode_tail(json& r, const std::string& name, size_t limit, bool compact) {
     // Release this Base64 buffer before decoding the next stream.
     auto encoded = std::move(r.at(name).get_ref<std::string&>());
     if (encoded.size() > 4 * ((limit + 2) / 3))
         throw std::runtime_error("Receipt stream exceeds tail limit");
     auto bytes = b64_decode(encoded);
-    if (bytes.size() > limit || r.at(name + "_sha256").get_ref<const std::string&>() != sha256(bytes))
+    if (bytes.size() > limit || (!compact && r.at(name + "_sha256").get_ref<const std::string&>() != sha256(bytes)))
         throw std::runtime_error("Invalid receipt stream size or digest");
     return bytes;
 }
@@ -207,13 +230,15 @@ Outcome import_receipt(const Job& j, const std::string& response) {
     auto r = parse_receipt(response, j.id);
     if (r.is_null() || j.tail < 0) throw std::runtime_error("Invalid or mismatched receipt");
     const auto limit = static_cast<size_t>(j.tail);
-    const auto out = decode_tail(r, "stdout", limit);
-    const auto err = decode_tail(r, "stderr", limit);
+    const bool compact = r.contains("h");
+    if (compact) verify_compact(j, r, limit);
+    const auto out = decode_tail(r, compact ? "o" : "stdout", limit, compact);
+    const auto err = decode_tail(r, compact ? "e" : "stderr", limit, compact);
     const int code = r.at("exit").get<int>();
     // Both counts are validated unsigned integers. Keep the compact log format
     // without building a second JSON object or copying either stream into it.
-    const auto out_dropped = r.at("stdout_dropped").get<std::uint64_t>();
-    const auto err_dropped = r.at("stderr_dropped").get<std::uint64_t>();
+    const auto out_dropped = r.at(compact ? "od" : "stdout_dropped").get<std::uint64_t>();
+    const auto err_dropped = r.at(compact ? "ed" : "stderr_dropped").get<std::uint64_t>();
     if ((out_dropped > 0 && out.size() != limit) || (err_dropped > 0 && err.size() != limit))
         throw std::runtime_error("Receipt reports dropped bytes without a full tail");
     const auto metadata = "{\"stderr_dropped\":" + std::to_string(err_dropped) +

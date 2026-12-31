@@ -18,6 +18,10 @@ import tempfile
 import tiktoken
 
 
+LEGACY_STREAMS = (("stdout", "stdout_dropped"), ("stderr", "stderr_dropped"))
+COMPACT_STREAMS = (("o", "od"), ("e", "ed"))
+
+
 def sample(binary, argv=("/bin/sh", "-c", r"printf 'hello\n'"), stdout=b"hello\n", stderr=b"", tail=512):
     with tempfile.TemporaryDirectory() as tmp:
         directory = Path(tmp)
@@ -38,6 +42,8 @@ def sample(binary, argv=("/bin/sh", "-c", r"printf 'hello\n'"), stdout=b"hello\n
         job = json.loads(result.stdout)
         if result.returncode != 125 or job["state"] != "unknown":
             raise RuntimeError("Unexpected Codex capture result")
+        if job["tail"] != tail or job["argc"] != len(argv):
+            raise RuntimeError("Captured job metadata does not match the sample")
         request = (directory / "prompt").read_text()
     # Normalize only the quoted job ID, leaving encoded input untouched.
     nonce = "0123456789abcdef"
@@ -45,12 +51,19 @@ def sample(binary, argv=("/bin/sh", "-c", r"printf 'hello\n'"), stdout=b"hello\n
     if request.count(marker) != 1:
         raise RuntimeError("Expected one job ID in the captured request")
     request = request.replace(marker, json.dumps(nonce))
+    # Identify the packet format without executing the captured source.
+    compact = "r['h']=" in request
+    streams = COMPACT_STREAMS if compact else LEGACY_STREAMS
     result = {"job": nonce, "exit": 0}
-    for name, data in (("stdout", stdout), ("stderr", stderr)):
+    for (name, dropped), data in zip(streams, (stdout, stderr)):
         buf = data[-tail:] if tail else b""
         result[name] = base64.b64encode(buf).decode()
-        result[name + "_dropped"] = len(data) - len(buf)
-        result[name + "_sha256"] = hashlib.sha256(buf).hexdigest()
+        result[dropped] = len(data) - len(buf)
+        if not compact:
+            result[name + "_sha256"] = hashlib.sha256(buf).hexdigest()
+    if compact:
+        payload = "\n".join(str(result[k]) for k in ("job", "exit", "o", "od", "e", "ed"))
+        result["h"] = base64.b64encode(hashlib.sha256(payload.encode("ascii")).digest()).decode()
     return request, json.dumps(result, separators=(",", ":"))
 
 
@@ -71,6 +84,12 @@ def extended(binary):
         argv = ["/bin/sh", "-c", 'printf %s "$1"; printf %s "$2" >&2', "sh", out, err]
         for tail in (0, 64, 512, size):
             request, receipt = sample(binary, argv, out, err, tail)
+            fields = json.loads(receipt)
+            streams = COMPACT_STREAMS if "h" in fields else LEGACY_STREAMS
+            for (key, dropped), data in zip(streams, (out, err)):
+                retained = base64.b64decode(fields[key], validate=True)
+                if retained != data[size - tail:] or fields[dropped] != size - tail:
+                    raise RuntimeError(f"Receipt disagrees with {name} tail {tail} for {key}")
             cases[f"{name}_tail_{tail}"] = {
                 **count(request, receipt),
                 "argv_compressed": "a=__import__('zlib').decompress(" in request,

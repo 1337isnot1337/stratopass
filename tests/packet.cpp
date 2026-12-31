@@ -4,6 +4,7 @@
 #include <chrono>
 #include <cstdlib>
 #include <iostream>
+#include <memory>
 #ifdef __linux__
 #include <sys/prctl.h>
 #include <sys/wait.h>
@@ -30,23 +31,30 @@ struct TempDir {
 
 void check(const sf::Job& j, int code, const std::string& out, const std::string& err,
            [[maybe_unused]] bool expect_orphan = false) {
+    const bool compact = j.provider == "codex-agent";
+    const auto limit = static_cast<size_t>(j.tail);
+    const auto od = out.size() > limit ? out.size() - limit : 0;
+    const auto ed = err.size() > limit ? err.size() - limit : 0;
+    const auto stdout_tail = out.substr(od);
+    const auto stderr_tail = err.substr(ed);
+    const auto o = sf::b64_encode(stdout_tail);
+    const auto e = sf::b64_encode(stderr_tail);
     sf::json expected = {{"job", j.id}, {"exit", code}};
-    auto stream = [&](const std::string& name, const std::string& bytes) {
-        const auto limit = static_cast<size_t>(j.tail);
-        const auto dropped = bytes.size() > limit ? bytes.size() - limit : 0;
-        const auto tail = bytes.substr(dropped);
-        expected[name] = sf::b64_encode(tail);
-        expected[name + "_sha256"] = sf::sha256(tail);
-        expected[name + "_dropped"] = dropped;
-    };
-    stream("stdout", out);
-    stream("stderr", err);
+    if (compact) {
+        // Build the digest input from the expected streams, independent of the emitted JSON.
+        const auto fields = j.id + '\n' + std::to_string(code) + '\n' + o + '\n' +
+                            std::to_string(od) + '\n' + e + '\n' + std::to_string(ed);
+        expected.update({{"o", o}, {"od", od}, {"e", e}, {"ed", ed}, {"h", sf::sha256_base64(fields)}});
+    } else {
+        expected.update({{"stdout", o}, {"stdout_dropped", od}, {"stdout_sha256", sf::sha256(stdout_tail)},
+                         {"stderr", e}, {"stderr_dropped", ed}, {"stderr_sha256", sf::sha256(stderr_tail)}});
+    }
 
     std::vector<sf::Args> commands = {
         {"python3", "-I", "-c", sf::python_source(j)},
         {"/bin/sh", "-c", sf::remote_command(j)},
     };
-    if (j.provider == "codex-agent") {
+    if (compact) {
         const auto prompt = sf::make_prompt(j);
         const auto start = prompt.find("python3 -I - <<");
         if (start == std::string::npos) throw std::runtime_error("missing Codex heredoc");
@@ -82,8 +90,8 @@ void check(const sf::Job& j, int code, const std::string& out, const std::string
             throw std::runtime_error(context + " expanded a shell argument");
         const auto receipt = sf::json::parse(result.out);
         if (receipt != expected || !receipt.at("exit").is_number_unsigned() ||
-            !receipt.at("stdout_dropped").is_number_unsigned() ||
-            !receipt.at("stderr_dropped").is_number_unsigned())
+            !receipt.at(compact ? "od" : "stdout_dropped").is_number_unsigned() ||
+            !receipt.at(compact ? "ed" : "stderr_dropped").is_number_unsigned())
             throw std::runtime_error(context + " expected " + expected.dump() +
                                      "\nreceived " + result.out);
     }
@@ -166,6 +174,18 @@ exit 37
     if (prompt.find("this-is-readable") == std::string::npos || prompt.find("東京") == std::string::npos)
         throw std::runtime_error("Codex prompt obscured a printable UTF-8 script");
     check(readable, 0, "this-is-readable:東京\tC:\\temp\\file $HOME\n", "two words");
+
+    // A real exit 125 must survive with distinct dropped counts and padded binary tails.
+    readable.id = "fedcba9876543210";
+    readable.argv.clear();
+    readable.script_body = std::make_shared<const std::string>(R"sh(printf 'skip\373\377x\n'
+printf 'longer\000ERR' >&2
+exit 125
+)sh");
+    for (int limit : {0, 4}) {
+        readable.tail = limit;
+        check(readable, 125, "skip\xfb\xffx\n", std::string("longer\0ERR", 10));
+    }
 
     j.id = "large-script";
     sf::atomic_write(j.script, "#" + std::string(200000, 'x') + "\nprintf '%s' \"$1\"\n");

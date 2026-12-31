@@ -21,7 +21,7 @@ def receipt(code, out, err):
     return result
 
 
-def check(provider, state, code, *, stdin):
+def check(provider, state, code, *, stdin, compact=False):
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp).resolve()
         store = root / "state"
@@ -60,19 +60,34 @@ def check(provider, state, code, *, stdin):
                 assert not (job / name).exists(), name
 
         out, err = b"\x00ok\xff", b"E\x00\n"
-        valid = receipt(code, out, err)
+        if compact:
+            err += b"\xfb"
+            valid = dict(job=job_id, exit=code, o=b64encode(out).decode("ascii"), od=3,
+                         e=b64encode(err).decode("ascii"), ed=2**63 + 7)
+            checksum_input = "\n".join(map(str, valid.values())).encode("ascii")
+            valid["h"] = b64encode(sha256(checksum_input).digest()).decode("ascii")
+            if provider != "codex-agent":
+                reject(valid)
+                return
+            # Both tails are full, so only the checksum rules out these counts.
+            reject(dict(valid, od=4))
+            reject(dict(valid, ed=valid["ed"] - 1))
+        else:
+            valid = receipt(code, out, err)
+            reject(dict(valid, stderr_sha256="0" * 64))
+            # The digest matches, but dropping a byte requires a full four-byte tail.
+            reject(dict(valid, stderr_dropped=1))
+
         limit = 4 * 1024 * 1024
         if stdin:
             # Truncating this input at the limit would leave a valid receipt.
             reject(valid, size=limit + 1)
-        reject(dict(valid, stderr_sha256="0" * 64))
-        # The digest matches, but dropping a byte requires a full four-byte tail.
-        reject(dict(valid, stderr_dropped=1))
 
         accepted = json.loads(collect(valid, code, size=limit if stdin else 0).stdout)
         assert accepted["id"] == job_id and accepted["manual"] is True, accepted
         assert accepted["state"] == ("failed" if code else "done") and accepted["exit"] == code
-        assert accepted["stdout_dropped"] == 3 and accepted["stderr_dropped"] == 0
+        assert accepted["stdout_dropped"] == 3
+        assert accepted["stderr_dropped"] == (valid["ed"] if compact else 0)
         assert "message" not in accepted
 
         def check_result():
@@ -88,3 +103,6 @@ def check(provider, state, code, *, stdin):
 
 check("claude", "awaiting_receipt", 0, stdin=False)
 check("codex-agent", "unknown", 17, stdin=True)
+check("codex-agent", "unknown", 0, stdin=False, compact=True)
+check("codex-agent", "unknown", 17, stdin=True, compact=True)
+check("claude", "unknown", 0, stdin=False, compact=True)

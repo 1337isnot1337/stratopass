@@ -10,7 +10,7 @@ import tempfile
 cli = Path(sys.argv[1]).resolve(strict=True)
 with tempfile.TemporaryDirectory(prefix="stratopass transfer ") as tmp:
     root = Path(tmp).resolve()
-    env = dict(HOME=str(root), PATH=str(root), STRATO_STATE=str(root / "state"),
+    env = dict(HOME=str(root), PATH=str(root), TEST_CLI=str(cli), STRATO_STATE=str(root / "state"),
                STRATO_ACCOUNTS=str(root / "accounts.json"), STRATO_CONFIG=str(root / "config.json"))
     trace = root / "calls"
     client = root / "configured ssh"
@@ -24,6 +24,10 @@ with tempfile.TemporaryDirectory(prefix="stratopass transfer ") as tmp:
 set -eu
 printf Q >> "$HOME/calls"
 IFS= read -r reply < "$HOME/reply"
+if [ -n "${DISABLE_DURING_QUOTA:-}" ]; then
+    "$TEST_CLI" accounts disable "$DISABLE_DURING_QUOTA" >/dev/null
+    printf D >> "$HOME/calls"
+fi
 printf '%s\n' "$reply"
 ''')
     adapter.chmod(0o700)
@@ -79,7 +83,6 @@ printf '%s\n' "$reply"
     (root / "cancel").unlink()
 
     # Hold edge's pin throughout SSH. A nested pull via cloud must stop before a second probe.
-    env["TEST_CLI"] = str(cli)
     client.write_text(r'''#!/bin/sh
 printf C >> "$HOME/calls"
 if [ -z "$NESTED" ]; then
@@ -94,3 +97,10 @@ exit 99
         quota(row)
         for name in ("edge", "cloud"):
             reject(name, calls="Q")
+
+    # A ready reply cannot authorize dispatch if the account changed during the probe.
+    quota(ready)
+    for action, name in (("push", "edge"), ("pull", "cloud")):
+        env["DISABLE_DURING_QUOTA"] = name
+        out = invoke(action, "--account", name, "src", "dest", code=125, calls="QD")
+        assert not out and not (root / "dest").exists(), (action, name)

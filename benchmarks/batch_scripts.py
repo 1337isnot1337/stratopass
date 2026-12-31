@@ -21,6 +21,14 @@ ROWS = 256
 SAMPLES = 3
 
 
+def rchar():
+    try:
+        data = Path("/proc/self/io").read_bytes()
+        return int(dict(line.split(b": ") for line in data.splitlines())[b"rchar"]), len(data)
+    except (OSError, KeyError, ValueError):
+        return None, 0
+
+
 def sample(binary, root, expected):
     env = dict(HOME=str(root), PATH=os.defpath, STRATO_STATE=str(root / "state"))
     args = [binary, "batch", "batch.json", "--dry-run", "--json"]
@@ -29,16 +37,16 @@ def sample(binary, root, expected):
         start = time.perf_counter()
         with subprocess.Popen(args, cwd=root, env=env, stdin=subprocess.DEVNULL,
                               stdout=output, stderr=subprocess.STDOUT) as cli:
-            # Leave the exited process visible in procfs until Popen reaps it.
+            # Stop the timer at exit, before reaping or reading counters.
             os.waitid(os.P_PID, cli.pid, os.WEXITED | os.WNOWAIT)
             wall = (time.perf_counter() - start) * 1000
-            try:
-                lines = Path(f"/proc/{cli.pid}/io").read_text().splitlines()
-                reads = int(dict(line.split(": ") for line in lines)["rchar"])
-            except (OSError, KeyError):
-                reads = None
+            # Linux adds the child's I/O to ours at reap. The only other read
+            # counted between snapshots is the first snapshot itself.
+            before, overhead = rchar()
             _, status, usage = os.wait4(cli.pid, 0)
+            after, _ = rchar()
             cli.returncode = os.waitstatus_to_exitcode(status)
+            reads = None if before is None or after is None else after - before - overhead
         output.seek(0)
         if cli.returncode or json.load(output) != expected:
             raise ValueError(f"{binary} returned an unexpected batch plan (exit {cli.returncode})")

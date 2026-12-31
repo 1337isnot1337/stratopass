@@ -56,6 +56,11 @@ with tempfile.TemporaryDirectory() as tmp:
         invalid.extend([*workspace, option, value, *command] for value in malformed + outside)
 
     for action in ("run", "submit"):
+        # POSIX argv can contain invalid UTF-8. Reject it before dispatch, even without --dry-run.
+        result = invoke(action, "--provider", "codex-agent", *command, b"private-arg\xff")
+        assert result.returncode == 125 and b"UTF-8" in result.stderr, result
+        assert not result.stdout and b"private-arg" not in result.stderr, result
+
         prefix = [action, "--dry-run", "--json"]
         for args in invalid:
             result = invoke(*prefix, *args)
