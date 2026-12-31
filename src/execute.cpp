@@ -9,6 +9,7 @@
 #include <crt_externs.h>
 #endif
 #include <fcntl.h>
+#include <functional>
 #include <optional>
 #include <poll.h>
 #include <spawn.h>
@@ -101,9 +102,14 @@ struct Channel {
 };
 
 struct Output {
+    using Sink = std::function<void(std::string_view)>;
     Fd file;
     std::string& prefix;
-    explicit Output(const fs::path& path, std::string& text) : prefix(text) {
+    size_t remaining;
+    const Sink* sink;
+    explicit Output(const fs::path& path, std::string& text, size_t limit,
+                    const Sink* callback = nullptr)
+        : prefix(text), remaining(limit), sink(callback) {
         if (path.empty()) return;
         file.value = ::open(path.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC |
                             O_NOFOLLOW | O_NONBLOCK | O_NOCTTY, 0600);
@@ -114,9 +120,13 @@ struct Output {
         if (!S_ISREG(info.st_mode)) throw std::invalid_argument("expected regular spool file");
     }
 
-    void append(std::string_view bytes, size_t limit, bool& truncated) {
-        const auto n = std::min(bytes.size(), limit - prefix.size());
-        prefix.append(bytes.data(), n);
+    void append(std::string_view bytes, bool& truncated) {
+        const auto n = std::min(bytes.size(), remaining);
+        if (n) {
+            if (sink) (*sink)(bytes.substr(0, n));
+            else prefix.append(bytes.data(), n);
+            remaining -= n;
+        }
         if (n < bytes.size()) truncated = true;
         while (file.value >= 0 && !bytes.empty()) {
             const auto count = ::write(file.value, bytes.data(), bytes.size());
@@ -311,8 +321,9 @@ Capture execute(const Proc& p, std::string_view stdin_bytes) {
     }
 
     const auto deadline = Clock::now() + std::chrono::seconds(p.timeout);
-    Output out(p.out_file, result.out), err(p.err_file, result.err);
-    Channel input(stdin_bytes.empty() ? Channel::empty_input : Channel::write_input);
+    Output out(p.out_file, result.out, p.limit, p.stdout_sink ? &p.stdout_sink : nullptr);
+    Output err(p.err_file, result.err, p.limit);
+    Channel input(stdin_bytes.empty() && !p.next_input ? Channel::empty_input : Channel::write_input);
     Channel output(Channel::read_output), error(Channel::read_output);
     pid_t pid = -1;
     const int rc = launch(p, input.child.value, output.child.value, error.child.value, pid);
@@ -321,17 +332,16 @@ Capture execute(const Proc& p, std::string_view stdin_bytes) {
             check(rc, "posix_spawn");
         result.launch_failed = true;
         result.code = rc == ENOENT || rc == ENOTDIR ? 127 : 126;
-        err.append("cannot execute: " + std::generic_category().message(rc) + "\n",
-                   p.limit, result.truncated);
+        err.append("cannot execute: " + std::generic_category().message(rc) + "\n", result.truncated);
         err.finish();
         return result;
     }
+    // Keep both callbacks under the child guard so exceptions kill the group and reap the leader.
     Child child{pid};
     input.child.close();
     output.child.close();
     error.child.close();
     auto remaining = stdin_bytes;
-    if (remaining.empty()) input.parent.close();
 
     // Read one chunk per ready descriptor. After stopping, drain only the queued
     // bytes so a descendant that escaped the process group cannot hold us open.
@@ -353,7 +363,7 @@ Capture execute(const Proc& p, std::string_view stdin_bytes) {
                 fd.close();
                 return;
             }
-            sink.append({buffer, static_cast<size_t>(n)}, p.limit, result.truncated);
+            sink.append({buffer, static_cast<size_t>(n)}, result.truncated);
             if (!drain) return;
             pending -= static_cast<int>(n);
         }
@@ -367,6 +377,11 @@ Capture execute(const Proc& p, std::string_view stdin_bytes) {
             result.cancelled = true;
             result.code = 130;
             break;
+        }
+        // A producer can reuse its buffer once the last partial send has completed.
+        if (input.parent.value >= 0 && remaining.empty()) {
+            if (p.next_input) remaining = p.next_input();
+            if (remaining.empty()) input.parent.close();
         }
         // Descendants holding either pipe can still produce output. Keep the
         // group cancellable until both EOFs, even if the leader already exited.
@@ -412,7 +427,6 @@ Capture execute(const Proc& p, std::string_view stdin_bytes) {
             else if (n == 0 || errno == EPIPE || errno == ECONNRESET || errno == ENOTCONN)
                 input.parent.close();
             else if (errno != EAGAIN && errno != EINTR) check(errno, "send stdin");
-            if (remaining.empty()) input.parent.close();
         }
         if (fds[1].revents) receive(output.parent, out);
         if (fds[2].revents) receive(error.parent, err);

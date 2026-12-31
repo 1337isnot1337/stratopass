@@ -1,21 +1,11 @@
 #include "accounts.hpp"
+#include "transfer_stream.hpp"
 
+#include <algorithm>
 #include <iostream>
 #include <string_view>
-#include <utility>
-#ifndef _WIN32
-#include <cerrno>
-#include <fcntl.h>
-#include <random>
-#include <system_error>
-#include <unistd.h>
-#endif
 
 namespace sf {
-#ifdef _WIN32
-void write_new_file(const fs::path& path, std::string_view data);
-#endif
-
 namespace {
 constexpr size_t limit = 16 * 1024 * 1024;
 constexpr size_t digest_size = 64;
@@ -95,48 +85,6 @@ else:
     sys.stdout.buffer.write(data)
 )py";
 
-#ifndef _WIN32
-// Publish by hard link in the same directory. Even a dangling symlink or a
-// competing writer appearing during the transfer must win over our new file.
-void publish(const fs::path& path, std::string_view data) {
-    struct Fd {
-        int fd;
-        ~Fd() { if (fd >= 0) ::close(fd); }
-    };
-    const auto parent = path.has_parent_path() ? path.parent_path() : fs::path(".");
-    const auto name = path.filename();
-#if defined(O_PATH)
-    constexpr int access_mode = O_PATH;
-#elif defined(O_SEARCH)
-    constexpr int access_mode = O_SEARCH;
-#else
-    constexpr int access_mode = O_RDONLY;
-#endif
-    Fd dir{::open(parent.c_str(), access_mode | O_DIRECTORY | O_CLOEXEC)};
-    if (dir.fd < 0) throw std::system_error(errno, std::generic_category(), "open destination directory");
-    std::random_device rng;
-    const auto temp = ".sf-" + std::to_string(rng()) + "-" + std::to_string(rng());
-    Fd file{::openat(dir.fd, temp.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600)};
-    if (file.fd < 0) throw std::system_error(errno, std::generic_category(), "create transfer file");
-    try {
-        for (size_t offset = 0; offset < data.size();) {
-            const ssize_t n = ::write(file.fd, data.data() + offset, data.size() - offset);
-            if (n < 0 && errno == EINTR) continue;
-            if (n <= 0) throw std::system_error(n < 0 ? errno : EIO, std::generic_category(), "write");
-            offset += static_cast<size_t>(n);
-        }
-        if (::fsync(file.fd) < 0 || ::close(std::exchange(file.fd, -1)) < 0)
-            throw std::system_error(errno, std::generic_category(), "finish transfer file");
-        if (::linkat(dir.fd, temp.c_str(), dir.fd, name.c_str(), 0) < 0)
-            throw std::system_error(errno, std::generic_category(), "create destination");
-    } catch (...) {
-        ::unlinkat(dir.fd, temp.c_str(), 0);
-        throw;
-    }
-    if (::unlinkat(dir.fd, temp.c_str(), 0) < 0)
-        throw std::system_error(errno, std::generic_category(), "remove transfer file");
-}
-#endif
 } // namespace
 
 int transfer(const std::string& action, const Args& args) {
@@ -179,14 +127,34 @@ int transfer(const std::string& action, const Args& args) {
     p.args = ssh_args(target);
     p.args.push_back("exec " + shell_join({"python3", "-I", "-S", "-c", helper, action, std::to_string(limit)}));
     p.input = args[push ? 3 : 2] + '\0';
+    std::optional<Upload> upload;
+    std::optional<Download> download;
+    std::optional<StreamDigest> checksum;
     std::string digest;
+    bool input_complete = false;
     if (push) {
-        // Read directly after the header, then fill the digest without shifting the file.
-        const auto digest_offset = p.input.size();
-        p.input.append(digest_size, '\0');
-        p.input = read_file(local, limit, std::move(p.input));
-        digest = sha256(std::string_view(p.input).substr(digest_offset + digest_size));
-        digest.copy(p.input.data() + digest_offset, digest_size);
+        upload.emplace(local, limit);
+        digest = upload->digest();
+        p.input += digest;
+        p.next_input = [&] {
+            auto block = upload->next();
+            input_complete = block.empty();
+            return block;
+        };
+    } else {
+        download.emplace(local);
+        checksum.emplace();
+        digest.reserve(digest_size);
+        p.stdout_sink = [&](std::string_view bytes) {
+            // SSH reads can split the digest or join it with the first payload block.
+            const auto n = std::min(bytes.size(), digest_size - digest.size());
+            digest.append(bytes.substr(0, n));
+            bytes.remove_prefix(n);
+            if (!bytes.empty()) {
+                checksum->update(bytes);
+                download->write(bytes);
+            }
+        };
     }
 
     // Claim after local validation, immediately before starting the transport.
@@ -198,19 +166,12 @@ int transfer(const std::string& action, const Args& args) {
     if (result.code != 0 || result.timed_out || result.cancelled || result.truncated)
         throw std::runtime_error(push ? "SSH push unconfirmed, check remote destination" : "SSH pull failed");
     if (push) {
-        if (result.out != digest) throw std::runtime_error("SSH push checksum not confirmed");
+        if (!input_complete || result.out != digest)
+            throw std::runtime_error("SSH push checksum not confirmed");
     } else {
-        const std::string_view response = result.out;
-        if (response.size() < digest_size) throw std::runtime_error("SSH pull checksum mismatch");
-        const auto data = response.substr(digest_size);
-        digest = sha256(data);
-        if (digest != response.substr(0, digest_size))
+        if (digest.size() != digest_size || checksum->finish() != digest)
             throw std::runtime_error("SSH pull checksum mismatch");
-#ifdef _WIN32
-        write_new_file(local, data);
-#else
-        publish(local, data);
-#endif
+        download->publish();
     }
     std::cout << digest << '\n';
     return 0;

@@ -29,6 +29,13 @@ for option in ("BatchMode=yes", "StrictHostKeyChecking=yes", "ForwardAgent=no",
 assert "UNTRUSTED" not in args[-1]
 
 mode = os.environ["MODE"]
+if mode == "early-ack":
+    # Echo the correct digest without reading the body. The entire upload
+    # cannot possibly fit in a pipe, and must not be reported as delivered.
+    while sys.stdin.buffer.read(1) not in (b"", b"\0"):
+        pass
+    sys.stdout.buffer.write(sys.stdin.buffer.read(64))
+    sys.exit(0)
 data = sys.stdin.buffer.read()
 if mode == "cut-input":
     data = data[:-1]
@@ -48,6 +55,22 @@ if proc.returncode:
 if mode == "race":
     (home / "late").write_bytes(b"other writer")
 out = proc.stdout
+if mode in ("fragmented", "status-failure", "disconnect"):
+    # Linux packet-mode pipes prevent adjacent writes from coalescing into
+    # one read. The third write straddles the digest/payload boundary.
+    if sys.platform == "linux":
+        import fcntl
+        flags = fcntl.fcntl(1, fcntl.F_GETFL)
+        fcntl.fcntl(1, fcntl.F_SETFL, flags | os.O_DIRECT)
+    for chunk in (out[:1], out[1:63], out[63:66], out[66:]):
+        sys.stdout.buffer.write(chunk)
+        sys.stdout.buffer.flush()
+    (home / "called").write_text("sent")
+    sys.exit({"status-failure": 1, "disconnect": 255}.get(mode, 0))
+if mode == "missing-digest":
+    out = out[64:]
+if mode == "cut-output":
+    out = out[:-1]
 if mode == "short-header":
     # A 63-byte prefix of the empty file's digest must not publish an empty file.
     out = hashlib.sha256(b"").hexdigest().encode()[:-1]
@@ -62,7 +85,6 @@ if mode == "overflow":
     sys.stdout.buffer.write(data)
     out = b"x"
 sys.stdout.buffer.write(out)
-sys.exit(255 if mode == "disconnect" else 0)
 '''
 
 
@@ -80,6 +102,8 @@ def run(action, *args, success=False, mode="", no_ssh=False, expected_host="code
         assert not result.stderr, result
     if mode.endswith("-input"):
         assert marker.read_text() == "rejected", result
+    if mode in ("fragmented", "status-failure", "disconnect"):
+        assert marker.read_text() == "sent", result
     assert not list(root.rglob("injected")), result
     assert not list(root.rglob(".sf-*")), result
     return result.stdout
@@ -119,9 +143,22 @@ with tempfile.TemporaryDirectory() as tmp:
     for mode in ("cut-input", "extra-input", "oversize-input"):
         run("push", *host, "src", "out", mode=mode)
         assert not (remote / "out").exists()
-    for mode in ("short-header", "corrupt", "extra", "overflow", "disconnect"):
-        stdout = run("pull", *host, "src", "out", mode=mode)
-        assert not stdout and not (root / "out").exists(), mode
+    with (root / "unsent").open("wb") as upload:
+        upload.truncate(16 * 1024 * 1024)
+    assert not run("push", *host, "unsent", "out", mode="early-ack")
+    assert not (remote / "out").exists()
+    # A pull must verify both the stream and SSH status before publishing.
+    pulls = root / "pulls"
+    pulls.mkdir()
+    target = pulls / "out"
+    for mode in ("missing-digest", "short-header", "cut-output", "corrupt", "extra",
+                 "overflow", "status-failure", "disconnect"):
+        stdout = run("pull", *host, "src", target, mode=mode)
+        assert not stdout and not list(pulls.iterdir()), mode
+    data = (remote / "src").read_bytes()
+    stdout = run("pull", *host, "src", target, mode="fragmented", success=True)
+    assert stdout == hashlib.sha256(data).hexdigest().encode() + b"\n", stdout
+    assert list(pulls.iterdir()) == [target] and target.read_bytes() == data
     run("pull", *host, "src", "late", mode="race")
     assert (root / "late").read_bytes() == b"other writer"
     run("push", *host, "src", "unconfirmed", mode="corrupt")

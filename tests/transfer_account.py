@@ -1,5 +1,6 @@
-"""Offline POSIX checks that account failures block both transfer directions."""
+"""Offline POSIX checks for account-scoped transfers and dispatch locks."""
 import fcntl
+import hashlib
 import json
 from pathlib import Path
 import subprocess
@@ -92,6 +93,33 @@ fi
 exit 99
 ''')
     invoke("push", "--account", "edge", "src", "dest", code=125, calls="QCB")
+
+    # A successful pull must hold the same pin against a push via the other alias.
+    remote = root / "remote"
+    remote.mkdir()
+    data = bytes(range(256)) * 1024 + b"\x00\xff\n"
+    (remote / "src").write_bytes(data)
+    env["PYTHON_DIR"] = str(Path(sys.executable).parent)
+    client.write_text(r'''#!/bin/sh
+printf C >> "$HOME/calls"
+while [ "$#" -gt 0 ] && [ "$1" != "--" ]; do shift; done
+[ "$#" -eq 3 ] && [ "$2" = cloud-host ] && [ -z "$NESTED" ] || exit 98
+NESTED=1 "$TEST_CLI" push --account edge src nested </dev/null
+[ "$?" -eq 125 ] || exit 97
+printf B >> "$HOME/calls"
+cd "$HOME/remote" || exit 96
+PATH="$PYTHON_DIR:/usr/bin:/bin" exec /bin/sh -c "$3"
+''')
+    pull = ("pull", "--account", "cloud", "src", "download")
+    out = invoke(*pull, calls="QCB")
+    assert out == hashlib.sha256(data).hexdigest().encode() + b"\n", out
+    assert (root / "download").read_bytes() == data
+    assert not any((root / "state" / "jobs").glob("*"))
+
+    # Reject an existing destination before invoking either quota or SSH.
+    (remote / "src").write_bytes(b"replacement")
+    out = invoke(*pull, code=125)
+    assert not out and (root / "download").read_bytes() == data
 
     for row in (dict(ready, age_s=901), dict(ready, identity="b" * 64)):
         quota(row)

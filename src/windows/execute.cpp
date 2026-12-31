@@ -143,26 +143,31 @@ bool disconnected(DWORD error) {
     return error == ERROR_BROKEN_PIPE || error == ERROR_NO_DATA || error == ERROR_PIPE_NOT_CONNECTED;
 }
 
-void write_all(HANDLE file, std::string_view bytes, bool input) {
+// A child may close stdin early. Stop pulling input but keep draining its output.
+bool write_all(HANDLE file, std::string_view bytes, bool input) {
     while (!bytes.empty()) {
         const auto count = static_cast<DWORD>(std::min<size_t>(bytes.size(), 65536));
         DWORD written = 0;
         if (!WriteFile(file, bytes.data(), count, &written, nullptr)) {
             const auto error = GetLastError();
-            if (input && disconnected(error)) return;
+            if (input && disconnected(error)) return false;
             fail(input ? "write stdin" : "write spool", error);
         }
         if (!written) fail("short write", ERROR_WRITE_FAULT);
         bytes.remove_prefix(written);
     }
+    return true;
 }
 
 struct Output {
+    using Sink = std::function<void(std::string_view)>;
     Handle file;
     std::string &prefix;
-    size_t limit;
+    size_t remaining;
+    const Sink *sink;
     bool truncated = false;
-    Output(const fs::path &path, std::string &text, size_t cap) : prefix(text), limit(cap) {
+    Output(const fs::path &path, std::string &text, size_t cap, const Sink *callback = nullptr)
+        : prefix(text), remaining(cap), sink(callback) {
         if (path.empty()) return;
         file.value = CreateFileW(path.c_str(), GENERIC_WRITE | FILE_READ_ATTRIBUTES, FILE_SHARE_READ,
                                  nullptr, OPEN_ALWAYS, FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
@@ -178,8 +183,12 @@ struct Output {
     }
 
     void append(std::string_view bytes) {
-        const auto keep = std::min(bytes.size(), limit - prefix.size());
-        prefix.append(bytes.data(), keep);
+        const auto keep = std::min(bytes.size(), remaining);
+        if (keep) {
+            if (sink) (*sink)(bytes.substr(0, keep));
+            else prefix.append(bytes.data(), keep);
+            remaining -= keep;
+        }
         if (keep < bytes.size()) truncated = true;
         if (file.value) write_all(file.value, bytes, false);
     }
@@ -296,7 +305,8 @@ Capture execute(const Proc &p, std::string_view stdin_bytes) {
 
     const auto started = Clock::now();
     const auto timeout = std::chrono::seconds(p.timeout);
-    Output out(p.out_file, result.out, p.limit), err(p.err_file, result.err, p.limit);
+    Output out(p.out_file, result.out, p.limit, p.stdout_sink ? &p.stdout_sink : nullptr);
+    Output err(p.err_file, result.err, p.limit);
     Pipe input(true), output, error;
     Pump writer, reader, diagnostics;
     // Close the job before joining workers on every exceptional path. Terminating
@@ -324,10 +334,28 @@ Capture execute(const Proc &p, std::string_view stdin_bytes) {
         return result;
     }
 
-    if (stdin_bytes.empty())
+    // A pump can rethrow a callback failure while the child is still running.
+    // Kill the job and wait for the leader before the other pumps are joined.
+    struct ReapOnFailure {
+        Handle &job;
+        HANDLE process;
+        ~ReapOnFailure() {
+            if (!job.value) return;
+            job.close();
+            WaitForSingleObject(process, INFINITE);
+        }
+    } reap{job, process.value};
+
+    if (stdin_bytes.empty() && !p.next_input)
         input.parent.close();
     else
-        writer.start(input.parent, [&](HANDLE pipe) { write_all(pipe, stdin_bytes, true); });
+        writer.start(input.parent, [&](HANDLE pipe) {
+            auto chunk = stdin_bytes;
+            while (write_all(pipe, chunk, true) && p.next_input) {
+                chunk = p.next_input();
+                if (chunk.empty()) break;
+            }
+        });
     reader.start(output.parent, [&](HANDLE pipe) { out.receive(pipe); });
     diagnostics.start(error.parent, [&](HANDLE pipe) { err.receive(pipe); });
 

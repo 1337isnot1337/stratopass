@@ -43,6 +43,11 @@ struct Proc {
     fs::path cwd, out_file, err_file, cancel_file;
     std::map<std::string, std::string> environment;
     std::vector<std::string> unset;
+    // Optional file transfer streams. After input, request chunks until empty.
+    // Each view remains valid until the next call. Consume stdout up to limit
+    // instead of saving its prefix. Windows may run each callback on its own thread.
+    std::function<std::string_view()> next_input;
+    std::function<void(std::string_view)> stdout_sink;
 };
 // Synchronous. The caller owns stdin bytes until the child and all I/O workers finish.
 // Capture a bounded prefix per stream and optionally spool the full streams to files.
