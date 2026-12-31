@@ -189,6 +189,7 @@ jobs:
           python3 benchmarks/history.py "$RUNNER_TEMP/previous/bin/stratopass" "$PWD/stage/bin/stratopass" --large
           python3 benchmarks/batch_scripts.py "$RUNNER_TEMP/previous/bin/stratopass" "$PWD/stage/bin/stratopass" --agent
           python3 benchmarks/idle.py "$RUNNER_TEMP/previous/bin/stratopass" "$PWD/stage/bin/stratopass"
+          python3 benchmarks/brief.py "$PWD/stage/bin/stratopass"
           python3 benchmarks/receipt_size.py
       - name: Check release upgrade and account inventory against v0.3.4
         run: |

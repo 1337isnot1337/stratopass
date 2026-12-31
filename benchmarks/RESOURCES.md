@@ -1,8 +1,8 @@
 # Offline resource benchmarks
 
-On pushes, CI compares the packaged Linux x86-64 candidate with checksum-verified v0.2.0 and v0.3.1 releases on the same runner. The scripts use temporary local state and contact no providers.
+On pushes, CI compares the packaged Linux x86-64 candidate with checksum-verified v0.2.0, v0.3.1 and v0.3.4 releases on the same runner. The scripts use temporary local state and contact no providers.
 
-Use a quiet Linux host with procfs, Python 3 and GNU time at `/usr/bin/time`. In a POSIX shell, set `baseline`, `previous` and `candidate` to the absolute paths of the verified v0.2.0, v0.3.1 and current binaries, respectively. Run from the repository root.
+Use a quiet Linux host with procfs, Python 3 and GNU time at `/usr/bin/time`. In a POSIX shell, set `baseline`, `previous`, `last` and `candidate` to the absolute paths of the verified v0.2.0, v0.3.1, v0.3.4 and current binaries, respectively. Run from the repository root.
 
 ```sh
 (
@@ -18,8 +18,12 @@ Use a quiet Linux host with procfs, Python 3 and GNU time at `/usr/bin/time`. In
         python3 "benchmarks/$suite.py" "$previous" "$candidate"
     done
     python3 benchmarks/transfer.py "$previous" "$candidate" --account
+    python3 benchmarks/history.py "$previous" "$candidate" --large
+    python3 benchmarks/batch_scripts.py "$previous" "$candidate" --agent
+    python3 benchmarks/brief.py "$candidate"
+    python3 benchmarks/idle.py "$previous" "$candidate"
     python3 benchmarks/receipt_size.py
-    python3 benchmarks/accounts.py --pinned-fixture "$candidate"
+    python3 benchmarks/accounts.py --pinned-fixture "$last" "$candidate"
 )
 ```
 
@@ -33,7 +37,9 @@ Use a quiet Linux host with procfs, Python 3 and GNU time at `/usr/bin/time`. In
 
 `collect.py` verifies legacy receipts on both binaries and a compact Claude receipt on the candidate alone. `receipt_size.py` compares encoded receipt sizes. `log_tail.py` checks saved binary logs against caller-side tails and uses empty logs to isolate extra reads for `--tail 512` and `--tail 0`.
 
-`history.py` verifies newest-first JSON output against 5,000 synthetic jobs. The candidate's `list --limit 10 --json` must return the ten newest records in under 1% of the baseline's full output bytes. It still scans the history.
+`history.py` verifies newest-first JSON output against 5,000 synthetic jobs. The candidate's `list --limit 10 --json` must return the ten newest records in under 1% of the baseline's full output bytes. It still scans the history. The `--large` fixture adds 4,096 diagnostic bytes to every record. Full JSON and text listings must each match their reference output and save at least 8 MiB of median peak RSS against v0.3.1.
+
+`batch_scripts.py --agent` plans 256 Codex agent requests sharing a 1 MiB script. It verifies every plan without starting Codex. `idle.py` counts voluntary context switches in the CLI while its child waits on a local socket for 1.5 seconds. This single observation measures how often a sleeping process yields the CPU. It cannot measure energy consumption.
 
 `accounts.py` checks 256 offline plans against synthetic registries of 11 and 256 accounts. It verifies ordering and absence of job state, with no calls to SSH or a quota adapter. `--pinned-fixture` measures inventory with shared and distinct identities. Version 0.2.0 predates accounts.
 
@@ -50,6 +56,27 @@ Linux `rchar` and `wchar` count logical bytes, including cached reads and pipe t
 State bytes count file contents, excluding fixtures and filesystem overhead. SSH timings include the local workload and relay. Wire bytes count the command, stdin and both output streams before SSH framing, encryption or compression. The simulation measures no network latency.
 
 ## Release measurements
+
+### Compact job status
+
+The six offline records in `brief.py` include successful, failed and unconfirmed jobs, a real program exit of 125, and retained and dropped output. The benchmark checks the exact bytes and return code of each query, then totals the output. The optional `--tokens` flag requires a locally cached `o200k_base` vocabulary. It counts UTF-8 text directly and uses Base64 for binary streams. Tool framing and provider billing are outside these estimates.
+
+Across the six `status` queries, the [v0.3.5 candidate](https://github.com/1337isnot1337/stratopass/commit/832b831787151876d7eefc95bf46627f65a42397) returned 71 bytes in brief mode, 253 bytes by default and 1,659 bytes in JSON. With tiktoken 0.14.0, those responses used 34, 85 and 507 visible tokens. Use `--brief` when state, exit and omitted counts suffice. A quiet program can produce fewer bytes on its own.
+
+### Streaming transfers
+
+The [v0.3.4 release check](https://github.com/1337isnot1337/stratopass/actions/runs/53052062681/job/164278127005) transferred a 16 MiB file through a local SSH test double. Values are medians of three runs on the same Linux x64 runner.
+
+| Operation | v0.3.1 | v0.3.4 |
+| --- | ---: | ---: |
+| Push, CLI peak RSS at acknowledgment | 40,584 KiB | 8,188 KiB |
+| Push, wall time | 71.31 ms | 65.67 ms |
+| Push, CPU time | 73.81 ms | 78.80 ms |
+| Pull, CLI peak RSS at handoff | 22,228 KiB | 8,092 KiB |
+| Pull, wall time | 64.33 ms | 48.11 ms |
+| Pull, CPU time | 70.13 ms | 53.33 ms |
+
+Uploads read the file twice to catch changes between hashing and sending each block. That check doubled the CLI's logical reads and raised CPU time by 6.8%. Each byte of file content crosses the transport once.
 
 ### Repeated scripts, transfers and saved logs
 
