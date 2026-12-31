@@ -100,3 +100,15 @@ result = report("codex-agent", 3, [
     job("d", 23), logs(b"before", b"error"),
 ], success=True, names=("ascii", "binary", "nonzero"))
 assert [row["case"] for row in result["results"]] == ["ascii", "binary", "nonzero"]
+
+# Resolve a named provider offline. Never print the alias or choose a fallback.
+output = StringIO()
+with patch("sys.argv", ["verify.py", "fake", "--account", "private-alias", "--limit", "1"]), \
+     patch("subprocess.run", side_effect=[CompletedProcess([], 0, b'{"provider":"codex-agent"}'),
+                                          job("a"), logs(b"hello\n")]) as cli, redirect_stdout(output):
+    assert main() == 0
+    assert "--dry-run" in cli.call_args_list[0].args[0]
+    command = cli.call_args_list[1].args[0]
+    assert "--provider" not in command and command[command.index("--account")+1] == "private-alias"
+    assert "private-alias" not in output.getvalue()
+    assert json.loads(output.getvalue())["provider"] == "codex-agent"

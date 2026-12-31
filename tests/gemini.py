@@ -36,6 +36,8 @@ if args[0] == "new-session":
     assert callback[:4] == ["python3", "-I", "-S", "-c"]
     session_id = args[-1] if "--resume" in args else fresh_id
     metadata = dict(agent_state="idle", conversation_id=session_id, email="private")
+    if mode == "fresh-uninitialized":
+        metadata["conversation_id"] = ""
     if mode == "fresh-short":
         metadata["conversation_id"] = fresh_id[:8]
     if mode == "fresh-malformed":
@@ -161,7 +163,13 @@ def check(mode, screens, actions, code=None, workspace=conversation):
             writes = [c for c in calls[1:] if c[0] not in ("capture-pane", "display-message")]
             assert writes == [*actions, ["kill-server"]], (mode, calls)
             captures = calls.count(["capture-pane", "-p", "-J"])
-            assert captures >= len(screens), (mode, calls)
+            if mode == "fresh-uninitialized":
+                assert 1 < captures <= len(screens), (mode, calls)
+                assert (root / "title").read_text().strip() == "stratopass idle"
+                assert ["display-message", "-p", "#{pane_title}"] in calls, calls
+                assert "UUID" in job.get("message", ""), job
+            else:
+                assert captures >= len(screens), (mode, calls)
             if mode in ("fresh-trust", "fresh-approval", "fresh-switched"):
                 # Refuse the unsafe frame itself, before the scripted terminal disappears.
                 assert captures == len(screens), (mode, calls)
@@ -217,6 +225,8 @@ check("failure", [remote, bash, "! $COMMAND\n" + bash], submit, 23, workspace=co
 check("compressed-script", [remote, bash, collapsed], submit, 37)
 check("expand", [remote, bash, collapsed], [*submit, ["send-keys", "C-o"]], 0)
 
+# Keep the idle pane available past the UUID grace period, before fake tmux disconnects.
+check("fresh-uninitialized", [remote] * 8, [], workspace="new")
 check("fresh-short", [remote], [], workspace="new")
 check("fresh-malformed", [remote], [], workspace="new")
 check("fresh-suffix", [remote], [], workspace="new")

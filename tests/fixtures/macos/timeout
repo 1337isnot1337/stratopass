@@ -1,7 +1,39 @@
-#!/bin/sh
-# Only for the two local SSH stand-ins on macOS. Real deadline enforcement
-# is covered with GNU timeout on Linux. Check the remote argument contract.
-[ "$1" = -k ] && [ "$2" = 5s ] && [ "$3" = -- ] || exit 97
-case "$4" in [0-9]*s) ;; *) exit 98 ;; esac
-shift 4
-exec "$@"
+#!/usr/bin/python3 -I
+"""Implement the exact timeout invocation used by the offline SSH fixtures."""
+from contextlib import suppress
+import os
+import re
+import signal
+import subprocess
+import sys
+
+
+if len(sys.argv) < 6 or sys.argv[1:4] != ["-k", "5s", "--"]:
+    sys.exit(97)
+if not re.fullmatch(r"[1-9][0-9]{0,4}s", sys.argv[4]):
+    sys.exit(98)
+seconds = int(sys.argv[4][:-1])
+if seconds > 86400:
+    sys.exit(98)
+
+try:
+    child = subprocess.Popen(sys.argv[5:], start_new_session=True)
+except FileNotFoundError:
+    sys.exit(127)
+except OSError:
+    sys.exit(126)
+
+try:
+    code = child.wait(timeout=seconds)
+except subprocess.TimeoutExpired:
+    with suppress(ProcessLookupError):
+        os.killpg(child.pid, signal.SIGTERM)
+    try:
+        child.wait(timeout=5)
+    except subprocess.TimeoutExpired:
+        with suppress(ProcessLookupError):
+            os.killpg(child.pid, signal.SIGKILL)
+        child.wait()
+    sys.exit(124)
+
+sys.exit(code if code >= 0 else 128 - code)

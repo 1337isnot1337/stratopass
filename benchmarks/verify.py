@@ -120,7 +120,9 @@ def summarize(provider, planned, rows):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary", help="path to stratopass")
-    parser.add_argument("--provider", choices=DIRECT + ("codex-agent", "claude"), required=True)
+    target = parser.add_mutually_exclusive_group(required=True)
+    target.add_argument("--provider", choices=DIRECT + ("codex-agent", "claude"))
+    target.add_argument("--account", help="use exactly one configured remote alias")
     parser.add_argument("-w", "--workspace")
     parser.add_argument("--extended", action="store_true", help="add 40 edge cases")
     parser.add_argument("--case", action="append", dest="names", metavar="NAME",
@@ -130,7 +132,17 @@ def main():
     args = parser.parse_args()
     if args.repeat < 1:
         parser.error("--repeat must be positive")
-    command = [args.binary, "run", "--json", "--provider", args.provider, "--timeout", "120", "--tail", "512"]
+    if args.account is not None:
+        if args.workspace:
+            parser.error("an account already selects a workspace")
+        plan = invoke([args.binary, "run", "--account", args.account, "--dry-run", "--json", "--", "true"])
+        if plan.returncode:
+            parser.error("account preflight failed")
+        args.provider = json.loads(plan.stdout)["provider"]
+        target_args = ["--account", args.account]
+    else:
+        target_args = ["--provider", args.provider]
+    command = [args.binary, "run", "--json", *target_args, "--timeout", "120", "--tail", "512"]
     if args.workspace:
         command += ["-w", args.workspace]
     rows = []

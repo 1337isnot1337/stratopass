@@ -32,16 +32,17 @@ After the fix, the same probe on `4940536` verified both compressed fields, the 
 
 ### Prompt size
 
-Direct SSH sends no model request per program after workspace setup. The optional Codex agent path has the following visible request sizes, measured offline with a fixed job ID, 120-second timeout, 512-byte tail and `o200k_base`.
+Direct SSH sends no model request per program after workspace setup. The table shows visible `codex-agent` request tokens, with byte counts in parentheses where recorded. The offline comparison used `tiktoken` 0.14.0 with `o200k_base`, a fixed job ID, a 120-second timeout and a 512-byte tail.
 
-| Request | v0.1.0 tokens | v0.2.0 tokens | v0.1.0 bytes | v0.2.0 bytes |
-| --- | ---: | ---: | ---: | ---: |
-| Shell hello | 440 | 419 | 1,400 | 1,298 |
-| 100 one-byte arguments | 751 | 435 | 2,066 | 1,345 |
-| 1 KiB repetitive script | 1,322 | 556 | 2,818 | 1,528 |
-| Latency report script | 978 | 752 | 2,282 | 1,812 |
+| Request | v0.1.0 | v0.2.0 | `cf66ec0` |
+| --- | ---: | ---: | ---: |
+| Shell hello | 440 (1,400 B) | 419 (1,298 B) | 405 (1,145 B) |
+| `/bin/echo` without arguments | — | 401 | 383 |
+| 100 one-byte arguments | 751 (2,066 B) | 435 (1,345 B) | 421 |
+| 1 KiB repetitive script | 1,322 (2,818 B) | 556 (1,528 B) | 542 |
+| Latency report script | 978 (2,282 B) | 752 (1,812 B) | 738 |
 
-The expected hello receipt adds 120 tokens. Live Codex jobs returned no usable counters. Billed usage remains unknown. These counts exclude server instructions, tools, reasoning and network framing. Larger inputs benefit more when they compress well.
+The expected v0.2.0 hello receipt adds 120 tokens. Request counts exclude receipts, server instructions, tools, reasoning and network framing. Live Codex jobs returned no usable token counts, so billed usage remains unknown.
 
 Run the single-prompt check once to cache the vocabulary, then run the offline matrix. Both commands use a fake Codex executable.
 

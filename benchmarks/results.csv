@@ -63,3 +63,8 @@ ca74601,codex-agent,compressed,unknown,,60635.42,false
 4940536,codex-agent,ascii,done,0,41529.5,true
 4940536,codex-agent,binary,done,0,42148.26,true
 4940536,codex-agent,nonzero,failed,23,43105.9,true
+cf66ec0,codex-agent,ascii,done,0,41002.96,true
+cf66ec0,codex-agent,binary,done,0,41364.96,true
+cf66ec0,codex-agent,nonzero,failed,23,47728.92,true
+cf66ec0,gemini,ascii,blocked,,55437.33,false
+cf66ec0,gemini,ascii,blocked,,18.16,false

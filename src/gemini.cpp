@@ -7,6 +7,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <iterator>
+#include <optional>
 #include <string_view>
 #include <sys/stat.h>
 #include <thread>
@@ -92,12 +93,18 @@ Proc client(const fs::path &dir) {
     return p;
 }
 
-std::string idle_conversation(const Terminal &terminal) {
+struct IdleTitle {
+    std::string id;
+    bool missing_id = false;
+};
+
+IdleTitle idle_conversation(const Terminal &terminal) {
     constexpr std::string_view prefix = "stratopass idle ";
     auto title = terminal.call({"display-message", "-p", "#{pane_title}"});
     title.resize(title.find_last_not_of(" \t\r\n") + 1);
-    if (!title.starts_with(prefix)) return {};
-    return conversation_id(title.substr(prefix.size()));
+    if (title.starts_with(prefix)) return {conversation_id(title.substr(prefix.size()))};
+    title.erase(0, title.find_first_not_of(" \t\r\n"));
+    return {{}, title == "stratopass idle"};
 }
 
 // agy's default title is optional and user-configurable. Request only
@@ -273,6 +280,7 @@ Outcome run_gemini(const Job &job, const Save &save) {
             const auto until = Clock::now() + duration;
             auto delay = 50ms;
             bool matched = false, next_compact = compact;
+            std::optional<Clock::time_point> missing_since;
             while (Clock::now() < until && !cancelled()) {
                 // A toggle or paste must produce a new frame. The title can
                 // change independently, so never cache its idle/UUID check.
@@ -287,16 +295,27 @@ Outcome run_gemini(const Job &job, const Save &save) {
                             "Gemini already shows output for this job. Check the remote session");
                     previous_hints = std::max(previous_hints, expansion_count(before));
                 }
-                if (matched) {
-                    const auto active = idle_conversation(terminal);
+                const auto [active, missing_id] = matched ? idle_conversation(terminal) : IdleTitle{};
+                // A fresh remote workspace can be idle before agy assigns a UUID.
+                if (fresh && !bash && missing_id) {
+                    const auto now = Clock::now();
+                    if (!missing_since) missing_since = now;
+                    else if (now - *missing_since > 2s)
+                        throw std::runtime_error(
+                            "Fresh Gemini session has no conversation UUID. Send a first message "
+                            "manually in agy --remote-agent, then use -w <full UUID>");
+                } else {
+                    missing_since.reset();
+                }
+                if (!active.empty()) {
                     // Only a fresh remote workspace can supply its own ID.
                     // Once bound, never follow the terminal to a different session.
                     if (fresh && !bash && id.empty()) id = active;
-                    if (!active.empty() && active == id) {
+                    if (active == id) {
                         compact = next_compact;
                         return true;
                     }
-                    if (bash && !active.empty())
+                    if (bash)
                         throw std::runtime_error("Gemini conversation changed before submission");
                 }
                 std::this_thread::sleep_until(std::min(until, Clock::now() + delay));
@@ -342,7 +361,7 @@ Outcome run_gemini(const Job &job, const Save &save) {
                 can_expand = pos == view.npos ? expansion_count(view) > previous_hints
                                               : view.find(expand_hint, pos) != view.npos;
             }
-            if (!expanded && can_expand && idle_conversation(terminal) == id) {
+            if (!expanded && can_expand && idle_conversation(terminal).id == id) {
                 terminal.call({"send-keys", "C-o"});
                 expanded = true;
                 delay = 125ms;

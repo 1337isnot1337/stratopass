@@ -4,17 +4,17 @@
 
 ## Install
 
-Use the installer from a checkout. It verifies the selected archive against the release’s `SHA256SUMS` and checks the executable version. It leaves shell startup files and unrelated executables alone.
+Follow [agent setup](https://github.com/1337isnot1337/stratopass/blob/main/llms.txt) to install without cloning. From a checkout, run the installer for your platform. It verifies the selected archive against the release’s `SHA256SUMS` and checks the executable version. It leaves shell startup files and unrelated executables alone.
 
 | Client | Command | Default executable |
 | --- | --- | --- |
 | Linux x64 and ARM64 | `bash scripts/install.sh` | `$HOME/.local/bin/stratopass` |
 | macOS Intel and Apple silicon | `bash scripts/install.sh` | `$HOME/.local/bin/stratopass` |
-| Windows x64 | `pwsh -NoProfile -File scripts/install.ps1` | `$env:LOCALAPPDATA\StratoPass\bin\stratopass.exe` |
+| Windows x64 and ARM64 | `pwsh -NoProfile -File scripts/install.ps1` | `$env:LOCALAPPDATA\StratoPass\bin\stratopass.exe` |
 
 To install offline, download the matching [archive](https://github.com/1337isnot1337/stratopass/releases) and `SHA256SUMS` to one directory. Pass `--from DIR` on Unix or `-From DIR` on Windows. To change the destination prefix use `--prefix DIR` or `-Prefix DIR`.
 
-Linux binaries target Ubuntu 24.04 and require compatible glibc, libstdc++, zlib and OpenSSL 3. macOS binaries link OpenSSL statically. The Windows client uses native executables, including OpenSSH, and needs Windows 10 version 1903 or newer for UTF-8 command lines. Use WSL for the Gemini adapter. The client platform and the remote workspace are independent. Remote programs run in a Unix environment.
+Linux binaries target Ubuntu 22.04 and require compatible glibc, libstdc++, zlib and OpenSSL 3. macOS binaries link OpenSSL statically. The Windows client uses native executables, including OpenSSH, and needs Windows 10 version 1903 or newer for UTF-8 command lines. Use WSL for the Gemini adapter. The client platform and the remote workspace are independent. Remote programs run in a Unix environment.
 
 ### Build from source
 
@@ -57,7 +57,7 @@ The second program prints `hello` and exits with status 7. StratoPass passes eac
 | --- | --- | --- |
 | `codex` (default) | Codex SSH profile | Direct SSH. Separate stdout and stderr |
 | `ssh` | Existing SSH alias | Same transport for another authorized host |
-| `gemini` | Full UUID of an initialized Antigravity remote session | Experimental remote Bash mode. Checks session and paste before pressing Enter |
+| `gemini` | Full UUID of an initialized Antigravity remote session or experimental `new` | Experimental remote Bash mode. Checks session and paste before pressing Enter |
 | `colab-ssh` | Existing Colab session name | Direct `colab ssh`. Leaves the session running |
 | `colab` | Omit | Direct `colab run`. Requests a temporary CPU runtime |
 | `dock` | Existing Codex portal | Detached [Dock](https://github.com/ekisu/dock) job. A receipt separates the two streams in the combined log |
@@ -68,9 +68,43 @@ The second program prints `hello` and exits with status 7. StratoPass passes eac
 
 Install and sign into the CLI for each provider you use. SSH needs a verified host key, a noninteractive login, `/bin/sh` and GNU `timeout` on the target. Use `--cwd` to select a checkout. StratoPass suppresses an SSH profile's interactive startup command.
 
-For [Antigravity](https://antigravity.google/docs/remote-agents/?tab=cli), use agy 1.6.4 or later, tmux and Python 3. Send one message in a remote session to start its sandbox. Resume that session with its full UUID. Verify the workspace yourself if agy requests trust. `STRATO_GEMINI_DIR` can point to an existing empty, owner-only directory. The adapter reads the terminal, so UI changes can block it.
+For [Antigravity](https://antigravity.google/docs/remote-agents/?tab=cli), use agy 1.6.4 or later, tmux and Python 3. Send one message in a remote session to start its sandbox. Resume that session with its full UUID. The experimental `-w new` requests a fresh remote Bash workspace. It stops before dispatch if the provider requires a first message or trust confirmation. Verify the workspace yourself if agy requests trust. `STRATO_GEMINI_DIR` can point to an existing empty, owner-only directory. The adapter reads the terminal, so UI changes can block it.
 
 [Colab](https://github.com/googlecolab/google-colab-cli) uses compute units. Check `colab usage` and `colab sessions` before allocation and after interruption. A direct job can still consume plan capacity. StratoPass does not determine entitlements, provision Codex workspaces, pool accounts or switch providers automatically.
+
+## Accounts
+
+An account names a provider, an optional executable and its target. Register only workspaces you are authorized to use. Each provider CLI keeps its own login. StratoPass never signs in, switches to another alias on failure or assumes a subscription is free of usage limits.
+
+```sh
+stratopass accounts add build --provider ssh -w my-host
+stratopass accounts --brief
+stratopass run --account build --dry-run --json -- make test
+stratopass run --account build --capture 1024 -- make test
+stratopass accounts disable build
+stratopass accounts enable build
+stratopass accounts remove build
+```
+
+Use `--bin` with an absolute path to select a trusted provider executable. A Codex agent account can save `--env ID`. A Gemini account can save `--launcher-dir DIR` for an existing, trusted, private empty directory. Keep aliases short and non-sensitive. Job history records them. Do not put credentials in the registry.
+
+For `run`, `submit` and each batch row, `--account NAME` selects the provider and workspace. The two other ways to select a target are `--profile NAME` and `--provider NAME`. Each account has one dispatch slot. If a slot is busy, wait and check the original job. Use `batch --jobs 1` for sequential work on one alias. Disabling or removing a name affects future dispatches. It does not cancel work already running.
+
+The registry defaults to `accounts.json` beside the profile configuration. Set `STRATO_ACCOUNTS` to a separate absolute file to override it. Keep it in a private directory. The CLI rejects invalid entries, duplicate keys and symlinked registry files. On Unix the file must be owned by you and writable only by you.
+
+### Optional quota checks
+
+Without an adapter, `accounts --brief` reports local availability and labels quota unchecked. Verify capacity and access separately. A dry run checks configuration offline.
+
+`stratopass accounts quota /absolute/path/to/adapter` enables a trusted executable for the entire registry. Listing accounts and dispatching real jobs run it with the single argument `accounts`. It has five seconds to return a JSON object on stdout. Limit output to 1 MiB. Example response for one alias
+
+```json
+{"build":{"state":"ready","age_s":17,"busy":false,"remaining_pct":{"weekly":62,"five_hour":40}}}
+```
+
+Only fresh, ready entries with positive capacity can run. At least one recognized percentage must be present. An age over 900 seconds, a missing alias, a busy or reserved account, malformed output or a failed adapter blocks dispatch. Other states are `stale`, `unavailable`, `busy`, `depleted/reserved` and `disabled`.
+
+Add `--pin` to bind each currently registered alias to its adapter-supplied `identity` (64 hexadecimal characters). Use an opaque, stable identifier. Recheck identities before pinning new accounts. Add `--lock-dir DIR` to coordinate with another dispatcher using the same private directory and `NAME.lock` files. The adapter runs inside the dispatch lock, so it must not count that lock as another user's activity. Use `accounts quota off` to explicitly remove the adapter, pins and shared lock directory.
 
 ## Run and collect
 
@@ -85,7 +119,7 @@ stratopass stats --json
 
 `submit` leaves a local worker running. Keep the machine online. `wait` replays output after the worker finishes. `logs` prints the output saved so far. `result` replays it with the program exit code. Use `cancel` to request cancellation. A provider may keep working after local cancellation.
 
-`run --json` prints metadata and still returns the program status. A nonzero program exit is `failed`. A deadline normally returns 124. Status 125 can also indicate a CLI problem. Check the JSON state to distinguish a program that exited 125 from an unconfirmed run. A `blocked` run stopped before dispatch. An `unknown` run may have executed. Check the original workspace before retrying.
+`run --json` prints metadata and still returns the program status. A nonzero program exit is `failed`. A deadline normally returns 124. The Codex agent adapter allows up to 120 extra seconds for VM startup and receipt delivery. Status 125 can also indicate a CLI problem. Check the JSON state to distinguish a program that exited 125 from an unconfirmed run. A `blocked` run stopped before dispatch. An `unknown` run may have executed. Check the original workspace before retrying.
 
 ### Claude results
 
@@ -101,9 +135,21 @@ stratopass list
 stratopass collect JOB_ID receipt.json
 ```
 
+## Job health and retention
+
+```sh
+stratopass health --since 86400 --json
+stratopass list --limit 10 --json
+stratopass prune --older-than 604800
+```
+
+Health reads local job metadata for the last day by default. It groups outcomes by provider and alias and lists up to ten recent problems. Exit 124 is a possible timeout. A program can also return that code itself. Inspect `status ID --json` before taking action on an unverified result. Health sends no telemetry and starts no jobs.
+
+The limited list keeps only the newest requested records in memory. It still checks every local job. Pruning previews how many bytes old successful logs occupy. Add `--apply` to remove those output files. Metadata, failures and unconfirmed jobs remain. A pruned job keeps its original exit in JSON and reports unavailable output on text replay.
+
 ## Output, files and privacy
 
-SSH and local jobs spool full output. Other adapters run a small Python 3 wrapper on the VM. Long arguments and scripts use Python’s zlib module when compression saves space. Use `status JOB_ID --json` to check `stdout_dropped` and `stderr_dropped` before relying on complete logs. The wrapper returns a receipt with the job ID, exit status, two Base64 streams, SHA-256 digests of the retained bytes and counts of the bytes omitted from the start of each stream. The default per-stream tail is 512 bytes for agent requests and 4,096 for other receipts. `--tail 0` keeps the status and byte counts. Both hashes then cover empty strings. Checksums detect transcription errors. A remote endpoint or agent can fabricate a receipt, so independently verify consequential results.
+SSH and local jobs spool full output by default. With SSH or Codex SSH, add `--capture N` to retain the last 0 to 1,048,576 bytes of each stream on the VM before transfer. Earlier bytes are discarded. This option uses Python 3 on the VM and cannot be combined with `--tail`. Other remote adapters already use a Python 3 wrapper. Long arguments and scripts use Python’s zlib module when compression saves space. Use `status JOB_ID --json` to check `stdout_dropped` and `stderr_dropped` before relying on complete logs. The wrapper returns a receipt with the job ID, exit status, two Base64 streams, SHA-256 digests of the retained bytes and counts of the bytes omitted from the start of each stream. The default per-stream tail is 512 bytes for agent requests and 4,096 for other receipts. `--tail 0` keeps the status and byte counts. Both hashes then cover empty strings. Checksums detect transcription errors. A remote endpoint or agent can fabricate a receipt, so independently verify consequential results.
 
 Pass `--script FILE` to send a shell script, up to 1 MiB before transport-specific limits. Dock needs an encoded request under 112 KiB. Gemini needs a shell command under 128 KiB after encoding. The script runs with `/bin/sh`. Ordinary program arguments refer to files already on the target. To move one regular file up to 16 MiB on an SSH workspace, use a new destination name. Transfers require Python 3 and hard-link support, verify the SHA-256 digest, and refuse to overwrite a destination.
 

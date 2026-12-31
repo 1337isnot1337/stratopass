@@ -84,6 +84,18 @@ void check(const sf::Job& j, int code, const std::string& out, const std::string
 } // namespace
 
 int main() try {
+    // Match the fixed shell-hello workload in benchmarks/prompt_size.py.
+    sf::Job hello;
+    hello.id = "0123456789abcdef";
+    hello.provider = "codex-agent";
+    hello.timeout = 120;
+    hello.tail = 512;
+    hello.argv = {"/bin/sh", "-c", "printf 'hello\\n'"};
+    const auto bytes = sf::make_prompt(hello).size();
+    if (bytes > 1160)
+        throw std::runtime_error("Codex shell-hello prompt exceeds 1160 bytes (" +
+                                 std::to_string(bytes) + " bytes)");
+
     TempDir temp;
     sf::Job j;
     j.dir = temp.path;
