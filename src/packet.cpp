@@ -1,4 +1,5 @@
 #include "sf.hpp"
+#include <algorithm>
 #include <zlib.h>
 
 namespace sf {
@@ -41,7 +42,11 @@ std::string python_source(const Job& j) {
     if (j.argv.empty()) {
         source += "a=[]\n";
     } else if (readable) {
-        source += "a=list(map(str.encode," + json(j.argv).dump() + "))\n";
+        // ASCII strings already pass through exec unchanged. Non-ASCII
+        // arguments need explicit UTF-8 even on a VM with an ASCII locale.
+        const auto args = json(j.argv).dump();
+        const bool ascii = std::all_of(args.begin(), args.end(), [](unsigned char c) { return c < 128; });
+        source += ascii ? "a=" + args + "\n" : "a=list(map(str.encode," + args + "))\n";
     } else {
         std::string packed;
         for (size_t i = 0; i < j.argv.size(); ++i) {
@@ -58,11 +63,13 @@ std::string python_source(const Job& j) {
     }
     std::string pass;
     if (!j.script.empty()) {
-        const auto body = read_file(j.script, 1024 * 1024);
+        std::string staged;
+        if (!j.script_body) staged = read_file(j.script, 1024 * 1024);
+        const auto& body = j.script_body ? *j.script_body : staged;
         const auto script = readable ? json(body).dump() + ".encode()" : decoded_bytes(body);
         // The VM may have no writable temporary directory. Small scripts fit
         // in one exec argument. Keep stdin at EOF and $1 at the first user arg.
-        if (body.size() < 96 * 1024) {
+        if (body.size() <= 96 * 1024) {
             source += "a[:0]=['/bin/sh','-c','--'," + script + ",'stratopass']\n";
         } else {
             // Avoid Linux's per-argument size limit for larger scripts.

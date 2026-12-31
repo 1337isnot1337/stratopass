@@ -77,10 +77,11 @@ json parse_snapshot(const std::string &text) {
 }
 } // namespace
 
-json quota_snapshot(const std::string &absolute_bin) {
+json quota_snapshot(const std::string &absolute_bin, const fs::path &cancel_file) {
     try {
         Proc p;
         p.args = {absolute_bin, "accounts"};
+        p.cancel_file = cancel_file;
         p.timeout = 5;
         p.limit = 1024 * 1024;
         const auto result = execute(p);

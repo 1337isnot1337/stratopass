@@ -8,6 +8,7 @@
 #include <cstring>
 #include <memory>
 #include <random>
+#include <string_view>
 #include <system_error>
 
 namespace sf {
@@ -52,7 +53,7 @@ void publish(HANDLE file, const fs::path &path, bool replace) {
     if (!::SetFileInformationByHandle(file, FileRenameInfo, info, size)) fail("publish file", path);
 }
 
-void write_file(const fs::path &path, const std::string &data, bool replace) {
+void write_file(const fs::path &path, std::string_view data, bool replace) {
     // The largest supported payload is a 16 MiB SSH transfer.
     if (data.size() > 16 * 1024 * 1024) fail("write limit exceeded", path, ERROR_FILE_TOO_LARGE);
     const auto full = checked_path(path);
@@ -92,7 +93,7 @@ void write_file(const fs::path &path, const std::string &data, bool replace) {
 }
 } // namespace
 
-std::string read_file(const fs::path &path, size_t limit) {
+std::string read_file(const fs::path &path, size_t limit, std::string result) {
     const auto full = checked_path(path);
     File file;
     // A freshly renamed metadata file can still be held by the writer
@@ -111,22 +112,25 @@ std::string read_file(const fs::path &path, size_t limit) {
         (info.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)))
         fail("not a regular file", full, ERROR_INVALID_DATA);
     const auto size = (static_cast<std::uint64_t>(info.nFileSizeHigh) << 32) | info.nFileSizeLow;
-    if (size > limit) fail("read limit exceeded", full, ERROR_FILE_TOO_LARGE);
+    // Only file bytes count toward the limit, including any growth after the size check.
+    size_t left = std::min(limit, result.max_size() - result.size());
+    if (size > left) fail("read limit exceeded", full, ERROR_FILE_TOO_LARGE);
+    const size_t expected = result.size() + static_cast<size_t>(size);
 
-    std::string result;
     char buffer[16384];
+    if (size > sizeof buffer) result.reserve(expected);
     for (;;) {
         // Probe one byte past the limit, even when the reported size is zero.
-        const size_t left = limit - result.size();
         const auto count = static_cast<DWORD>(left < sizeof buffer ? left + 1 : sizeof buffer);
         DWORD received = 0;
         if (!::ReadFile(file.handle, buffer, count, &received, nullptr)) fail("read", full);
         if (received > left) fail("read limit exceeded", full, ERROR_FILE_TOO_LARGE);
         if (!received) {
-            if (result.size() < size) fail("short read", full, ERROR_HANDLE_EOF);
+            if (result.size() < expected) fail("short read", full, ERROR_HANDLE_EOF);
             return result;
         }
         result.append(buffer, received);
+        left -= received;
     }
 }
 
@@ -134,7 +138,7 @@ void atomic_write(const fs::path &path, const std::string &data) {
     write_file(path, data, true);
 }
 
-void write_new_file(const fs::path &path, const std::string &data) {
+void write_new_file(const fs::path &path, std::string_view data) {
     write_file(path, data, false);
 }
 } // namespace sf

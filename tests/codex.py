@@ -33,6 +33,11 @@ assert not {"GIT_DIR", "GIT_WORK_TREE", "OLDPWD", "OPENAI_API_KEY", "CODEX_API_K
 
 prompt = sys.stdin.read()
 assert "caller-private" not in prompt and str(root) not in prompt and os.environ["HOME"] not in prompt
+if mode == "stdin":
+    # Inspect the active job before the CLI can remove a staged script.
+    [job] = (root / "state" / "jobs").iterdir()
+    assert not (job / "script").exists()
+    assert not any(b"private-script" in p.read_bytes() for p in job.rglob("*") if p.is_file())
 _, marker, packet = prompt.partition("python3 -I - <<'PY'\n")
 packet, end, rest = packet.partition("\nPY\n")
 assert marker and end and not rest
@@ -105,7 +110,7 @@ if mode == "transport-error":
 '''
 
 
-def check(mode, args, state, code, *, script=None, stdout=b"", stderr=b""):
+def check(mode, args, state, code, *, script=None, stdin_script=None, stdout=b"", stderr=b""):
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
         store = root / "state"
@@ -122,7 +127,7 @@ def check(mode, args, state, code, *, script=None, stdout=b"", stderr=b""):
                    OPENAI_API_KEY="dummy", CODEX_API_KEY="dummy", OPENAI_BASE_URL="dummy",
                    CODEX_THREAD_ID="dummy")
         options = []
-        if mode == "stdin":
+        if stdin_script is not None:
             options = ["--script", "-"]
         elif script is not None:
             (root / "my script").write_text(script)
@@ -151,7 +156,8 @@ def check(mode, args, state, code, *, script=None, stdout=b"", stderr=b""):
             added = run("accounts", "add", "builder", "--provider", "codex-agent",
                         "--bin", tool, "--env", env["EXPECTED_ENV_ID"])
             assert added.returncode == 0 and not (root / "calls").exists(), added
-            submitted = run("submit", "--account", "builder", "--json", "--", *args)
+            submitted = run("submit", "--account", "builder", "--json", *options, "--", *args,
+                            data=stdin_script)
             assert submitted.returncode == 0, submitted
             job_id = json.loads(submitted.stdout)["id"]
             for _ in range(2):
@@ -163,11 +169,11 @@ def check(mode, args, state, code, *, script=None, stdout=b"", stderr=b""):
                 assert waited["exit"] == (None if state == "unknown" else code), waited
                 assert len((root / "calls").read_text().splitlines()) == 1
         else:
-            result = run("run", "--provider", "codex-agent", *options, "--", *args,
-                         data=script.encode() if mode == "stdin" else None)
-            if mode == "stdin":
+            result = run("run", "--provider", "codex-agent", *options, "--", *args, data=stdin_script)
+        if stdin_script is not None:
+            if not account:
                 assert (result.stdout, result.stderr) == (stdout, stderr), result
-                assert not list(store.rglob("script"))
+            assert not list(store.rglob("script"))
         listing = run("list", "--json")
         assert listing.returncode == 0, listing
         [job] = json.loads(listing.stdout)
@@ -220,10 +226,12 @@ for mode in ("ambiguous", "no-ack", "no-thread", "commentary-only", "no-receipt"
 check("timeout", ["/bin/sleep", "5"], "failed", 124)
 check("fenced", ["/bin/echo", "ok"], "done", 0, stdout=b"ok\n")
 check("environment", ["/bin/echo", "--env", "literal"], "done", 0, stdout=b"--env literal\n")
-check("account", ["/bin/echo", "account"], "done", 0, stdout=b"account\n")
-check("stdin", ["two words", "private-arg"], "done", 0, script=r'''# private-script
+piped = br'''# private-script
 printf 'piped <%s>\n' "$1"
-''', stdout=b"piped <two words>\n")
+'''
+for mode in ("stdin", "account"):
+    check(mode, ["two words", "private-arg"], "done", 0,
+          stdin_script=piped, stdout=b"piped <two words>\n")
 literal = ["", "two words", "$HOME", "$(echo expanded)", "*", "a'b", "a\nb", "--provider"]
 check("backfill", ["/usr/bin/printf", "<%s>", *literal], "done", 0,
       stdout="".join(f"<{value}>" for value in literal).encode())

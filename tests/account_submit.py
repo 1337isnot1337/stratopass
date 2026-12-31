@@ -70,6 +70,23 @@ with tempfile.TemporaryDirectory(dir="/tmp") as tmp, socket.socket(socket.AF_UNI
 
     invoke("accounts", "add", "edge", "--provider", "ssh", "-w", "my-host", "--bin", ssh)
     invoke("accounts", "quota", adapter)
+
+    # The connection signals that the adapter is running. Withhold its release
+    # byte so cancellation must stop it before the five-second quota deadline.
+    job = json.loads(invoke("submit", "--account", "edge", "--json", "--", "probe"))
+    try:
+        with gate.accept()[0] as probe:
+            request = json.loads(invoke("cancel", job["id"], "--json"))
+            assert request["cancel_requested"] is True, request
+            probe.settimeout(3)
+            assert probe.recv(1) == b"", "cancelled quota adapter sent a reply"
+    finally:
+        cancelled = json.loads(invoke("wait", job["id"], "--json", code=130))
+    assert (cancelled["id"], cancelled["state"], cancelled["exit"]) == (
+        job["id"], "cancelled", 130), cancelled
+    assert "started_ms" not in cancelled and "finished_ms" in cancelled, cancelled
+    assert not (root / "dispatched").exists()
+
     submit(disable=True)
     assert not (root / "dispatched").exists()
 

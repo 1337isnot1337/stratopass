@@ -330,8 +330,8 @@ std::string random_id() {
 }
 
 bool active(const json &m) {
-    const auto &s = m.at("state");
-    return s == "queued" || s == "submitting" || s == "running";
+    const auto *s = m.at("state").get_ptr<const std::string *>();
+    return s && (*s == "queued" || *s == "submitting" || *s == "running");
 }
 
 json metadata(const fs::path &dir) {
@@ -523,25 +523,25 @@ void work(Job &j, json &m) {
     };
     Outcome o;
     std::unique_ptr<AccountSlot> slot;
-    if (!j.account.empty()) {
+    const auto cancel = j.dir / "cancel";
+    if (!j.account.empty() && !fs::exists(cancel)) {
         try {
             slot = claim_account(j);
         } catch (const std::exception &) {
-            finish(j.dir, m,
-                   {"blocked",
-                    {},
-                    "account unavailable, changed or busy; check stratopass accounts --brief"});
-            return;
+            // An interrupted quota check cannot authorize dispatch.
         }
     }
     try {
-        m["started_ms"] = now();
-        if (fs::exists(j.dir / "cancel"))
+        if (fs::exists(cancel))
             o = {"cancelled", 130, {}};
+        else if (!j.account.empty() && !slot)
+            o = {"blocked", {}, "account unavailable, changed or busy; check stratopass accounts --brief"};
         else if (j.provider != "local" && !executable(j.bin))
             o = {"blocked", {}, "provider executable is missing; run stratopass doctor"};
-        else
+        else {
+            m["started_ms"] = now();
             o = providers.at(j.provider).run(j, save);
+        }
     } catch (const std::exception &) {
         o = m.at("state") == "queued" ? Outcome{"blocked", {}, "could not prepare job"}
                                       : Outcome{"unknown", {}, "transport error; check before retrying"};
@@ -674,7 +674,16 @@ int start(Request r, bool submit, json *result = nullptr) {
                : m.at("state") == "cancelled" ? 130
                                               : 125;
     };
-    if (!j.script.empty()) {
+    // A remote runner can consume the validated bytes directly. POSIX submit
+    // inherits them at fork. A separate Windows worker needs a private file,
+    // as does local execution where the shell opens its script by name.
+    bool stage = j.provider == "local";
+#ifdef _WIN32
+    stage |= submit;
+#endif
+    if (!j.script.empty() && !stage) {
+        j.script_body.emplace(std::move(r.body));
+    } else if (!j.script.empty()) {
         j.script = (j.dir / "script").string();
         try {
             atomic_write(j.script, r.body);

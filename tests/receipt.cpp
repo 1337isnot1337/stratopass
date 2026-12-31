@@ -81,6 +81,12 @@ void test_receipts() {
     check(sf::find_receipt(escaped, job.id) == escaped, "skipped escaped job ID");
     check(!sf::find_receipt(raw + "\n" + escaped, job.id, true), "normalized a nonidentical echo");
     malformed_match(R"({"exit":1e999,"job":"job-1"})", "overflow before ID");
+    malformed_match(R"({"exit":1e999,"\u006aob":"job-\u0031"})", "overflow before escaped job key and ID");
+    const auto other_overflow = R"({"exit":1e999,"job":"job-10"})"s;
+    check(sf::find_receipt(other_overflow + "\n" + raw, job.id) == raw,
+          "overflow for job-10 shadowed job-1");
+    check(sf::find_receipt(raw + "\n" + other_overflow + "\n" + raw, job.id, true) == raw,
+          "overflow for job-10 shadowed a job-1 echo");
     malformed_match(std::string(80, '[') + raw + std::string(80, ']'), "excessive nesting");
     malformed(raw.substr(0, raw.size() - 1), "truncated JSON");
     malformed("[" + raw + "]", "receipt inside an array");

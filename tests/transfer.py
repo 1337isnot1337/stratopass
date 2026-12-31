@@ -48,6 +48,9 @@ if proc.returncode:
 if mode == "race":
     (home / "late").write_bytes(b"other writer")
 out = proc.stdout
+if mode == "short-header":
+    # A 63-byte prefix of the empty file's digest must not publish an empty file.
+    out = hashlib.sha256(b"").hexdigest().encode()[:-1]
 if mode == "corrupt":
     out = out[:-1] + bytes([out[-1] ^ 1])
 if mode == "extra":
@@ -57,7 +60,7 @@ if mode == "overflow":
     data = bytes(16 * 1024 * 1024)
     sys.stdout.buffer.write(hashlib.sha256(data).hexdigest().encode())
     sys.stdout.buffer.write(data)
-    out = b"extra"
+    out = b"x"
 sys.stdout.buffer.write(out)
 sys.exit(255 if mode == "disconnect" else 0)
 '''
@@ -114,9 +117,9 @@ with tempfile.TemporaryDirectory() as tmp:
     for mode in ("cut-input", "extra-input", "oversize-input"):
         run("push", *host, "src", "out", mode=mode)
         assert not (remote / "out").exists()
-    for mode in ("corrupt", "extra", "overflow", "disconnect"):
-        run("pull", *host, "src", "out", mode=mode)
-        assert not (root / "out").exists()
+    for mode in ("short-header", "corrupt", "extra", "overflow", "disconnect"):
+        stdout = run("pull", *host, "src", "out", mode=mode)
+        assert not stdout and not (root / "out").exists(), mode
     run("pull", *host, "src", "late", mode="race")
     assert (root / "late").read_bytes() == b"other writer"
     run("push", *host, "src", "unconfirmed", mode="corrupt")

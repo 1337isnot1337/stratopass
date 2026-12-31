@@ -24,10 +24,12 @@ fs::path slot_path(const std::string &name) {
     return root / (name + ".lock");
 }
 
-json snapshot(const json &config) {
-    return config.contains("quota_command") && executable(config.at("quota_command").get<std::string>())
-               ? quota_snapshot(config.at("quota_command").get<std::string>())
-               : json::object();
+json snapshot(const json &config, const Job *job = nullptr) {
+    const auto it = config.find("quota_command");
+    if (it == config.end()) return json::object();
+    const auto &command = it->get_ref<const std::string &>();
+    if (!executable(command)) return json::object();
+    return job ? quota_snapshot(command, job->dir / "cancel") : quota_snapshot(command);
 }
 
 json describe(const Job &job, const json &config, const json &quota) {
@@ -171,7 +173,7 @@ std::unique_ptr<AccountSlot> claim_account(const Job &job) {
     const auto config = read_accounts(accounts_path());
     if (revision(config, job.account) != job.account_revision) throw Error("account changed");
     auto slot = std::make_unique<AccountSlot>(config, job.account);
-    if (!slot->held() || describe(job, config, snapshot(config)).at("state") != "ready")
+    if (!slot->held() || describe(job, config, snapshot(config, &job)).at("state") != "ready")
         throw Error("account unavailable");
     // A slow adapter may have overlapped a disable, rebind or quota change.
     if (revision(read_accounts(accounts_path()), job.account) != job.account_revision)

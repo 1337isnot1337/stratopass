@@ -34,7 +34,7 @@ void check_path(const fs::path& p) {
 }
 } // namespace
 
-std::string read_file(const fs::path& p, size_t limit) {
+std::string read_file(const fs::path& p, size_t limit, std::string result) {
     check_path(p);
     // Reject a final symlink at open time and avoid blocking on a FIFO before fstat.
     Fd file(::open(p.c_str(), O_RDONLY | O_CLOEXEC | O_NONBLOCK | O_NOCTTY | O_NOFOLLOW));
@@ -42,21 +42,26 @@ std::string read_file(const fs::path& p, size_t limit) {
     struct stat info{};
     if (::fstat(file.value, &info) < 0) fail("fstat", p, errno);
     if (!S_ISREG(info.st_mode)) fail("not a regular file", p, EINVAL);
-    if (info.st_size > 0 && static_cast<std::uintmax_t>(info.st_size) > limit)
-        fail("read limit exceeded", p, EFBIG);
 
-    std::string result;
+    // Only file bytes count toward the limit. Also bound the sum before reserving.
+    size_t left = std::min(limit, result.max_size() - result.size());
     char buffer[16384];
+    if (info.st_size > 0) {
+        const auto size = static_cast<std::uintmax_t>(info.st_size);
+        if (size > left) fail("read limit exceeded", p, EFBIG);
+        if (size > sizeof buffer) result.reserve(result.size() + static_cast<size_t>(size));
+    }
     for (;;) {
         // Probe for EOF even at the limit. Files can grow or report size zero.
-        const size_t left = limit - result.size();
         const size_t request = left < sizeof buffer ? left + 1 : sizeof buffer;
         const ssize_t n = ::read(file.value, buffer, request);
         if (n < 0 && errno == EINTR) continue;
         if (n < 0) fail("read", p, errno);
         if (n == 0) return result;
-        if (static_cast<size_t>(n) > left) fail("read limit exceeded", p, EFBIG);
-        result.append(buffer, static_cast<size_t>(n));
+        const auto count = static_cast<size_t>(n);
+        if (count > left) fail("read limit exceeded", p, EFBIG);
+        result.append(buffer, count);
+        left -= count;
     }
 }
 

@@ -26,6 +26,14 @@ if [ -n "$DISCONNECT" ]; then
 fi
 cd "$HOME/remote"
 export PATH="$HOME/remote:/usr/bin:/bin"
+if [ -n "${CHECK_STDIN:-}" ]; then
+    # Check before the CLI can remove a staged script during job cleanup.
+    for job in "$STRATO_STATE"/jobs/*; do
+        [ -d "$job" ] && [ ! -e "$job/script" ] || exit 91
+    done
+    cat > "$HOME/received"
+    exec < "$HOME/received"
+fi
 exec /bin/sh -c "$3"
 '''
 
@@ -70,7 +78,7 @@ def ssh_env(root, disconnect=None):
 
 
 def check(argv, *, host="build", script=None, cwd=None, code=0, disconnect=None, profile=False,
-          stdout=b"", stderr=b""):
+          stdin=None, stdout=b"", stderr=b""):
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
         store = root / "state"
@@ -79,12 +87,15 @@ def check(argv, *, host="build", script=None, cwd=None, code=0, disconnect=None,
         if script is not None:
             (root / "local script").write_text(script)
             args.extend(["--script", "local script"])
+        if stdin is not None:
+            args.extend(["--script", "-"])
+            env["CHECK_STDIN"] = "1"
         if cwd is not None:
             (root / "remote" / cwd).mkdir()
             args.extend(["--cwd", cwd])
 
         result = subprocess.run([*args, "--", *argv], cwd=root, env=env,
-                                capture_output=True, timeout=10)
+                                input=stdin, capture_output=True, timeout=10)
         assert not list(root.rglob("injected")), result
         if host != "build":
             assert result.returncode != 0 and not (root / "called").exists(), result
@@ -96,6 +107,8 @@ def check(argv, *, host="build", script=None, cwd=None, code=0, disconnect=None,
             assert result.returncode != 0, result
         else:
             assert result.returncode == code, result
+        if stdin is not None:
+            assert (root / "received").read_bytes() == stdin, result
         listing = subprocess.run([cli, "list", "--json"], cwd=root, env=env,
                                  capture_output=True, check=True, timeout=5)
         [job] = json.loads(listing.stdout)
@@ -149,6 +162,9 @@ check(args, script=r'''
 printf '%s\0' "$0" "$@"
 printf '%s' "${PWD##*/}" >&2
 ''', cwd=directory, stdout=b"/bin/sh\0" + expected, stderr=directory.encode())
+
+check(args, stdin="""printf '%s\\0' "$@"
+printf 'café\r\n' >&2""".encode(), stdout=expected, stderr="café\r\n".encode())
 
 check(["/bin/sh", "-c", "exit 17"], code=17)
 for code in (254, 255):

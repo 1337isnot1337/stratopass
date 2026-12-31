@@ -72,10 +72,15 @@ int main() try {
     expect_failure([&] { sf::read_file(dir, 65536); }, "read accepted directory");
     fs::remove(fifo);
 
+    std::string prefix(16385, 'p');
+    prefix[16383] = '\0';
+    prefix.back() = '\xff';
 #ifdef __linux__
     // procfs reports size zero even though this file contains data.
     check(!sf::read_file("/proc/self/comm", 256).empty(), "empty process name");
     expect_failure([] { sf::read_file("/proc/self/comm", 0); }, "read trusted zero stat size");
+    expect_failure([&] { sf::read_file("/proc/self/comm", 0, prefix); },
+                   "prefix bypassed zero limit on procfs");
 #endif
 
     const auto file = dir / "data";
@@ -86,6 +91,10 @@ int main() try {
     check_private(file);
     expect_failure([&] { sf::read_file(file, bytes.size() - 1); }, "oversized read succeeded");
     check(sf::read_file(file, bytes.size()) == bytes, "exact-limit binary round trip");
+    expect_failure([&] { sf::read_file(file, bytes.size() - 1, prefix); },
+                   "oversized prefixed read succeeded");
+    check(sf::read_file(file, bytes.size(), prefix) == prefix + bytes,
+          "exact file limit with binary prefix");
     partial_write(file);
     check(sf::read_file(file, bytes.size()) == bytes, "partial write changed original data");
     check_private(file);
@@ -102,6 +111,7 @@ int main() try {
     ::umask(0);
     check_private(file);
     check(sf::read_file(file, 0).empty(), "empty replacement at zero limit");
+    check(sf::read_file(file, 0, prefix) == prefix, "empty file changed prefix at zero limit");
     fs::remove(link);
     fs::remove(file);
     check(fs::is_empty(dir), "temporary file left after write or partial failure");

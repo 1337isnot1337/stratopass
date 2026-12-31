@@ -166,13 +166,15 @@ jobs:
           for bench in workloads bounded history; do
             python3 "benchmarks/$bench.py" "$RUNNER_TEMP/baseline/bin/stratopass" "$PWD/stage/bin/stratopass"
           done
-      - name: Check stdin collection against v0.3.1
+      - name: Check collection, script staging and transfer memory against v0.3.1
         run: |
           curl --proto '=https' --proto-redir '=https' -fsSL --retry 2 https://github.com/1337isnot1337/stratopass/releases/download/v0.3.1/stratopass-linux-x86_64.tar.gz -o "$RUNNER_TEMP/previous.tar.gz"
           echo "8314edbd01143804740773ab1a7664d0da26ca1f2621bea8a871f0a57f30be82  $RUNNER_TEMP/previous.tar.gz" | sha256sum -c -
           mkdir -p "$RUNNER_TEMP/previous"
           tar -xzf "$RUNNER_TEMP/previous.tar.gz" -C "$RUNNER_TEMP/previous" bin/stratopass
-          python3 benchmarks/collect.py "$RUNNER_TEMP/previous/bin/stratopass" "$PWD/stage/bin/stratopass"
+          for bench in collect scripts transfer; do
+            python3 "benchmarks/$bench.py" "$RUNNER_TEMP/previous/bin/stratopass" "$PWD/stage/bin/stratopass"
+          done
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: verified-release

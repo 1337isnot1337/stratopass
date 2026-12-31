@@ -171,8 +171,9 @@ Outcome run_ssh(const Job &j, const Save &save) {
             remote += std::to_string(j.timeout);
             remote += "s'";
             if (!j.script.empty()) {
-                p.input = read_file(j.script, 1024 * 1024);
-                if (p.input.find('\0') != std::string::npos) return {"blocked", {}, "NUL in shell script"};
+                if (!j.script_body) p.input = read_file(j.script, 1024 * 1024);
+                const auto& body = j.script_body ? *j.script_body : p.input;
+                if (body.find('\0') != std::string::npos) return {"blocked", {}, "NUL in shell script"};
                 remote += " '/bin/sh' '-s' '--'";
             }
             append_args(remote, j.argv);
@@ -215,7 +216,7 @@ Outcome run_ssh(const Job &j, const Save &save) {
 
     Capture result;
     try {
-        result = execute(p);
+        result = !j.capture && j.script_body ? execute(p, *j.script_body) : execute(p);
 #ifdef _WIN32
         if (result.launch_failed && !j.capture) return {"blocked", {}, "Could not start SSH on Windows"};
     } catch (const std::invalid_argument &e) {

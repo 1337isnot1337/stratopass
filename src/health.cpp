@@ -67,12 +67,14 @@ constexpr std::array labels{"jobs",    "success",  "program_failed",   "possible
 static_assert(labels.size() == MetricCount);
 
 Metric classify(const json &state, std::optional<int> code) {
-    if (state == "done" && code == 0) return Success;
-    if (state == "failed" && code && *code != 0) return code == 124 ? PossibleTimeout : ProgramFailed;
-    if (state == "queued" || state == "submitting" || state == "running") return Active;
-    if (state == "cancelled") return Cancelled;
-    if (state == "blocked") return Blocked;
-    if (state == "awaiting_receipt") return AwaitingReceipt;
+    const auto *value = state.get_ptr<const std::string *>();
+    if (!value) return Unknown;
+    if (*value == "done" && code == 0) return Success;
+    if (*value == "failed" && code && *code != 0) return code == 124 ? PossibleTimeout : ProgramFailed;
+    if (*value == "queued" || *value == "submitting" || *value == "running") return Active;
+    if (*value == "cancelled") return Cancelled;
+    if (*value == "blocked") return Blocked;
+    if (*value == "awaiting_receipt") return AwaitingReceipt;
     return Unknown;
 }
 

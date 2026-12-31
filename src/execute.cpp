@@ -281,7 +281,7 @@ struct Child {
 };
 } // namespace
 
-Capture execute(const Proc& p) {
+Capture execute(const Proc& p, std::string_view stdin_bytes) {
     using namespace std::chrono_literals;
     if (p.args.empty() || p.args.front().empty()) throw std::invalid_argument("missing executable");
     const auto validate = [](const std::string& value) {
@@ -312,7 +312,7 @@ Capture execute(const Proc& p) {
 
     const auto deadline = Clock::now() + std::chrono::seconds(p.timeout);
     Output out(p.out_file, result.out), err(p.err_file, result.err);
-    Channel input(p.input.empty() ? Channel::empty_input : Channel::write_input);
+    Channel input(stdin_bytes.empty() ? Channel::empty_input : Channel::write_input);
     Channel output(Channel::read_output), error(Channel::read_output);
     pid_t pid = -1;
     const int rc = launch(p, input.child.value, output.child.value, error.child.value, pid);
@@ -330,7 +330,7 @@ Capture execute(const Proc& p) {
     input.child.close();
     output.child.close();
     error.child.close();
-    std::string_view remaining(p.input);
+    auto remaining = stdin_bytes;
     if (remaining.empty()) input.parent.close();
 
     // Read one chunk per ready descriptor. After stopping, drain only the queued

@@ -1,18 +1,19 @@
 #include "sf.hpp"
 
 #include <iostream>
+#include <string_view>
+#include <utility>
 #ifndef _WIN32
 #include <cerrno>
 #include <fcntl.h>
 #include <random>
 #include <system_error>
 #include <unistd.h>
-#include <utility>
 #endif
 
 namespace sf {
 #ifdef _WIN32
-void write_new_file(const fs::path& path, const std::string& data);
+void write_new_file(const fs::path& path, std::string_view data);
 #endif
 
 namespace {
@@ -97,7 +98,7 @@ else:
 #ifndef _WIN32
 // Publish by hard link in the same directory. Even a dangling symlink or a
 // competing writer appearing during the transfer must win over our new file.
-void publish(const fs::path& path, const std::string& data) {
+void publish(const fs::path& path, std::string_view data) {
     struct Fd {
         int fd;
         ~Fd() { if (fd >= 0) ::close(fd); }
@@ -180,19 +181,15 @@ int transfer(const std::string& action, const Args& args) {
     p.input = args[push ? 3 : 2] + '\0';
     std::string digest;
     if (push) {
-        auto data = read_file(local, limit);
-        digest = sha256(data);
-        p.input += digest;
-        // Reuse the file buffer when the header fits without growing it.
-        if (data.capacity() - data.size() >= p.input.size()) {
-            data.insert(0, p.input);
-            p.input.swap(data);
-        } else {
-            p.input += data;
-        }
+        // Read directly after the header, then fill the digest without shifting the file.
+        const auto digest_offset = p.input.size();
+        p.input.append(digest_size, '\0');
+        p.input = read_file(local, limit, std::move(p.input));
+        digest = sha256(std::string_view(p.input).substr(digest_offset + digest_size));
+        digest.copy(p.input.data() + digest_offset, digest_size);
     }
 
-    auto result = execute(p);
+    const auto result = execute(p);
     if (push && result.code == 17) throw std::runtime_error("remote destination already exists");
     if (!push && result.code == 3)
         throw std::runtime_error("expected a regular remote file of at most 16 MiB");
@@ -201,13 +198,16 @@ int transfer(const std::string& action, const Args& args) {
     if (push) {
         if (result.out != digest) throw std::runtime_error("SSH push checksum not confirmed");
     } else {
-        digest = result.out.substr(0, digest_size);
-        result.out.erase(0, digest_size);
-        if (digest != sha256(result.out)) throw std::runtime_error("SSH pull checksum mismatch");
+        const std::string_view response = result.out;
+        if (response.size() < digest_size) throw std::runtime_error("SSH pull checksum mismatch");
+        const auto data = response.substr(digest_size);
+        digest = sha256(data);
+        if (digest != response.substr(0, digest_size))
+            throw std::runtime_error("SSH pull checksum mismatch");
 #ifdef _WIN32
-        write_new_file(local, result.out);
+        write_new_file(local, data);
 #else
-        publish(local, result.out);
+        publish(local, data);
 #endif
     }
     std::cout << digest << '\n';

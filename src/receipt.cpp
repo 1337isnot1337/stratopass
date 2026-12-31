@@ -58,6 +58,39 @@ std::string_view unbox(std::string_view text, size_t start, size_t end, std::str
     return object;
 }
 
+// A numeric overflow can stop JSON parsing before the job field. Check only
+// top-level string pairs in the already balanced object. Never import it.
+bool mentions_job(std::string_view input, const std::string& id) {
+    const auto equals = [](std::string_view token, std::string_view expected) {
+        // One ASCII byte takes at most six bytes as a JSON escape.
+        if (token.size() > 2 + 6 * expected.size()) return false;
+        if (token.find('\\') == token.npos) return token.substr(1, token.size() - 2) == expected;
+        const auto decoded = json::parse(token.begin(), token.end(), nullptr, false);
+        const auto* value = decoded.get_ptr<const std::string*>();
+        return value && *value == expected;
+    };
+    size_t depth = 0, value_at = input.npos;
+    for (size_t i = 0; i < input.size(); ++i) {
+        const auto c = input[i];
+        if (c == '{' || c == '[') ++depth;
+        else if (c == '}' || c == ']') --depth;
+        else if (c == '"') {
+            const size_t start = i;
+            while (++i < input.size() && input[i] != '"')
+                if (input[i] == '\\') ++i;
+            if (i >= input.size()) return false;
+            if (depth != 1) continue;
+            const auto token = input.substr(start, i + 1 - start);
+            if (start == value_at && equals(token, id)) return true;
+            if (!equals(token, "job")) continue;
+            const auto colon = input.find_first_not_of(" \t\r\n", i + 1);
+            if (colon != input.npos && input[colon] == ':')
+                value_at = input.find_first_not_of(" \t\r\n", colon + 1);
+        }
+    }
+    return false;
+}
+
 json parse_receipt(std::string_view input, const std::string& id, bool* claims_job = nullptr) {
     if (input.empty() || input.size() > response_limit || input.find('\0') != input.npos) return nullptr;
 
@@ -92,8 +125,7 @@ json parse_receipt(std::string_view input, const std::string& id, bool* claims_j
     } catch (const Invalid&) {
         return nullptr;
     }
-    // Numeric overflow or invalid syntax can stop the parser before the ID.
-    if (claims_job && r.is_discarded() && input.find(id) != input.npos) *claims_job = true;
+    if (claims_job && !*claims_job && r.is_discarded()) *claims_job = mentions_job(input, id);
     if (invalid || !r.is_object() || r.size() != 8) return nullptr;
     const auto job = r.find("job");
     if (job == r.end() || !job->is_string() || job->get_ref<const std::string&>() != id) return nullptr;

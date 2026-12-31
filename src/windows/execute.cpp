@@ -278,7 +278,7 @@ struct Pump {
 };
 } // namespace
 
-Capture execute(const Proc &p) {
+Capture execute(const Proc &p, std::string_view stdin_bytes) {
     using namespace std::chrono_literals;
     if (p.args.empty() || p.args.front().empty()) throw std::invalid_argument("missing executable");
     for (const auto *path : {&p.cwd, &p.out_file, &p.err_file, &p.cancel_file})
@@ -324,10 +324,10 @@ Capture execute(const Proc &p) {
         return result;
     }
 
-    if (p.input.empty())
+    if (stdin_bytes.empty())
         input.parent.close();
     else
-        writer.start(input.parent, [&](HANDLE pipe) { write_all(pipe, p.input, true); });
+        writer.start(input.parent, [&](HANDLE pipe) { write_all(pipe, stdin_bytes, true); });
     reader.start(output.parent, [&](HANDLE pipe) { out.receive(pipe); });
     diagnostics.start(error.parent, [&](HANDLE pipe) { err.receive(pipe); });
 

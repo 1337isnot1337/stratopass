@@ -5,6 +5,7 @@
 #include <map>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 #include <stdexcept>
 #include <nlohmann/json.hpp>
@@ -20,6 +21,7 @@ struct Job {
     int timeout = 900;
     int tail = 4096;
     fs::path dir;
+    std::optional<std::string> script_body; // Set for in-memory remote dispatch, even for empty files.
 };
 struct Outcome {
     std::string state;
@@ -40,15 +42,16 @@ struct Proc {
     std::map<std::string, std::string> environment;
     std::vector<std::string> unset;
 };
-Capture
-execute(const Proc &p); // no shell, inherited env + overrides, .input to stdin then EOF, .out/.err
-                        // bounded prefix EACH, optional paths separate full stdout/stderr files. timeout
-                        // seconds, cancel_file existence signals stop.
-std::string read_file(const fs::path &p, size_t limit); // bounded whole or throws
+// Synchronous. The caller owns stdin bytes until the child and all I/O workers finish.
+// Capture a bounded prefix per stream and optionally spool the full streams to files.
+Capture execute(const Proc &p, std::string_view stdin_bytes);
+inline Capture execute(const Proc &p) { return execute(p, p.input); }
+// The limit applies only to bytes from the file. A prefix can reserve room for a wire header.
+std::string read_file(const fs::path &p, size_t limit, std::string prefix = {});
 void atomic_write(const fs::path &p, const std::string &data);
 std::string shell_quote(const std::string &s); // single shell argument
 std::string shell_join(const Args &args);
-std::string sha256(const std::string &s); // lower hex
+std::string sha256(std::string_view s); // lower hex
 std::string b64_encode(const std::string &s);
 std::string b64_decode(const std::string &s);
 std::string remote_command(const Job &j);
@@ -89,7 +92,7 @@ json read_accounts(const fs::path &path);
 Job account_job(const std::string &name, const json &record);
 void check_environment(const Job &job);
 void check_account_name(const std::string &name);
-json quota_snapshot(const std::string &absolute_bin);
+json quota_snapshot(const std::string &absolute_bin, const fs::path &cancel_file = {});
 int transfer(const std::string &action, const Args &args);
 } // namespace sf
 namespace sf {

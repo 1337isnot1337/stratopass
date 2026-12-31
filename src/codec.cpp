@@ -22,7 +22,7 @@
 
 namespace sf {
 
-std::string sha256(const std::string& s) {
+std::string sha256(std::string_view s) {
 #ifdef _WIN32
     if (s.size() > ULONG_MAX)
         throw std::length_error("SHA-256 input too large");
