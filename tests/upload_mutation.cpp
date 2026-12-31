@@ -4,6 +4,7 @@
 #include <fstream>
 #include <iostream>
 #include <system_error>
+#include <unistd.h>
 
 namespace {
 namespace fs = std::filesystem;

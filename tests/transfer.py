@@ -34,7 +34,10 @@ if mode == "early-ack":
     # cannot possibly fit in a pipe, and must not be reported as delivered.
     while sys.stdin.buffer.read(1) not in (b"", b"\0"):
         pass
-    sys.stdout.buffer.write(sys.stdin.buffer.read(64))
+    ack = sys.stdin.buffer.read(64)
+    sys.stdout.buffer.write(ack)
+    sys.stdout.buffer.flush()
+    (home / "called").write_bytes(ack)
     sys.exit(0)
 data = sys.stdin.buffer.read()
 if mode == "cut-input":
@@ -54,6 +57,13 @@ if proc.returncode:
     sys.exit(proc.returncode)
 if mode == "race":
     (home / "late").write_bytes(b"other writer")
+if mode in ("move-parent", "move-conflict"):
+    # The CLI opened the parent before SSH started. Move it before returning any bytes.
+    parent = home / mode
+    moved = parent.rename(home / (mode + "-moved"))
+    parent.mkdir()
+    competitor = moved if mode == "move-conflict" else parent
+    (competitor / "out").write_bytes(b"other writer")
 out = proc.stdout
 if mode in ("fragmented", "status-failure", "disconnect"):
     # Linux packet-mode pipes prevent adjacent writes from coalescing into
@@ -146,6 +156,7 @@ with tempfile.TemporaryDirectory() as tmp:
     with (root / "unsent").open("wb") as upload:
         upload.truncate(16 * 1024 * 1024)
     assert not run("push", *host, "unsent", "out", mode="early-ack")
+    assert (root / "called").read_bytes() == hashlib.sha256(bytes(16 * 1024 * 1024)).hexdigest().encode()
     assert not (remote / "out").exists()
     # A pull must verify both the stream and SSH status before publishing.
     pulls = root / "pulls"
@@ -161,6 +172,18 @@ with tempfile.TemporaryDirectory() as tmp:
     assert list(pulls.iterdir()) == [target] and target.read_bytes() == data
     run("pull", *host, "src", "late", mode="race")
     assert (root / "late").read_bytes() == b"other writer"
+    for mode in ("move-parent", "move-conflict"):
+        parent = root / mode
+        parent.mkdir()
+        moved = root / (mode + "-moved")
+        stdout = run("pull", *host, "src", parent / "out", mode=mode, success=mode == "move-parent")
+        if mode == "move-parent":
+            assert stdout == hashlib.sha256(data).hexdigest().encode() + b"\n"
+            assert (moved / "out").read_bytes() == data
+            assert (parent / "out").read_bytes() == b"other writer"
+        else:
+            assert not stdout and not list(parent.iterdir())
+            assert (moved / "out").read_bytes() == b"other writer"
     run("push", *host, "src", "unconfirmed", mode="corrupt")
     assert (remote / "unconfirmed").read_bytes() == b"local"
 

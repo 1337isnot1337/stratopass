@@ -13,6 +13,19 @@ bool emit(DWORD stream, std::string_view data) {
                        nullptr) && written == data.size();
 }
 
+bool expect_input(std::string_view expected) {
+    char bytes[16384];
+    while (!expected.empty()) {
+        DWORD count = 0;
+        const auto size = static_cast<DWORD>(std::min(expected.size(), sizeof(bytes)));
+        if (!::ReadFile(::GetStdHandle(STD_INPUT_HANDLE), bytes, size, &count, nullptr) ||
+            !count || !expected.starts_with(std::string_view(bytes, count)))
+            return false;
+        expected.remove_prefix(count);
+    }
+    return true;
+}
+
 int main(int argc, char **argv) {
     if (argc < 4 || argv[argc - 3] != "--"sv) return 81;
     const auto end = argv + argc - 3;
@@ -29,26 +42,43 @@ int main(int argc, char **argv) {
             (!push && !command.ends_with(" 'pull' '16777216'")))
             return 90;
 
-        // The wire format pairs a SHA-256 hex digest with bytes 0 through 255.
-        constexpr auto digest = "40aff2e9d2d8922e47afd4648e6967497158785fbd1da870e7110266bf944880"sv;
-        std::string packet(digest);
-        for (int i = 0; i < 256; ++i) packet.push_back(static_cast<char>(i));
+        char flag[2]{};
+        const bool large = ::GetEnvironmentVariableA("SF_TEST_LARGE_TRANSFER", flag, sizeof(flag)) == 1 &&
+                           flag[0] == '1';
+        // hashlib.sha256(bytes(range(256)) * repetitions).hexdigest() for 65536 and 1.
+        const auto digest = large ? "341aacac661ccb210720bedaa9ead5d668fe5ea41a73532fc147c71e34040df1"sv
+                                  : "40aff2e9d2d8922e47afd4648e6967497158785fbd1da870e7110266bf944880"sv;
+        const int blocks = large ? 256 : 1;
+        std::string block(large ? 65536 : 256, '\0');
+        for (size_t i = 0; i < block.size(); ++i) block[i] = static_cast<char>(i & 0xff);
         std::string request = "/work/" + std::string(host) + " file" + '\0';
-        if (push) request += packet;
-        std::string_view remaining = request;
-        char bytes[512];
-        DWORD count = 0;
-        for (;;) {
-            if (!::ReadFile(::GetStdHandle(STD_INPUT_HANDLE), bytes, sizeof(bytes), &count, nullptr)) {
-                if (::GetLastError() != ERROR_BROKEN_PIPE) return 91;
-                break;
-            }
-            if (!count) break;
-            if (!remaining.starts_with(std::string_view(bytes, count))) return 92;
-            remaining.remove_prefix(count);
+        if (push) request += digest;
+        if (!expect_input(request)) return 92;
+        if (push) {
+            for (int i = 0; i < blocks; ++i)
+                if (!expect_input(block)) return 92;
         }
-        if (!remaining.empty()) return 93;
-        return emit(STD_OUTPUT_HANDLE, push ? digest : std::string_view(packet)) ? 0 : 94;
+        char extra;
+        DWORD count = 0;
+        if (!::ReadFile(::GetStdHandle(STD_INPUT_HANDLE), &extra, 1, &count, nullptr)) {
+            if (::GetLastError() != ERROR_BROKEN_PIPE) return 91;
+        } else if (count) {
+            return 93;
+        }
+        if (push) return emit(STD_OUTPUT_HANDLE, digest) ? 0 : 94;
+
+        // Split the large header, then send its last byte with the first payload block.
+        auto header = digest;
+        if (large) {
+            if (!emit(STD_OUTPUT_HANDLE, header.substr(0, 1)) ||
+                !emit(STD_OUTPUT_HANDLE, header.substr(1, 62)))
+                return 94;
+            header.remove_prefix(63);
+        }
+        if (!emit(STD_OUTPUT_HANDLE, std::string(header) + block)) return 94;
+        for (int i = 1; i < blocks; ++i)
+            if (!emit(STD_OUTPUT_HANDLE, block)) return 94;
+        return 0;
     }
     if (host == "script.invalid") {
         if (!command.starts_with("exec '/bin/sh' '-c' ") ||

@@ -6,7 +6,9 @@
 #ifdef _WIN32
 #include "windows_host.hpp"
 #else
+#include <fcntl.h>
 #include <sys/stat.h>
+#include <unistd.h>
 #endif
 
 namespace {
@@ -50,14 +52,46 @@ void verify(const fs::path& path, std::string_view expected, size_t cap) {
     check(upload.digest() == digest, "upload digest changed at EOF");
 }
 
-void reject_oversize(const fs::path& path, size_t cap) {
+void reject(const fs::path& path, size_t cap, const char* message) {
     try {
         sf::Upload upload(path, cap);
-    } catch (const std::exception&) {
+    } catch (const std::runtime_error&) {
         return;
     }
-    throw std::runtime_error("accepted oversized upload at limit " + std::to_string(cap));
+    throw std::runtime_error(std::string(message) + " at limit " + std::to_string(cap));
 }
+
+#ifndef _WIN32
+void check_special_sources(const fs::path& file) {
+    // A symlink in a parent component is allowed, but the source itself must be regular.
+    const std::string data("a\0b", 3);
+    sf::atomic_write(file, data);
+    const auto link = file.parent_path() / "link";
+    fs::create_directory_symlink(".", link);
+    verify(link / file.filename(), data, limit);
+    fs::remove(link);
+    fs::create_symlink(file.filename(), link);
+    reject(link, limit, "followed upload source symlink");
+    fs::remove(link);
+
+    // Keep a reader open so a premature read before rejecting the FIFO is observable.
+    const auto fifo = file.parent_path() / "fifo";
+    check(::mkfifo(fifo.c_str(), 0600) == 0, "create FIFO");
+    const int reader = ::open(fifo.c_str(), O_RDONLY | O_NONBLOCK);
+    check(reader >= 0, "open FIFO reader");
+    const int writer = ::open(fifo.c_str(), O_WRONLY | O_NONBLOCK);
+    check(writer >= 0, "open FIFO writer");
+    check(::write(writer, "!", 1) == 1, "seed FIFO");
+    ::close(writer);
+    ::alarm(5); // A blocking open would wait for another writer.
+    reject(fifo, limit, "accepted FIFO");
+    ::alarm(0);
+    char byte;
+    check(::read(reader, &byte, 1) == 1 && byte == '!', "upload consumed FIFO data");
+    ::close(reader);
+    fs::remove(fifo);
+}
+#endif
 } // namespace
 
 int main() try {
@@ -69,10 +103,15 @@ int main() try {
     sf::private_dir(dir, true);
 #endif
     const auto file = dir / u8"binary \u96ea.dat";
-    constexpr size_t sizes[] = {0, 1, 16383, 16384, 16385, 65535, 65536, 65537,
-                                131071, 131072, 131073, limit, limit + 1};
+    reject(dir, limit, "accepted directory");
+#ifndef _WIN32
+    check_special_sources(file);
+#endif
+    constexpr size_t sizes[] = {0, 1, 2, 3, 15, 16, 17, 255, 256, 257,
+                                16383, 16384, 16385, 65535, 65536, 65537,
+                                131071, 131072, 131073, limit};
     std::string data;
-    data.reserve(limit + 1);
+    data.reserve(limit);
     for (const auto size : sizes) {
         const auto begin = data.size();
         data.resize(size);
@@ -80,10 +119,13 @@ int main() try {
         for (size_t i = begin; i < size; ++i)
             data[i] = static_cast<char>((i + (i >> 8) + (i >> 16)) & 255);
         sf::atomic_write(file, data);
-        if (size <= limit) verify(file, data, size);
-        if (size == 65537) verify(file, data, limit);
-        if (size) reject_oversize(file, size - 1);
+        verify(file, data, size);
+        if (size <= 257 || size == 65537) verify(file, data, limit);
+        if (size) reject(file, size - 1, "accepted oversized upload");
     }
+    // Windows atomic_write itself rejects files over 16 MiB.
+    fs::resize_file(file, limit + 1);
+    reject(file, limit, "accepted oversized upload");
     check(fs::remove(file) && fs::is_empty(dir), "upload left temporary files");
     return 0;
 } catch (const std::exception& e) {

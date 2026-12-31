@@ -85,8 +85,11 @@ void Download::publish() {
     // A competing writer or even a dangling symlink at the destination wins.
     if (::linkat(state->dir, state->temp.c_str(), state->dir, state->name.c_str(), 0) < 0)
         throw std::system_error(errno, std::generic_category(), "create destination");
-    if (::unlinkat(state->dir, state->temp.c_str(), 0) < 0)
-        throw std::system_error(errno, std::generic_category(), "remove transfer file");
+    while (::unlinkat(state->dir, state->temp.c_str(), 0) < 0) {
+        if (errno != EINTR)
+            throw std::system_error(errno, std::generic_category(),
+                                    "destination published, temporary file cleanup failed");
+    }
     state->temp.clear();
 }
 } // namespace sf

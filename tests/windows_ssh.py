@@ -30,8 +30,9 @@ with tempfile.TemporaryDirectory(prefix="stratopass ssh ") as tmp:
                STRATO_STATE=str(root / "job state 雪"), STRATO_CONFIG=str(config),
                STRATO_ACCOUNTS=str(root / "accounts.json"))
 
-    def invoke(*args, code=0, data=b""):
-        result = subprocess.run([cli, *args], cwd=root, env=env, input=data,
+    def invoke(*args, code=0, data=b"", large=False):
+        child_env = dict(env, SF_TEST_LARGE_TRANSFER="1") if large else env
+        result = subprocess.run([cli, *args], cwd=root, env=child_env, input=data,
                                 capture_output=True, timeout=10)
         assert result.returncode == code, result
         return result.stdout, result.stderr
@@ -85,3 +86,26 @@ with tempfile.TemporaryDirectory(prefix="stratopass ssh ") as tmp:
             assert not dest.exists()
         assert invoke("pull", "--account", alias, remote, dest) == expected
         assert dest.read_bytes() == payload
+
+        # Exercise the exact 16 MiB limit once, keeping only a 64 KiB block in memory.
+        if provider == "ssh":
+            upload = root / "large upload 雪.bin"
+            download = root / "large download 雪.bin"
+            block = payload * 256
+            digest = hashlib.sha256()
+            with upload.open("xb") as stream:
+                for _ in range(256):
+                    stream.write(block)
+                    digest.update(block)
+            confirmation = (digest.hexdigest().encode() + b"\n", b"")
+            assert invoke("push", "--account", alias, upload, remote, large=True) == confirmation
+            assert invoke("pull", "--account", alias, remote, download, large=True) == confirmation
+            with download.open("rb") as stream:
+                for _ in range(256):
+                    assert stream.read(len(block)) == block
+                assert not stream.read(1)
+
+            # The earlier, smaller download must survive a conflicting pull.
+            out, err = invoke("pull", "--account", alias, remote, dest, large=True, code=125)
+            assert not out and b"already exists" in err
+            assert dest.read_bytes() == payload

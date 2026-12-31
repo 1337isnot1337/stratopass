@@ -1,11 +1,12 @@
 #include "sf.hpp"
 
 #include <cerrno>
-#include <csignal>
 #include <exception>
 #include <iostream>
+#include <signal.h>
 #include <stdexcept>
 #include <string_view>
+#include <sys/types.h>
 #include <sys/wait.h>
 
 namespace {
@@ -14,14 +15,18 @@ struct CallbackError : std::exception {};
 [[noreturn]] void fail_stream() {
     // Observe the child without reaping it. execute owns its PID until cleanup.
     siginfo_t info{};
-    if (::waitid(P_ALL, 0, &info, WEXITED | WNOHANG | WNOWAIT) != 0 || info.si_pid)
+    while (::waitid(P_ALL, 0, &info, WEXITED | WNOHANG | WNOWAIT) < 0) {
+        if (errno != EINTR) throw std::runtime_error("cannot inspect child during the callback");
+        info = {};
+    }
+    if (info.si_pid)
         throw std::runtime_error("expected a live child during the callback");
     throw CallbackError{};
 }
 
 void check(bool fail_input) {
     sf::Proc p;
-    p.args = {"/bin/cat"};
+    p.args = {"/bin/cat", "-u"};
     p.timeout = 5;
     p.input = "prefix";
     // Keep stdin open so cat cannot exit normally before either callback fails.
@@ -34,7 +39,11 @@ void check(bool fail_input) {
     try {
         sf::execute(p);
     } catch (const CallbackError&) {
-        if (::waitpid(-1, nullptr, WNOHANG) != -1 || errno != ECHILD)
+        pid_t child;
+        do {
+            child = ::waitpid(-1, nullptr, WNOHANG);
+        } while (child < 0 && errno == EINTR);
+        if (child != -1 || errno != ECHILD)
             throw std::runtime_error("callback failure left a running or unreaped child");
         return;
     }
