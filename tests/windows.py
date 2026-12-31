@@ -219,6 +219,9 @@ raise SystemExit(23)
     for name, data in ((invalid.name, None), ("-", nul)):
         out, err = invoke("submit", "--provider", "local", "--python", name, data=data, code=125)
         assert not out and b"NUL in script" in err, (out, err)
+    for kind in ("--python", "--script"):
+        out, err = invoke("submit", "--provider", "local", kind, "-", "--stdin", "-", data=source, code=125)
+        assert not out and b"--stdin" in err, (out, err)
     assert set((store / "jobs").iterdir()) == prior
 
     arguments = [*literal, *utf8_args, "--python", ""]
@@ -241,3 +244,21 @@ raise SystemExit(23)
             assert not (directory / "script").exists() and not (directory / "request").exists()
             assert b"private-python-source" not in (directory / "meta.json").read_bytes()
         assert script.read_bytes() == source
+
+    # Cross the 64 KiB pipe boundary and read to EOF. The worker must remove its
+    # private input before launching Python, even when the source is also staged.
+    payload = b"\r\n\x1a" + bytes(range(256)) * 256
+    input_file = root / "input 雪.bin"
+    input_file.write_bytes(payload)
+    script.write_text(echo + """
+from pathlib import Path
+assert not Path(__file__).with_name("stdin").exists()
+sys.stderr.buffer.write(sys.stdin.buffer.read())
+""", encoding="utf-8")
+    expected = (utf8_streams[0], payload)
+    for name, data in ((input_file.name, None), ("-", payload)):
+        command = ["--provider", "local", "--timeout", "10", "--cwd", folder, "--python", script.name,
+                   "--stdin", name, "--", *utf8_args]
+        assert invoke("run", *command, data=data) == expected
+        queued = metadata("submit", "--json", *command, data=data)
+        assert invoke("wait", queued["id"]) == expected

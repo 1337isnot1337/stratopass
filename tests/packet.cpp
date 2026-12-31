@@ -107,6 +107,7 @@ void check_claude_packet() {
     j.tail = 4;
     j.script = (j.dir / "private.sh").string();
     sf::atomic_write(j.script, R"sh(printf 'private-script' >> ran
+cat >> ran
 printf 'skip\000\377ok'
 printf 'longererr\n' >&2
 exit 37
@@ -114,6 +115,8 @@ exit 37
 
     // Only the generated wrapper reaches the VM. Keep the payload out of the prompt.
     const auto prompt = sf::make_prompt(j);
+    j.stdin_body = std::make_shared<const std::string>("private-input\0\xff", 15);
+    if (sf::make_prompt(j) != prompt) throw std::runtime_error("Claude prompt depended on input");
     const auto source = sf::python_source(j);
     if (prompt.find("python3 -I -B stratopass_job.py") == std::string::npos)
         throw std::runtime_error("Claude prompt omitted the wrapper command");
@@ -140,7 +143,7 @@ exit 37
     p.environment["CLAUDE_CODE_REMOTE"] = "true";
     const auto result = sf::execute(p);
     if (result.code != 0 || result.timed_out || result.cancelled || result.truncated || !result.err.empty() ||
-        sf::read_file(j.dir / "ran", 64) != "private-script")
+        sf::read_file(j.dir / "ran", 64) != "private-script" + *j.stdin_body)
         throw std::runtime_error("Claude packet did not run the script exactly once");
 
     const auto receipt = sf::json::parse(result.out);
@@ -156,6 +159,7 @@ exit 37
 
     // Only the wrapper gets input. Empty stdout must stay distinct from truncated stderr.
     j.id = "0123456789abcdef";
+    j.stdin_body.reset();
     j.script.clear();
     j.argv = {"/bin/sh", "-c", "if IFS= read -r line; then exit 92; fi; printf 'skipTAIL' >&2"};
     sf::atomic_write(j.dir / "stratopass_job.py", sf::python_source(j));
@@ -178,7 +182,11 @@ int main() try {
     hello.timeout = 120;
     hello.tail = 512;
     hello.argv = {"/bin/sh", "-c", "printf 'hello\\n'"};
-    const auto bytes = sf::make_prompt(hello).size();
+    const auto no_input = sf::make_prompt(hello);
+    hello.stdin_body = std::make_shared<const std::string>();
+    if (sf::make_prompt(hello) != no_input)
+        throw std::runtime_error("empty stdin added packet overhead");
+    const auto bytes = no_input.size();
     if (bytes > 1120)
         throw std::runtime_error("Codex shell-hello prompt exceeds 1120 bytes (" +
                                  std::to_string(bytes) + " bytes)");
@@ -229,7 +237,19 @@ exit 37
     j.id = "dash-script";
     sf::atomic_write(j.script, R"sh(-/ 2>/dev/null || printf '%s' "$1")sh");
     j.argv = {"-arg"};
+    if (sf::remote_command(j).size() >= sf::b64_encode(sf::python_source(j)).size())
+        throw std::runtime_error("small script command still pays for outer Base64");
     check(j, 0, "-arg", "");
+
+    // Use readable argv to exercise the fallback when most bytes need escaping.
+    auto quoted = j;
+    quoted.id = "quote-heavy";
+    quoted.provider = "codex-agent";
+    quoted.script.clear();
+    quoted.argv = {"/bin/echo", std::string(512, '\'')};
+    if (sf::remote_command(quoted).find(sf::b64_encode(sf::python_source(quoted))) == std::string::npos)
+        throw std::runtime_error("quote-heavy command did not use the shorter encoding");
+    check(quoted, 0, quoted.argv.back() + "\n", "");
 
     // The inner PY must not terminate the prompt's shell heredoc.
     auto readable = j;
@@ -316,6 +336,28 @@ sys.stderr.buffer.write(down[:211])
         check(python, 0, out, err);
     }
 
+    // Fill both pipes before reading more than a pipe's capacity. Check every
+    // input byte through the digest, even when only a short output tail survives.
+    python.id = "stdin-duplex";
+    python.stdin_body = std::make_shared<const std::string>(out + err + "\nPY\n$(touch expanded)\n");
+    python.script_body = std::make_shared<const std::string>(*python.script_body +
+        "import hashlib\nprint(hashlib.sha256(sys.stdin.buffer.read()).hexdigest())\n");
+    check(python, 0, out + sf::sha256(*python.stdin_body) + "\n", err);
+
+    auto input = j;
+    input.script.clear();
+    input.provider = "gemini";
+    input.stdin_body = python.stdin_body;
+    input.id = "stdin-early-close";
+    input.argv = {"/bin/sh", "-c", "exec 0<&-; printf closed; exit 23"};
+    check(input, 23, "closed", "");
+
+    // The child can need more input even after closing both output pipes.
+    input.id = "stdin-only";
+    input.argv = {"/bin/sh", "-c", "exec >/dev/null 2>&1; test \"$(wc -c)\" -eq \"$1\"",
+                  "sh", std::to_string(input.stdin_body->size())};
+    check(input, 0, "", "");
+
     j.id = "tails";
     j.script.clear();
     j.argv = {"python3", "-I", "-c", R"py(
@@ -339,6 +381,11 @@ sys.stderr.buffer.write(b'y' * 90000 + b'err\x80\0')
     j.id = "closed-pipes";
     j.argv = {"/bin/sh", "-c", "printf closed; exec sleep 6 >&- 2>&-"};
     check(j, 124, "closed", "");
+    input.id = "stdin-timeout";
+    input.timeout = 1;
+    input.tail = 0;
+    input.argv = j.argv;
+    check(input, 124, "closed", "");
 
 #ifdef __linux__
     // Adopt and reap the sleeper even if a broken wrapper lets it run to completion.

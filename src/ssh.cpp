@@ -26,7 +26,7 @@ constexpr auto invoke = R"sh(exec 3>&2 2>/dev/null
 rc=$?
 )sh";
 
-// Only the script reader can write to fd 5. Confirm that it received all
+// Only the upload reader can write to fd 5. Confirm that it received all
 // bytes before interpreting the exit code, including an intentional 125.
 // Redirect stdout back to the client before timeout or the script can run.
 constexpr auto invoke_script = R"sh(exec 3>&2 4>&1 2>/dev/null
@@ -34,6 +34,37 @@ ready=$(exec 5>&1 1>&4 4>&- 2>&3 3>&-; exec "$@")
 rc=$?
 [ "$ready" = . ] || exit 255
 )sh";
+
+// Explicit stdin precedes the optional source on the SSH stream. Read only
+// the advertised prefix, without stdio read-ahead. For scripts fd 6 retains
+// the rest of the stream until the interpreter checks its length and signals fd 5.
+// Use an anonymous file so a program that never reads cannot stall delivery.
+constexpr auto stage_stdin = R"py( python3 -I -S -c 'import os,signal,sys
+left=int(sys.argv[1])
+script=sys.argv[2]=="1"
+if script: os.dup2(0,6)
+try: f=os.fdopen(os.memfd_create("stdin"),"w+b")
+except (AttributeError,OSError):
+ import tempfile
+ f=tempfile.TemporaryFile()
+with f:
+ while left:
+  chunk=os.read(0,min(left,65536))
+  if not chunk: sys.exit(125)
+  f.write(chunk)
+  left-=len(chunk)
+ if not script and os.read(0,1): sys.exit(125)
+ f.seek(0)
+ os.dup2(f.fileno(),0)
+if not script:
+ os.write(5,b".")
+ os.close(5)
+for name in ("SIGPIPE","SIGXFZ","SIGXFSZ"):
+ if hasattr(signal,name): signal.signal(getattr(signal,name),signal.SIG_DFL)
+try: os.execvp(sys.argv[3],sys.argv[3:])
+except OSError as e:
+ print(sys.argv[3]+": "+e.strerror,file=sys.stderr)
+ sys.exit(127 if e.errno==2 else 126)' )py";
 
 constexpr auto finish = R"sh(case "$rc" in
     254|255) printf "stratopass-status=%s" "$rc" >&3 && exit 254; exit 255 ;;
@@ -169,6 +200,7 @@ Outcome run_ssh(const Job &j, const Save &save) {
     if (j.timeout <= 0 || j.timeout > std::numeric_limits<int>::max() - grace)
         return {"blocked", {}, "invalid SSH timeout"};
     Proc p;
+    std::string_view initial;
     p.timeout = j.timeout + grace;
     p.cancel_file = j.dir / "cancel";
     try {
@@ -189,6 +221,7 @@ Outcome run_ssh(const Job &j, const Save &save) {
             // Only the receipt importer writes job logs in bounded mode.
             remote = "exec python3 -I -";
             p.input = python_source(j);
+            initial = p.input;
             p.limit = 4 * 1024 * 1024;
         } else {
             p.out_file = j.dir / "stdout";
@@ -198,21 +231,22 @@ Outcome run_ssh(const Job &j, const Save &save) {
             // SSH joins remote arguments. Cache only the constant, quoted prefixes
             // and leave cwd handling off the wire when no directory was requested.
             remote.reserve(256);
-            const auto prefix = [](bool script, bool cwd) {
+            const bool upload = j.stdin_body || !j.script.empty();
+            const auto prefix = [](bool verify, bool cwd) {
                 std::string wrapper;
                 if (cwd) wrapper = "CDPATH= cd -P -- \"$1\" || exit 126\nshift\n";
-                wrapper += script ? invoke_script : invoke;
+                wrapper += verify ? invoke_script : invoke;
                 wrapper += finish;
                 return "exec " + shell_join({"/bin/sh", "-c", wrapper, "stratopass"});
             };
             if (j.cwd.empty()) {
                 static const auto program = prefix(false, false);
-                static const auto script = prefix(true, false);
-                remote += j.script.empty() ? program : script;
+                static const auto verified = prefix(true, false);
+                remote += upload ? verified : program;
             } else {
                 static const auto program = prefix(false, true);
-                static const auto script = prefix(true, true);
-                remote += j.script.empty() ? program : script;
+                static const auto verified = prefix(true, true);
+                remote += upload ? verified : program;
                 remote += ' ';
                 append_quoted(remote, j.cwd);
             }
@@ -220,17 +254,32 @@ Outcome run_ssh(const Job &j, const Save &save) {
             remote += " 'timeout' '-k' '5s' '--' '";
             remote += std::to_string(j.timeout);
             remote += "s'";
+            if (j.stdin_body) {
+                initial = *j.stdin_body;
+                remote += stage_stdin;
+                remote += std::to_string(initial.size());
+                remote += j.script.empty() ? " 0" : " 1";
+            }
             if (!j.script.empty()) {
                 if (!j.script_body) p.input = read_file(j.script, 1024 * 1024);
                 const auto& body = j.script_body ? *j.script_body : p.input;
                 if (body.find('\0') != std::string::npos)
                     return {"blocked", {}, j.python_script ? "NUL in Python script" : "NUL in shell script"};
+                if (j.stdin_body) {
+                    // Both snapshots outlive execute(), including its Windows writer.
+                    p.next_input = [source = std::string_view(body)]() mutable {
+                        return std::exchange(source, std::string_view{});
+                    };
+                } else {
+                    initial = body;
+                }
                 if (j.python_script) {
                     // Read and acknowledge in the interpreter itself. A second
                     // pipe can fail after a successful first-stage length check.
-                    remote += R"py( python3 -X utf8 -c 'import os,sys
-data=sys.stdin.buffer.read()
-if len(data)!=)py";
+                    remote += " python3 -X utf8 -c 'import os,sys\n";
+                    remote += j.stdin_body ? "with open(6,\"rb\") as src: data=src.read()\ndel src\n"
+                                           : "data=sys.stdin.buffer.read()\n";
+                    remote += "if len(data)!=";
                     remote += std::to_string(body.size());
                     remote += R"py(: sys.exit(125)
 os.write(5,b".")
@@ -241,16 +290,17 @@ __file__="<stdin>"
 del os,sys
 exec(compile(globals().pop("data"),__file__,"exec"))')py";
                 } else {
-                    // SSH stdin may be a socket. Read the script before giving its
-                    // commands EOF. A sentinel preserves final newlines. Only the
-                    // script goes to the builtin, never the separately quoted argv.
-                    remote += R"sh( '/bin/sh' '-c' 'set -- "$(/bin/cat && printf . || printf x)" "$@"
+                    // Keep binary stdin out of command substitution and eval. A
+                    // sentinel preserves the final newlines of the source alone.
+                    remote += R"sh( '/bin/sh' '-c' 'set -- "$(/bin/cat)sh";
+                    if (j.stdin_body) remote += " <&6";
+                    remote += R"sh( && printf . || printf x)" "$@"
 case "$1" in *.) ;; *) exit 125 ;; esac
 (LC_ALL=C; [ "${#1}" -eq )sh";
                     remote += std::to_string(body.size() + 1);
-                    remote += R"sh( ]) || exit 125
-exec </dev/null
-printf . >&5 || exit 125
+                    remote += " ]) || exit 125\n";
+                    remote += j.stdin_body ? "exec 6<&-\n" : "exec </dev/null\n";
+                    remote += R"sh(printf . >&5 || exit 125
 exec 5>&-
 eval "shift
 ${1%.}"' '/bin/sh')sh";
@@ -270,8 +320,7 @@ ${1%.}"' '/bin/sh')sh";
 
     Capture result;
     try {
-        result = !j.capture && !j.script.empty() && j.script_body
-                     ? execute(p, *j.script_body) : execute(p);
+        result = execute(p, initial);
 #ifdef _WIN32
         if (result.launch_failed && !j.capture) return {"blocked", {}, "Could not start SSH on Windows"};
     } catch (const std::invalid_argument &e) {

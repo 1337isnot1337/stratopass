@@ -59,7 +59,7 @@ Profiles use `$STRATO_CONFIG` or `$XDG_CONFIG_HOME/stratopass/config.json` (defa
 
 Save an alias on request with `stratopass accounts add NAME --provider ssh -w ALIAS`. Use `stratopass run --account NAME -- PROGRAM ARG...`. Providers `ssh` and `codex` save full output by default. Add `--capture N` before `--` for the last N bytes per stream (requires remote Python 3).
 
-Send Python 3 with `--python FILE` or shell with `--script FILE`. Use `-` for source on stdin. Put script arguments after `--`.
+Send Python 3 with `--python FILE` or shell with `--script FILE`. Use `-` for source on stdin. Put script arguments after `--`. Use `--stdin FILE` for separate data up to 1 MiB (`-` for a pipe). On codex-agent the prompt includes this data.
 
 For long jobs use `submit`, then `wait JOB_ID --brief` for state and exit only, or `wait JOB_ID --tail 512` for the last 512 saved bytes per stream. For parsers, `result JOB_ID --require-complete` refuses missing, pruned or shortened output. Review the past day's jobs with `stratopass health --since 86400`. Check unknown jobs in the original session. Honor refusals and never retry automatically. Never fall back to local compute.
 

@@ -124,6 +124,8 @@ del body
             pass = ",pass_fds=fds";
         }
     }
+    const bool feed = j.stdin_body && !j.stdin_body->empty();
+    if (feed) source += "data=memoryview(" + decoded_bytes(*j.stdin_body) + ")\n";
     source += "end=now()+" + std::to_string(j.timeout) + "\n";
     const auto cwd = j.cwd.empty() ? std::string{} : ",cwd=b.b64decode('" + b64_encode(j.cwd) + "')";
     // Don't reap the leader while a descendant can still hold either pipe.
@@ -148,7 +150,9 @@ del body
         source += "buf=[bytearray(),bytearray()]\ndef keep(i,x):\n s[i]+=len(x)\n"
                   " buf[i]+=x\n del buf[i][:-" + tail + "]\n";
     }
-    source += "try: p=sp.Popen(a,stdin=sp.DEVNULL,stdout=-1,stderr=-1,start_new_session=True" + cwd + pass + R"py()
+    source += "try: p=sp.Popen(a,stdin=";
+    source += feed ? "-1" : "sp.DEVNULL";
+    source += ",stdout=-1,stderr=-1,start_new_session=True" + cwd + pass + R"py()
 except OSError as e:
 )py";
     source += j.tail ? " keep(1,(e.strerror+'\\n').encode())\n" : " s[1]=len((e.strerror+'\\n').encode())\n";
@@ -156,11 +160,24 @@ except OSError as e:
 else:
  q={p.stdout:0,p.stderr:1}
  try:
-  while q:
-   t=end-now()
-   if t<=0: raise TimeoutError
-   for f in select.select(q,[],[],t)[0]:
 )py";
+    source += feed ? "  w=[p.stdin]\n  while q or (w and p.poll() is None):\n" : "  while q:\n";
+    source += R"py(   t=end-now()
+   if t<=0: raise TimeoutError
+)py";
+    if (feed) {
+        // One PIPE_BUF write per readiness notification cannot block pipe drains.
+        // After both outputs close, a descendant may still hold stdin open.
+        source += R"py(   reads,writes,_=select.select(q,w,[],t if q else min(t,.1))
+   if writes:
+    try: data=data[os.write(p.stdin.fileno(),data[:select.PIPE_BUF]):]
+    except BrokenPipeError: data=None
+    if not data: w.pop().close()
+   for f in reads:
+)py";
+    } else {
+        source += "   for f in select.select(q,[],[],t)[0]:\n";
+    }
     source += j.tail ? "    x=f.read1(65536)\n    if x: keep(q[f],x)\n"
                      : "    n=f.readinto1(block)\n    if n: s[q[f]]+=n\n";
     source += R"py(    else: del q[f]
@@ -193,11 +210,8 @@ r['h']=B(hashlib.sha256('\n'.join(map(str,r.values())).encode()).digest())
 
 std::string remote_command(const Job& j) {
     const auto source = python_source(j);
-    // Keep short Gemini pastes unchanged. For larger packets, preserve the
-    // Base64 payload verbatim inside one shell-quoted Python bytes literal.
-    if (source.size() < 2048)
-        return "python3 -I -c 'import base64;exec(base64.b64decode(\"" + b64_encode(source) + "\"))'";
-
+    // Gemini and Raft need one printable shell command. Leave the encoded
+    // data intact inside a single shell-quoted Python bytes literal.
     constexpr char hex[] = "0123456789abcdef";
     std::string command = "python3 -I -c 'exec(b\"";
     command.reserve(source.size() + 512);
@@ -213,6 +227,15 @@ std::string remote_command(const Job& j) {
         }
     }
     command += "\")'";
+
+    // Only encode the whole wrapper when escaping would cost more.
+    constexpr std::string_view prefix = "python3 -I -c 'import base64;exec(base64.b64decode(\"";
+    constexpr std::string_view suffix = "\"))'";
+    if (command.size() > prefix.size() + 4 * ((source.size() + 2) / 3) + suffix.size()) {
+        command = prefix;
+        command += b64_encode(source);
+        command += suffix;
+    }
     return command;
 }
 

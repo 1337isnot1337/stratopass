@@ -20,7 +20,7 @@ while [ "$#" -gt 0 ] && [ "$1" != -- ]; do
     shift
 done
 [ "$#" -eq 3 ] && [ "$2" = build ] || exit 90
-case "$3" in *private-python-source*) exit 92 ;; esac
+case "$3" in *private-python-source*|*private-stdin-bytes*) exit 92 ;; esac
 if [ -n "$DISCONNECT" ]; then
     echo 'connection lost' >&2
     exit "$DISCONNECT"
@@ -34,7 +34,12 @@ if [ -n "${CHECK_STDIN:-}" ]; then
     done
     cat > "$HOME/received"
     if [ "$CHECK_STDIN" = truncate ]; then
-        head -n 1 "$HOME/received" > "$HOME/truncated"
+        if [ -s "$HOME/received" ]; then
+            head -n 1 "$HOME/received" > "$HOME/truncated"
+        else
+            # An explicit zero-byte frame must also reject unexpected data.
+            printf x > "$HOME/truncated"
+        fi
         exec < "$HOME/truncated"
     else
         exec < "$HOME/received"
@@ -84,15 +89,19 @@ def ssh_env(root, disconnect=None):
 
 
 def check(argv, *, host="build", script=None, cwd=None, code=0, disconnect=None, profile=False,
-          stdin=None, truncate=False, stdout=b"", stderr=b"", python=False, capture=None):
+          stdin=None, truncate=False, stdout=b"", stderr=b"", python=False, capture=None,
+          payload=None):
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
         store = root / "state"
         env = ssh_env(root, disconnect)
         args = [cli, "run", "--provider", "ssh", "-w", host]
         option = "--python" if python else "--script"
-        if python:
+        if python or payload is not None:
             (root / "remote" / "python3").symlink_to(sys.executable)
+        if payload is not None:
+            (root / "binary input").write_bytes(payload)
+            args.extend(["--stdin", "binary input"])
         if capture is not None:
             args.extend(["--capture", str(capture)])
         if script is not None:
@@ -100,6 +109,10 @@ def check(argv, *, host="build", script=None, cwd=None, code=0, disconnect=None,
             args.extend([option, "local script"])
         if stdin is not None:
             args.extend([option, "-"])
+        # Leave the SSH pipe intact for commands and file scripts. Record
+        # piped source to verify the wire format, or damage a transfer on demand.
+        inspect_wire = (stdin is not None or truncate) and capture is None
+        if inspect_wire:
             env["CHECK_STDIN"] = "truncate" if truncate else "1"
         if cwd is not None:
             (root / "remote" / cwd).mkdir()
@@ -118,10 +131,12 @@ def check(argv, *, host="build", script=None, cwd=None, code=0, disconnect=None,
             assert result.returncode != 0, result
         else:
             assert result.returncode == code, result
-        if stdin is not None and capture is None:
-            assert (root / "received").read_bytes() == stdin, result
+        if inspect_wire:
+            wire = (payload or b"") + (stdin if stdin is not None else (script or "").encode())
+            assert (root / "received").read_bytes() == wire, result
             if truncate:
-                assert (root / "truncated").read_bytes() == stdin.splitlines(keepends=True)[0]
+                damaged = wire.splitlines(keepends=True)[0] if wire else b"x"
+                assert (root / "truncated").read_bytes() == damaged
         listing = subprocess.run([cli, "list", "--json"], cwd=root, env=env,
                                  capture_output=True, check=True, timeout=5)
         [job] = json.loads(listing.stdout)
@@ -216,6 +231,37 @@ check([], python=True, stdin=b'import sys\nassert sys.argv == ["-"]\nif hasattr(
 # Distinguish a confirmed Python exit 125 from a short upload that must never run.
 check([], python=True, script='print("ran")\nraise SystemExit(125)', code=125, stdout=b"ran\n")
 check([], python=True, stdin=b'open("injected", "w").close()\nraise SystemExit(0)\n',
+      truncate=True, code=125)
+
+# Runtime bytes precede source. Neither newlines nor NULs delimit either frame.
+binary = b"touch injected\n# private-stdin-bytes\n" + bytes(range(256)) * 600 + b"\r\n\0\0"
+check(["/bin/cat"], payload=binary, stdout=binary)
+check(["/bin/cat"], payload=b"")
+check(["/bin/sh", "-c", "exit 125"], payload=binary, code=125)
+check(args, script=r'''printf '%s\0' "$0" "$@"
+cat
+printf 'err\000stratopass-status=255' >&2
+exit 254''', payload=binary, cwd=directory, code=254,
+      stdout=b"/bin/sh\0" + expected + binary, stderr=b"err\0stratopass-status=255")
+
+reader = rb"""# private-python-source
+import os, sys
+assert sys.argv[0] == "-" and "src" not in globals()
+sys.stdout.buffer.write(b"".join(os.fsencode(arg) + b"\0" for arg in sys.argv[1:]))
+sys.stdout.buffer.write(sys.stdin.buffer.read())
+sys.stderr.buffer.write(b"err\xff\0")
+raise SystemExit(255)"""
+check(python_args, python=True, stdin=reader, payload=binary, cwd=directory,
+      code=255, stdout=python_out + binary, stderr=b"err\xff\0")
+check([], python=True, script='import sys; assert not sys.stdin.buffer.read()', payload=b"")
+check([], script="cat", payload=binary, capture=17, stdout=binary)
+
+# Reject incomplete stdin, surplus bytes for empty stdin, and incomplete source
+# even when the first line alone would be a valid, side-effecting program.
+for data in (b"first\nsecond", b""):
+    check(["/bin/sh", "-c", "touch injected"], payload=data, truncate=True, code=125)
+check([], script="touch injected\nexit 0", payload=b"\0abc", truncate=True, code=125)
+check([], python=True, stdin=b'open("injected","w").close()\npass', payload=b"",
       truncate=True, code=125)
 
 for code in (125, 254, 255):

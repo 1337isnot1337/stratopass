@@ -60,6 +60,22 @@ exit 23
 ''')
 
 
+def binary_stdin_case(script):
+    args = ["-c", "", "two words", "it's $HOME", r"\*", "--stdin", "-"]
+    data = bytes(range(256)) + b"\r\n\0"
+    # The coding declaration exercises file execution in the packet runner.
+    # Check the full input and argv even when --capture 0 discards both streams.
+    script.write_text(rf'''# coding: utf-8
+import sys
+data = sys.stdin.buffer.read()
+sys.stdout.buffer.write(data)
+sys.stderr.buffer.write("\0".join(sys.argv[1:]).encode())
+sys.exit(37 if data == bytes(range(256)) + b"\r\n\0" and sys.argv[1:] == {args!r} else 99)
+''', encoding="utf-8")
+    return Case("binary-stdin", ["--python", str(script), "--stdin", "-", "--", *args],
+                data, "\0".join(args).encode(), 37, stdin=data)
+
+
 def cases(script):
     script.write_text("""printf '%s:%s|%s\\n' "$#" "$1" "$2"\n""", encoding="utf-8")
     quoted = ["", "a b", "it's \"$HOME\"", "\\path\\*", "--flag", "a\nb"]
@@ -174,7 +190,8 @@ def main():
     parser.add_argument("--extended", action="store_true", help="add 40 edge cases")
     parser.add_argument("--case", action="append", dest="names", metavar="NAME",
                         help="run only this case, repeat for multiple names "
-                             "(stdin-script, stdin-python and both-streams-2300 are opt-in)")
+                             "(stdin-script, stdin-python, binary-stdin and both-streams-2300 are opt-in). "
+                             "The binary-stdin case requires --stdin support. For SSH use --capture N.")
     parser.add_argument("--capture", type=int, metavar="N",
                         help="check the last N bytes and exact dropped counts on a remote provider")
     parser.add_argument("--limit", type=int, help="maximum cases per repeat")
@@ -212,6 +229,8 @@ def main():
             by_name[STDIN_SCRIPT.name] = STDIN_SCRIPT
             by_name[STDIN_PYTHON.name] = STDIN_PYTHON
             by_name[BOTH_STREAMS_2300.name] = BOTH_STREAMS_2300
+            if "binary-stdin" in args.names:
+                by_name["binary-stdin"] = binary_stdin_case(Path(directory) / "binary stdin.py")
             unknown = set(args.names) - by_name.keys()
             if unknown:
                 parser.error("unknown case(s) in selected suite: " + ", ".join(sorted(unknown)))

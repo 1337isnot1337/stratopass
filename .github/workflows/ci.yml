@@ -65,7 +65,7 @@ jobs:
         if: matrix.target != 'sanitizers'
         run: |
           python3 benchmarks/verify.py build/stratopass --provider local --extended
-          python3 benchmarks/verify.py build/stratopass --provider local --case stdin-script --case stdin-python
+          python3 benchmarks/verify.py build/stratopass --provider local --case stdin-script --case stdin-python --case binary-stdin
       - name: Package and verify
         if: matrix.target != 'sanitizers'
         env:

@@ -25,6 +25,7 @@ struct Job {
     fs::path dir;
     Script script_body; // A non-null snapshot can contain an empty script.
     bool python_script = false;
+    Script stdin_body;
 };
 struct Outcome {
     std::string state;

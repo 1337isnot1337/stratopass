@@ -1,4 +1,5 @@
 """Offline Gemini CLI checks with a scripted terminal and a real packet round trip."""
+import base64
 import json
 from pathlib import Path
 import subprocess
@@ -133,7 +134,8 @@ elif args == ["send-keys", "Enter"]:
     if mode == "disconnect" or mode.startswith("precondition"):
         sys.exit(1 if mode == "disconnect" else 0)
     command = (root / "buffer").read_text()
-    assert shlex.split(command)[:3] == ["python3", "-I", "-c"]
+    argv = shlex.split(command)
+    assert len(argv) == 4 and argv[:3] == ["python3", "-I", "-c"]
     (root / "receipt").write_bytes(subprocess.check_output(["/bin/sh", "-c", command], timeout=3))
 '''
 
@@ -180,6 +182,9 @@ def check(mode, screens, actions, code=None, workspace=conversation):
         scrollback = mode.startswith("scrollback")
         if scrollback:
             command = ["--tail", str(256 * 1024), *command, "large-output"]
+        elif mode == "small-script":
+            script_input = b"exec 'argv probe' \"$@\"\n"
+            command = ["--script", "-", "--tail", "7", "--", *args]
         elif mode == "python-stdin":
             command = ["--python", "-", "--", *args]
             script_input = probe.encode()
@@ -267,12 +272,21 @@ def check(mode, screens, actions, code=None, workspace=conversation):
             elif mode == "compressed-script":
                 assert (root / "buffer").stat().st_size < 128 * 1024 < len(payload)
             [out] = state.rglob("stdout")
-            if scrollback:
+            diagnostic = b"diagnostic\n\x00\xff\x1b[2m\r"
+            if mode == "small-script":
+                wire = (root / "buffer").read_bytes()
+                assert wire.count(base64.b64encode(script_input)) == 1
+                expected = (json.dumps(args) + "\n").encode()
+                assert out.read_bytes() == result.stdout == expected[-7:]
+                assert job["stdout_dropped"] == len(expected) - 7
+                assert job["stderr_dropped"] == len(diagnostic) - 7
+                diagnostic = diagnostic[-7:]
+            elif scrollback:
                 assert out.read_bytes() == result.stdout == bytes(range(256)) * 1024
                 assert job["stdout_dropped"] == job["stderr_dropped"] == 0, job
             else:
                 assert json.loads(out.read_bytes()) == args
-            assert out.with_name("stderr").read_bytes() == b"diagnostic\n\x00\xff\x1b[2m\r"
+            assert out.with_name("stderr").read_bytes() == diagnostic
 
 
 check("invalid", [], [], workspace="my-project")
@@ -313,6 +327,7 @@ check("precondition-wrong-id", [remote, bash, collapsed, rejected], submit)
 check("precondition-busy", [remote, bash, collapsed, rejected, rejected], submit)
 check("stale-before-receipt", [remote, bash, collapsed, "● ! $COMMAND old" + error + "\n● ! $COMMAND"], submit, 0)
 check("success", ["Loading conversation", remote, bash, bash, collapsed], submit, 0)
+check("small-script", [remote, bash, "! $COMMAND\n" + bash], submit, 23)
 check("python-stdin", [remote, bash, "! $COMMAND\n" + bash], submit, 23, workspace=conversation.upper())
 check("compressed-script", [remote, bash, collapsed], submit, 37)
 check("expand", [remote, bash, collapsed], [*submit, ["send-keys", "C-o"]], 0)

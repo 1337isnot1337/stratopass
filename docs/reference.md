@@ -203,11 +203,20 @@ The target needs the selected interpreter. Unix jobs use `/bin/sh` or `python3`,
 
 Python receives your arguments in `sys.argv[1:]`. The script name in `sys.argv[0]` is synthetic, and `__file__` may be missing or temporary. Pass paths to files already on the target as arguments.
 
-StratoPass reads the source even on dry runs. Scripts cannot contain NUL bytes. With `-`, stdin must contain a nonempty script. The running script receives EOF on stdin unless redirected. On Windows, use a file to preserve bytes if your shell re-encodes pipelines.
+StratoPass reads the source even on dry runs. Scripts cannot contain NUL bytes. With `-`, stdin must contain a nonempty script. Programs receive EOF by default. On Windows, use a file to preserve bytes if your shell re-encodes pipelines.
+
+Use `--stdin FILE` to send binary data separately from the command or script. Use `--stdin -` for a pipe. Only one option can read from the pipe. StratoPass snapshots up to 1 MiB of input before dispatch. Batch rows require files and share up to 4 MiB across distinct input paths. A dry run reads the files without sending them.
+
+```sh
+stratopass run -w my-codex --stdin sample.bin -- sha256sum
+stratopass run --account build --python analyze.py --stdin records.csv
+```
+
+The selected provider receives the input. On `codex-agent` it becomes part of the prompt and counts toward the context limit. Prefer direct SSH for large inputs. Direct SSH with `--stdin` needs Python 3 on the host.
 
 Direct SSH scripts also need `/bin/sh` and `/bin/cat` on the host. An incomplete transfer reports `unknown` with no exit code. A verified script that returns 125 reports `failed` with exit 125.
 
-Both script options accept up to 1 MiB before transport-specific limits. Dock accepts up to 96 KiB and needs an encoded request under 112 KiB. Gemini needs a shell command under 128 KiB after encoding.
+Both script options accept up to 1 MiB before transport-specific limits. Dock accepts up to 96 KiB and needs an encoded request under 112 KiB. Gemini and Raft need a shell command under 128 KiB after encoding. The encoded limits include input data.
 
 ### SSH file transfers
 

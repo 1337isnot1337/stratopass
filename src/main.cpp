@@ -85,6 +85,9 @@ constexpr auto usage = R"(StratoPass 0.3.5  |  Run programs on cloud workspaces 
   --profile NAME      load a remote profile from stratopass/config.json
   --script FILE       send a shell script (- reads stdin), args follow --
   --python FILE       send a Python 3 script (- reads stdin), args follow --
+  --stdin FILE        up to 1 MiB of binary input (- reads stdin)
+                      batch requires files, 4 MiB total across distinct paths
+                      input goes to the provider (in the prompt on codex-agent)
   --cwd DIR           working directory on the execution host
   --timeout SEC       program deadline, 1..86400 (default 900)
   --tail BYTES        per-stream receipt limit, 0..1048576
@@ -200,17 +203,44 @@ std::string read_input(const std::string &path, size_t limit, const char *error)
     }
 }
 
-// The serial batch pass may see one immutable script hundreds of times.
-// Weak ownership avoids retaining data that exceeded the snapshot cache.
-using ValidatedScripts = std::set<std::weak_ptr<const std::string>, std::owner_less<>>;
+constexpr size_t stdin_limit = 1024 * 1024;
+
+std::string read_stdin_body(const std::string &path, size_t limit = stdin_limit) {
+    const auto error = limit < stdin_limit ? "invalid batch input or more than 4 MiB total for --stdin"
+                                           : "invalid --stdin input or more than 1 MiB";
+    try {
+        return read_input(path, limit, error);
+    } catch (const fs::filesystem_error &) {
+        throw Error(error); // File errors include the private input path.
+    }
+}
+
+struct BatchCache {
+    // Weak ownership avoids retaining scripts that exceeded the snapshot cache.
+    std::set<std::weak_ptr<const std::string>, std::owner_less<>> validated;
+    std::map<std::string, Script> inputs;
+    size_t remaining = 4 * stdin_limit;
+
+    // Only serial preflight reads files. Workers share those exact bytes even
+    // if another job rewrites a file. Never spill binary input to batch storage.
+    Script input(const std::string &path, bool preflight) {
+        if (path == "-") throw Error("batch requires a file for --stdin (use ./- for a file named -)");
+        if (!preflight) return inputs.at(path);
+        if (auto it = inputs.find(path); it != inputs.end()) return it->second;
+        auto bytes = read_stdin_body(path, std::min(remaining, stdin_limit));
+        remaining -= bytes.size();
+        if (bytes.capacity() > bytes.size() + 64) bytes.shrink_to_fit();
+        return inputs.emplace(path, std::make_shared<const std::string>(std::move(bytes))).first->second;
+    }
+};
 
 Request parse(const Args &args, json *preflight = nullptr, Script body = {},
-              ValidatedScripts *validated = nullptr) {
+              BatchCache *cache = nullptr) {
     Request r;
     std::map<std::string, std::string> options;
     const std::set<std::string> allowed{"--account",  "--env",       "--capture", "--profile",
                                         "--provider", "--workspace", "--timeout", "--tail",
-                                        "--script",   "--python",    "--cwd"};
+                                        "--script",   "--python",    "--cwd",     "--stdin"};
     auto it = args.begin();
     for (; it != args.end() && *it != "--"; ++it) {
         auto key = *it == "-w" ? "--workspace" : *it;
@@ -267,8 +297,12 @@ Request parse(const Args &args, json *preflight = nullptr, Script body = {},
     if (options.contains("--timeout")) j.timeout = number(options.at("--timeout"), 1, 86400);
     if (options.contains("--tail")) j.tail = number(options.at("--tail"), 0, 1048576);
     j.python_script = options.contains("--python");
-    if (j.python_script || options.contains("--script")) {
+    if (j.python_script || options.contains("--script"))
         j.script = options.at(j.python_script ? "--python" : "--script");
+    const auto input = options.find("--stdin");
+    if (input != options.end() && input->second == "-" && j.script == "-")
+        throw Error("cannot read both script and --stdin data from stdin");
+    if (!j.script.empty()) {
         const size_t limit = j.provider == "dock" ? 96 * 1024 : 1024 * 1024;
         if (body) {
             // A previous row may have used a provider with a larger limit.
@@ -285,11 +319,11 @@ Request parse(const Args &args, json *preflight = nullptr, Script body = {},
     if (j.provider == "codex-agent") {
         // Reject invalid text before creating a job or contacting the provider.
         try {
-            if (j.script_body && (!validated || !validated->contains(j.script_body))) {
+            if (j.script_body && (!cache || !cache->validated.contains(j.script_body))) {
                 const auto &bytes = *j.script_body;
                 if (std::any_of(bytes.begin(), bytes.end(), [](unsigned char c) { return c >= 128; }))
                     (void)json(bytes).dump();
-                if (validated && preflight) validated->insert(j.script_body);
+                if (cache && preflight) cache->validated.insert(j.script_body);
             }
             (void)json(j.argv).dump();
         } catch (const json::type_error&) {
@@ -298,6 +332,13 @@ Request parse(const Args &args, json *preflight = nullptr, Script body = {},
     }
     if (j.script.empty() && (j.argv.empty() || j.argv.front().empty()))
         throw Error("expected -- PROGRAM [ARG ...], --script FILE or --python FILE");
+    if (input != options.end()) {
+        const auto &path = input->second;
+        if (cache)
+            j.stdin_body = cache->input(path, preflight != nullptr);
+        else
+            j.stdin_body = std::make_shared<const std::string>(read_stdin_body(path));
+    }
     return r;
 }
 
@@ -397,6 +438,7 @@ void finish(const fs::path &dir, json &m, const Outcome &o) {
     }
 #ifdef _WIN32
     fs::remove(dir / "request", ignored);
+    fs::remove(dir / "stdin", ignored);
 #endif
     if (o.code && m.at("provider") != "local" && fs::exists(dir / "receipt.json")) {
         auto counts = json::parse(read_file(dir / "receipt.json", 4096));
@@ -753,18 +795,33 @@ int worker(const Args &args) {
         throw Error("worker lock mismatch");
     auto m = metadata(j.dir);
     if (m.at("state") != "queued") throw Error("job already started");
-    auto request = json::parse(read_file(j.dir / "request", 1024 * 1024));
-    if (!fs::remove(j.dir / "request")) throw Error("request unavailable");
+    json request;
+    try {
+        request = json::parse(read_file(j.dir / "request", 1024 * 1024));
+        if (!fs::remove(j.dir / "request")) throw Error("request unavailable");
+        j.provider = m.at("provider");
+        j.capture = m.value("capture", false);
+        const auto &size = request.at("stdin_bytes");
+        const auto &digest = request.at("stdin_sha256");
+        if (!size.is_null() || !digest.is_null()) {
+            auto bytes = read_file(j.dir / "stdin", stdin_limit);
+            if (!size.is_number_unsigned() || size != bytes.size() ||
+                digest.get_ref<const std::string &>() != sha256(bytes) || !fs::remove(j.dir / "stdin"))
+                throw Error("invalid worker input");
+            j.stdin_body = std::make_shared<const std::string>(std::move(bytes));
+        }
+    } catch (...) {
+        finish(j.dir, m, {"blocked", {}, "could not load worker request"});
+        return 125;
+    }
     j.bin = request.at("bin");
     j.env = request.at("env");
-    j.capture = m.value("capture", false);
     j.python_script = m.value("python_script", false);
     j.account = m.value("account", "");
     j.account_revision = request.at("revision");
     j.argv = request.at("argv").get<Args>();
     j.cwd = request.at("cwd");
     j.workspace = request.at("workspace");
-    j.provider = m.at("provider");
     j.timeout = m.at("timeout");
     j.tail = m.at("tail");
     if (m.at("script") == true) j.script = (j.dir / "script").string();
@@ -832,7 +889,18 @@ int start(Request r, bool submit, json *result = nullptr) {
     }
 #ifdef _WIN32
     try {
+        // POSIX inherits the snapshot at fork. Only a detached Windows worker
+        // needs a private file. Keep arbitrary binary bytes out of JSON.
+        json input_size, input_digest;
+        if (j.stdin_body) {
+            input_size = j.stdin_body->size();
+            input_digest = sha256(*j.stdin_body);
+            atomic_write(j.dir / "stdin", *j.stdin_body);
+            j.stdin_body.reset();
+        }
         atomic_write(j.dir / "request", json{{"argv", j.argv},
+                                             {"stdin_bytes", input_size},
+                                             {"stdin_sha256", input_digest},
                                              {"bin", j.bin},
                                              {"env", j.env},
                                              {"revision", j.account_revision},
@@ -887,12 +955,12 @@ int command(const std::string &action, Args args) {
         // Preflight visits every row serially. Only this pass shares a registry.
         // Workers still reload, compare revisions and recheck quota under lock.
         json registry;
-        ValidatedScripts validated;
-        return batch(args, [&registry, &validated](const Args &row, bool dry, json &output,
+        BatchCache cache;
+        return batch(args, [&registry, &cache](const Args &row, bool dry, json &output,
                                        std::string &revision, Script body) {
             Request req;
             try {
-                req = parse(row, dry ? &registry : nullptr, std::move(body), &validated);
+                req = parse(row, dry ? &registry : nullptr, std::move(body), &cache);
             } catch (const std::exception &) {
                 if (dry) throw;
                 // A removed or disabled alias can fail before the revision

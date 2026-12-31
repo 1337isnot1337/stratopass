@@ -39,7 +39,7 @@ Outcome run_local(const Job& j, const Save& save) {
         atomic_write(p.err_file, message + "\n");
         return {"failed", 126, message};
     }
-    const Capture result = execute(p);
+    const Capture result = j.stdin_body ? execute(p, *j.stdin_body) : execute(p);
     if (result.cancelled) return {"cancelled", 130, "Local job cancelled"};
     if (result.timed_out) return {"failed", 124, "Local job timed out"};
     if (result.code != 0) return {"failed", result.code, "Local command failed"};
