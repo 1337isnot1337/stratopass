@@ -195,3 +195,5 @@ check("back-to-chat", [compact(">"), compact("!"), stale + "\n  > [Pasted text #
 check("success", [compact(">"), compact("!"), compact("! $COMMAND")], submit, 0)
 check("stale-suffix", [remote, bash, "! $COMMAND stale\n" + bash], paste)
 check("stale-label", [remote, bash, "! [Pasted text #1 $N chars] extra\n" + bash], paste)
+check("second-input", [remote, bash, "! $COMMAND\n! stale\n" + bash], paste)
+check("new-empty-input", [compact(">"), compact("!"), stale + "\n  !  "], paste)

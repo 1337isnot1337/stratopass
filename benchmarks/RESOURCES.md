@@ -1,0 +1,13 @@
+# CPU and memory benchmark
+
+CI checks accuracy with `verify.py`. Run this offline benchmark from the repository root on a quiet Linux host. Pass trusted binaries by absolute path. CI compares the Linux x86-64 build with the checksum-verified v0.1.0 release on the same runner.
+
+```sh
+python3 "$PWD/benchmarks/resources.py" "$PWD/build/stratopass"
+```
+
+Each trial uses fresh temporary state. Cases cover one local `/bin/true` job, a 32-job dry run and eight serial jobs. After one warmup per case and binary, three measured rounds alternate binary order.
+
+Each JSON line gives one binary’s median wall and CPU times (ms) per case, from CLI launch through exit. Linux `wait4` counts user and system CPU, including reaped descendants.
+
+`peak_rss_kib` is the highest single-process reading across samples. Near the bare `/bin/true` baseline (`control_peak_rss_kib`), inherited launcher memory can mask differences. Do not subtract the baseline or infer total process tree memory.

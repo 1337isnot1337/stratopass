@@ -63,28 +63,46 @@ void test_receipts() {
         reject(input, label);
         check(!sf::find_receipt(input, job.id), "found " + label);
     };
+    auto malformed_match = [&](const std::string& input, const std::string& label) {
+        malformed(input, label);
+        for (bool echo : {false, true}) {
+            const auto detail = label + (echo ? " in echo mode" : " in strict mode");
+            check(!sf::find_receipt(input + "\n" + raw, job.id, echo), "ignored leading " + detail);
+            check(!sf::find_receipt(raw + "\n" + input, job.id, echo), "ignored trailing " + detail);
+        }
+        check(!sf::find_receipt(raw + "\n" + input + "\n" + raw, job.id, true),
+              "ignored " + label + " between identical receipts");
+    };
 
     const auto other = changed({{"job", "job-10"}});
     malformed(other, "different job");
     malformed(raw.substr(0, raw.size() - 1), "truncated JSON");
     malformed("[" + raw + "]", "receipt inside an array");
     malformed(R"({"nested":)" + raw + "}", "receipt inside an object");
-    malformed(R"({"\u006aob":"other",)" + raw.substr(1), "duplicate escaped key");
-    malformed(raw.substr(0, raw.size() - 1) + R"(,"exit":1})", "duplicate exit at end");
-    malformed(changed({{"extra", 0}}), "unknown field");
+    malformed_match(R"({"\u006aob":"other",)" + raw.substr(1), "duplicate escaped key");
+    malformed_match(raw.substr(0, raw.size() - 1) + R"(,"job":"other"})", "overwritten job");
+    malformed_match(other.substr(0, other.size() - 1) + R"(,"job":"job-1"})", "late job");
+    malformed_match(R"({"job":"job-1"})", "job without receipt fields");
+    malformed_match(R"({"extra":[{}],"\u006aob":"job-\u0031"})", "job after nested data");
+    malformed_match(raw.substr(0, raw.size() - 1) + R"(,"exit":1})", "duplicate exit at end");
+    malformed_match(changed({{"extra", 0}}), "unknown field");
     auto missing = valid;
     missing.erase("stderr_sha256");
-    malformed(missing.dump(), "missing digest");
-    malformed(changed({{"stdout", json::array()}}), "array stream");
-    malformed(changed({{"stderr_sha256", nullptr}}), "null digest");
+    malformed_match(missing.dump(), "missing digest");
+    malformed_match(changed({{"stdout", json::array()}}), "array stream");
+    malformed_match(changed({{"stderr_sha256", nullptr}}), "null digest");
     for (const auto& value : json::array({-1, 256, 4294967296ULL, 0.0, true, "0"}))
-        malformed(changed({{"exit", value}}), "exit " + value.dump());
-    malformed(changed({{"stderr_dropped", -1}}), "negative dropped count");
-    malformed(changed({{"stdout_dropped", 1.5}}), "fractional dropped count");
+        malformed_match(changed({{"exit", value}}), "exit " + value.dump());
+    malformed_match(changed({{"stderr_dropped", -1}}), "negative dropped count");
+    malformed_match(changed({{"stdout_dropped", 1.5}}), "fractional dropped count");
     auto overflow = raw;
     overflow.replace(raw.find(std::to_string(max_count)), 20, "18446744073709551616");
-    malformed(overflow, "dropped count above UINT64_MAX");
+    malformed_match(overflow, "dropped count above UINT64_MAX");
     malformed(raw + raw, "two matching receipts");
+    const auto unrelated = R"({"job":"job-10","nested":{"job":"job-1"},"exit":256})"s;
+    check(sf::find_receipt(unrelated + "\n" + raw, job.id) == raw, "rejected unrelated object");
+    check(sf::find_receipt(raw + "\n" + unrelated + "\n" + raw, job.id, true) == raw,
+          "rejected identical Claude echo around unrelated object");
     malformed(raw + std::string(4 * 1024 * 1024, ' '), "oversize response");
     reject(raw + "\0junk"s, "NUL before trailing data");
     reject(changed({{"stdout_sha256", sf::sha256("other")}}), "bad stdout digest");

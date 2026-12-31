@@ -1,0 +1,51 @@
+"""Offline native Windows SSH checks. Arguments are the CLI and the compiled SSH fixture."""
+
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+
+
+if os.name != "nt":
+    sys.exit(0)
+
+cli, fixture = (Path(arg).resolve(strict=True) for arg in sys.argv[1:])
+cases = {"Success": 0, "exit254": 254, "exit255": 255, "missing": None, "disconnect": None}
+with tempfile.TemporaryDirectory(prefix="stratopass ssh ") as tmp:
+    root = Path(tmp)
+    # Only the configured absolute path can reach the fixture, outside cwd and PATH.
+    fake = root / "bin" / "offline transport.EXE"
+    fake.parent.mkdir()
+    shutil.copyfile(fixture, fake)
+    config = root / "profiles.json"
+    profiles = {name: dict(provider="ssh", workspace=name + ".invalid", bin=str(fake),
+                           cwd="/work/Team's Folder", timeout=17) for name in cases}
+    config.write_text(json.dumps({"profiles": profiles}), encoding="utf-8")
+    # An accidental fallback to a bare ssh.exe must fail before any connection.
+    env = dict(SYSTEMROOT=os.environ["SYSTEMROOT"], PATH=tmp, HOME=tmp, USERPROFILE=tmp,
+               STRATO_STATE=str(root / "job state 雪"), STRATO_CONFIG=str(config))
+
+    def invoke(*args, code=0):
+        result = subprocess.run([cli, *args], cwd=root, env=env, stdin=subprocess.DEVNULL,
+                                capture_output=True, timeout=10)
+        assert result.returncode == code, result
+        return result.stdout, result.stderr
+
+    for name, code in cases.items():
+        out, err = invoke("run", "--json", "--profile", name, "--", "Probe", "", "two words",
+                          "a'b", 'a"b', r"one\two", "%PATH%", "$(echo)", "--json", "--",
+                          code=125 if code is None else code)
+        assert not err, (name, err)
+        job = json.loads(out)
+        state = "unknown" if code is None else "failed" if code else "done"
+        assert (job["state"], job["exit"]) == (state, code), job
+        stderr = b"err\x80\0\r\n\x1a"
+        if name != "missing":
+            stderr += b"stratopass-status=255"
+        streams = (b"out\0\xff\n\x1a\r\n", stderr)
+        assert invoke("logs", job["id"]) == streams, job
+        if code is not None:
+            assert invoke("result", job["id"], code=code) == streams, job

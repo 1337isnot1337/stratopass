@@ -97,3 +97,33 @@ with tempfile.TemporaryDirectory() as tmp:
     check("home")
     del env["XDG_CONFIG_HOME"]
     check("home")
+
+    # A program exiting 125 and a disconnected SSH transport both return 125
+    # from the CLI. Only the former has a confirmed program exit.
+    ssh = root / "profile ssh"
+    ssh.write_text('#!/bin/sh\nprintf saved\nprintf diagnostic >&2\nexit "$SSH_EXIT"\n')
+    ssh.chmod(0o700)
+    env.update(PATH=tmp, STRATO_CONFIG=str(config))
+    write(config, {"profiles": {name: dict(provider="ssh", workspace="build", bin=str(ssh))}})
+
+    def invoke(*args, code=125):
+        result = subprocess.run([cli, *args], env=env, cwd=root, capture_output=True, timeout=5)
+        assert result.returncode == code, result
+        return result.stdout, result.stderr
+
+    for ssh_exit, state, code in [(125, "failed", 125), (255, "unknown", None)]:
+        env["SSH_EXIT"] = str(ssh_exit)
+        out, err = invoke("run", "--profile", name, "--json", "--", "true")
+        assert err == b"", err
+        job = json.loads(out)
+        assert (job["state"], job["exit"]) == (state, code), job
+        job_id = job["id"]
+        out, err = invoke("result", job_id, "--json")
+        assert not err and json.loads(out) == job, (out, err)
+        logs = invoke("logs", job_id, code=0)
+        assert logs == (b"saved", b"diagnostic"), logs
+        replay = invoke("result", job_id)
+        if code is None:
+            assert not replay[0] and b"unknown" in replay[1], replay
+        else:
+            assert replay == logs, replay

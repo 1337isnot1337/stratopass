@@ -144,48 +144,33 @@ bool ready(const Terminal &terminal, bool bash, const std::string &id, std::stri
                         (prompt && view.find("remote workspace") != view.npos);
     if (!bash) return !active && view.find("remote workspace") != view.npos;
     if (!active || (compact && !prompt)) return false;
-    // Check the whole footer before isolating the Bash input. A previous
-    // paste can remain visible after the UI has switched back to chat.
+    // A stale paste may still be visible above a new Bash or chat prompt.
+    // Require a single unambiguous input row in either layout.
+    std::string_view input;
     for (auto rest = status; !rest.empty();) {
         const auto cut = rest.find('\n');
         auto row = rest.substr(0, cut);
         row.remove_prefix(std::min(row.size(), row.find_first_not_of(" \t")));
+        row = row.substr(0, row.find_last_not_of(" \t\r") + 1);
         if (row == ">" || row.starts_with("> ") || row.starts_with("❯")) return false;
+        if (row == "!" || row.starts_with("! ")) {
+            if (!input.empty()) return false;
+            input = row;
+        }
         if (cut == rest.npos) break;
         rest.remove_prefix(cut + 1);
     }
-    if (prompt) {
-        if (paste.empty()) {
-            compact = true;
-            return line == "!";
-        }
-        if (line == "!") return false;
-        status = line;
+    if (paste.empty()) {
+        if (!input.empty() && input != "!") return false;
+        compact = prompt;
+        return true;
     }
-    if (paste.empty()) return true;
-    if (!prompt) {
-        // Legacy banner layout. Require exactly one complete Bash input row.
-        std::string_view input;
-        for (auto rest = status; !rest.empty();) {
-            auto end = rest.find('\n');
-            auto row = rest.substr(0, end);
-            row.remove_prefix(std::min(row.size(), row.find_first_not_of(" \t")));
-            row = row.substr(0, row.find_last_not_of(" \r\t") + 1);
-            if (row.starts_with("! ")) {
-                if (!input.empty()) return false;
-                input = row;
-            }
-            if (end == rest.npos) break;
-            rest.remove_prefix(end + 1);
-        }
-        status = input;
-    }
-    if (!status.starts_with("! ")) return false;
-    if (status.substr(2) == paste) return true;
+    if (!input.starts_with("! ")) return false;
+    if (input.substr(2) == paste) return true;
     // The wrapper is printable ASCII, so bytes equal characters.
-    if (!status.starts_with("! [Pasted text #")) return false;
-    constexpr size_t start = 2;
-    auto label = status.substr(start + std::string_view("[Pasted text #").size());
+    constexpr std::string_view prefix = "! [Pasted text #";
+    if (!input.starts_with(prefix)) return false;
+    auto label = input.substr(prefix.size());
     auto end = label.find_first_not_of("0123456789");
     if (end == 0 || end == label.npos) return false;
     const auto expected = " " + std::to_string(paste.size()) + " chars]";

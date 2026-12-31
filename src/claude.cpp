@@ -94,27 +94,52 @@ std::string session_id(const std::string& text) {
         ids.insert((*it)[1].str());
     return ids.size() == 1 ? *ids.begin() : "";
 }
+
+Outcome manual_collection(const Job& j, const std::string& reason) {
+    return {"awaiting_receipt", {},
+            reason + " Open the existing Claude session and pipe its final JSON receipt to\n"
+                     "stratopass collect " + j.id + " -"};
+}
+
 #ifndef _WIN32
+// Preserve word boundaries when CLI help wraps descriptions to the terminal width.
+std::string normalized_help(std::string_view text) {
+    std::string result;
+    result.reserve(text.size());
+    for (char c : text) {
+        if (c == ' ' || (c >= '\t' && c <= '\r')) {
+            if (!result.empty() && result.back() != ' ') result += ' ';
+        } else {
+            result += c;
+        }
+    }
+    return result;
+}
+
 // An attached session is observed only. Never type, confirm a trust dialog,
 // send another prompt, teleport a checkout or interpret a launch as a result.
-std::optional<Outcome> watch_claude(const Job& j, Proc p, const std::string& cli,
-                                    const std::string& id) {
+Outcome watch_claude(const Job& j, Proc p, const std::string& cli, const std::string& id) {
     using namespace std::chrono_literals;
     // Older clients interpret --cloud arguments as task descriptions.
     // Insist on the documented attach syntax, and only a canonical ID.
     static const std::regex canonical(R"((session|cse)_[A-Za-z0-9]{16,96})");
-    if (!std::regex_match(id, canonical)) return {};
+    if (!std::regex_match(id, canonical))
+        return manual_collection(j, "Cannot safely attach using this Claude session ID.");
+    // tmux parses options and command separators even with separate argv entries.
+    if (cli.empty() || cli.starts_with('-') || cli.find(';') != std::string::npos)
+        return manual_collection(j, "Cannot safely pass this Claude executable path to tmux.");
     p.args = {cli, "--help"};
     p.timeout = 5;
     p.limit = 256 * 1024;
     p.unset.insert(p.unset.end(), {"TMUX", "TMUX_PANE", "BASH_ENV", "ENV", "CLAUDECODE"});
     const auto help = execute(p);
+    const auto text = normalized_help(help.out);
     if (help.code || help.cancelled || help.truncated || help.timed_out ||
-        help.out.find("--cloud [description|session_id|url]") == std::string::npos ||
-        help.out.find("attach to an existing") == std::string::npos ||
-        help.out.find("--ax-screen-reader") == std::string::npos ||
-        help.out.find("--safe-mode") == std::string::npos)
-        return {};
+        text.find("--cloud [description|session_id|url]") == std::string::npos ||
+        text.find("attach to an existing") == std::string::npos ||
+        text.find("--ax-screen-reader") == std::string::npos ||
+        text.find("--safe-mode") == std::string::npos)
+        return manual_collection(j, "Could not confirm attachment support in the Claude CLI.");
     p.limit = 4 * 1024 * 1024;
     Terminal terminal(std::move(p));
     terminal.call({"new-session", "-d", "-x", "4096", "-y", "80", cli,
@@ -130,11 +155,12 @@ std::optional<Outcome> watch_claude(const Job& j, Proc p, const std::string& cli
         for (const auto* marker : {"Attaching to an existing cloud session is not", "Do you trust",
                                    "trust this folder", "trust the files", "Please run /login",
                                    "Sign in to Claude", "not enabled for your account"})
-            if (screen.find(marker) != std::string::npos) return {};
+            if (screen.find(marker) != std::string::npos)
+                return manual_collection(j, "Claude blocked automatic attachment or requires interaction.");
         std::this_thread::sleep_for(delay);
         delay = std::min(delay * 2, 2000ms);
     }
-    return {};
+    return manual_collection(j, "Stopped waiting for a Claude receipt. The cloud job may still be running.");
 }
 #endif
 } // namespace
@@ -198,13 +224,13 @@ Outcome run_claude(const Job& j, const Save& save) {
         save({{"remote_id", id}, {"url", url}, {"state", "running"}});
 #ifndef _WIN32
         try {
-            if (auto result = watch_claude(j, p, cli.string(), id)) return *result;
+            return watch_claude(j, p, cli.string(), id);
         } catch (const std::exception&) {
-            // tmux, attachment or verification failed after acknowledgement.
-            // Retain manual recovery without dispatching the program again.
+            return manual_collection(j, "Could not collect a verified Claude receipt through tmux.");
         }
+#else
+        return manual_collection(j, "Automatic Claude collection is unavailable on native Windows.");
 #endif
-        return {"awaiting_receipt", {}, "Automatic collection unavailable. Use collect with the final JSON."};
     } catch (const std::exception&) {
         if (submitting) return unknown;
         return {"blocked", {}, "Unable to prepare the isolated Claude submission."};

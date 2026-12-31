@@ -1,6 +1,25 @@
 #include "sf.hpp"
+#include <zlib.h>
 
 namespace sf {
+namespace {
+// Encode only data, never the supervisor. Keep the plain representation for
+// tiny or high-entropy inputs where an extra Python import would cost more.
+std::string decoded_bytes(const std::string& input) {
+    if (input.size() >= 192 && input.size() <= 4 * 1024 * 1024) {
+        const auto size = static_cast<uLong>(input.size());
+        uLongf len = compressBound(size);
+        std::string compressed(len, '\0');
+        if (compress2(reinterpret_cast<Bytef*>(compressed.data()), &len,
+                      reinterpret_cast<const Bytef*>(input.data()), size, Z_BEST_SPEED) == Z_OK &&
+            len + 64 < size) {
+            compressed.resize(len);
+            return "__import__('zlib').decompress(b.b64decode('" + b64_encode(compressed) + "'))";
+        }
+    }
+    return "b.b64decode('" + b64_encode(input) + "')";
+}
+} // namespace
 
 // These bytes are sent to a VM on every request. Encode inputs separately
 // from code and keep just the requested suffix of each pipe in memory.
@@ -27,27 +46,27 @@ std::string python_source(const Job& j) {
             if (i) packed += '\0';
             packed += arg;
         }
-        source += "a=b.b64decode('" + b64_encode(packed) + "').split(b'\\0')\n";
+        source += "a=" + decoded_bytes(packed) + ".split(b'\\0')\n";
     }
     if (!j.script.empty()) {
         source += "import tempfile\nscript=tempfile.NamedTemporaryFile()\n"
-                  "script.write(b.b64decode('" + b64_encode(read_file(j.script,1024*1024)) + "'))\n"
+                  "script.write(" + decoded_bytes(read_file(j.script, 1024 * 1024)) + ")\n"
                   "script.flush()\na[:0]=['/bin/sh',script.name]\n";
     }
-    source += "r={'job':" + json(j.id).dump() + "}\n"
-              "n=" + std::to_string(j.tail) + "\n"
+    source += "n=" + std::to_string(j.tail) + "\n"
               "end=now()+" + std::to_string(j.timeout) + "\n";
     const auto cwd = j.cwd.empty() ? std::string{} : ",cwd=b.b64decode('" + b64_encode(j.cwd) + "')";
     // Don't reap the leader while a descendant can still hold either pipe.
     // The process group stays addressable if we hit the deadline first.
-    return source + R"py(buf=[bytearray(),bytearray()]
-size=[0,0]
-def keep(i,x):
-    size[i]+=len(x)
-    if n:
-        buf[i]+=x
-        del buf[i][:-n]
-try:
+    source += "size=[0,0]\n";
+    if (j.tail <= 4096) {
+        source += "buf=[b'',b'']\ndef keep(i,x):\n size[i]+=len(x)\n";
+        if (j.tail) source += " buf[i]=(buf[i]+x)[-n:]\n";
+    } else {
+        source += "buf=[bytearray(),bytearray()]\ndef keep(i,x):\n size[i]+=len(x)\n"
+                  " buf[i]+=x\n del buf[i][:-n]\n";
+    }
+    return source + R"py(try:
     p=sp.Popen(a,stdin=sp.DEVNULL,stdout=-1,stderr=-1,start_new_session=True)py" + cwd + R"py()
 except OSError as e:
     keep(1,(e.strerror+'\n').encode())
@@ -70,7 +89,7 @@ else:
             try: os.killpg(p.pid,9)
             except ProcessLookupError: p.kill()
             p.wait()
-r['exit']=rc if rc>=0 else 128-rc
+r=dict(job=)py" + json(j.id).dump() + R"py(,exit=rc if rc>=0 else 128-rc)
 for k,x,total in zip(['stdout','stderr'],buf,size):
     r[k]=b.b64encode(x).decode()
     r[k+'_dropped']=total-len(x)
@@ -88,7 +107,7 @@ std::string make_prompt(const Job& j) {
     if (j.provider == "claude")
         return "Run `python3 -I -B stratopass_job.py` once in the cloud VM. "
                "Return only its exact JSON output.";
-    return "Run once in the cloud VM. Return only the exact JSON output.\n"
+    return "Run once in cloud VM. Exact JSON output only.\n"
            "python3 -I - <<'PY'\n" + python_source(j) + "PY\n";
 }
 } // namespace sf

@@ -93,6 +93,8 @@ bool executable(const std::string &name) {
     auto check = [](fs::path path) {
         std::error_code ec;
         if (!path.has_extension()) path += ".exe";
+        const auto ext = path.extension().native();
+        if (_wcsicmp(ext.c_str(), L".exe") && _wcsicmp(ext.c_str(), L".com")) return false;
         return fs::is_regular_file(path, ec);
     };
     if (fs::path(name).has_parent_path()) return check(name);
@@ -454,6 +456,10 @@ int worker(const Args &args) {
     // Match volume and file identity, including when Windows supplies a short
     // path or a different spelling of the same local path to the worker.
     const auto actual = windows_host::inspect_handle(handle);
+    // An attributes-only handle can match the file ID without owning a lock.
+    char byte;
+    DWORD count = 0;
+    if (!ReadFile(handle, &byte, 1, &count, nullptr)) throw Error("unreadable worker lock");
     windows_host::Handle expected;
     expected.handle = ::CreateFileW((j.dir / "worker.lock").c_str(), 0,
                                     FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,

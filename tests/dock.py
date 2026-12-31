@@ -1,5 +1,6 @@
 """Offline Dock integration. Pass the path to the compiled CLI as argv[1]."""
 import json
+import random
 from pathlib import Path
 import subprocess
 import sys
@@ -103,7 +104,7 @@ sys.exit(int(sys.argv[1]))
     argv = ["$HOME", "two words", "", "'quoted'", "--with", "openai"]
     opts = ["--json", "--provider", "dock", "-w", TARGET, "--timeout", "30"]
     (root / "mode").write_text("oversize")
-    job = invoke("run", *opts, "--", "echo", "x" * 100000)
+    job = invoke("run", *opts, "--", "echo", "".join(random.Random(42).choices([chr(c) for c in range(33, 127)], k=125000)))
     assert job["state"] == "blocked" and not (root / "trace").exists(), job
 
     invalid_logs = ["corrupt", "incomplete", "extra-data", "overflow", "empty-logs", "failed-logs"]

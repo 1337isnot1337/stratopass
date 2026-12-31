@@ -2,11 +2,14 @@
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
 
 binary = Path(sys.argv[1]).resolve()
+git_path = shutil.which("git")
+assert git_path, "The offline Claude fixture needs Git"
 fake = r'''#!/usr/bin/env python3
 import base64, json, os, subprocess, sys
 from pathlib import Path
@@ -17,6 +20,10 @@ def git(*args):
 if sys.argv[1:] == ["auth", "status", "--json"]:
     print(os.environ["AUTH"])
     sys.exit(0)
+if sys.argv[1:] == ["--help"]:
+    # Simulate a CLI that can submit but cannot attach to a cloud session.
+    print("--cloud [description]")
+    sys.exit(0)
 
 with open(os.environ["CALLS"], "a") as calls:
     print(Path.cwd(), file=calls)
@@ -26,7 +33,7 @@ prompt = sys.argv[sys.argv.index("--cloud") + 1]
 assert "python3 -I -B stratopass_job.py" in prompt
 assert len(prompt) < 200 and "a $b" not in prompt and "caller-private" not in prompt
 assert "CLAUDE_CODE_REMOTE" not in os.environ and "ANTHROPIC_API_KEY" not in os.environ
-assert Path(git("rev-parse", "--show-toplevel")) == Path.cwd()
+assert Path(git("rev-parse", "--show-toplevel")).samefile(Path.cwd())
 assert git("rev-list", "--count", "--all") == "1"
 assert git("ls-tree", "-r", "--name-only", "HEAD") == "stratopass_job.py"
 assert not git("remote") and not git("status", "--porcelain")
@@ -42,6 +49,7 @@ if os.environ.get("VERIFY_GUARD"):
     cloud = dict(os.environ, CLAUDE_CODE_REMOTE="true")
     receipt = json.loads(subprocess.check_output(cmd, env=cloud, timeout=4))
     assert receipt["exit"] == 0 and base64.b64decode(receipt["stdout"]) == b"a $b\n"
+    Path(os.environ["CALLS"]).with_name("receipt").write_text(json.dumps(receipt))
 print(os.environ["ACK"])
 '''
 
@@ -51,6 +59,10 @@ def check(ack, state, session=None, *, missing_git=False, method="claude.ai", la
         root = Path(path)
         tools = root / "bin"
         tools.mkdir()
+        # Use the test interpreter and selected Git even on Homebrew runners.
+        (tools / "python3").symlink_to(sys.executable)
+        if not missing_git:
+            (tools / "git").symlink_to(Path(git_path).absolute())
         (tools / "claude").write_text(fake)
         (tools / "claude").chmod(0o700)
         template = root / "template"
@@ -61,7 +73,7 @@ def check(ack, state, session=None, *, missing_git=False, method="claude.ai", la
         git_config.mkdir(parents=True)
         (git_config / "ignore").write_text("*.py\n")
         calls = root / "calls"
-        env = dict(PATH=str(tools) + ("" if missing_git else os.pathsep + os.defpath),
+        env = dict(PATH=str(tools),
                    HOME=path, STRATO_STATE=str(root / "state"), ACK=ack, CALLS=str(calls),
                    AUTH=json.dumps({"loggedIn": method != "none", "authMethod": method}),
                    CLAUDE_CODE_REMOTE="true", ANTHROPIC_API_KEY="fake",
@@ -69,11 +81,11 @@ def check(ack, state, session=None, *, missing_git=False, method="claude.ai", la
                    GIT_INDEX_FILE=str(root / "index"), GIT_CONFIG_COUNT="1",
                    GIT_CONFIG_KEY_0="remote.origin.url", GIT_CONFIG_VALUE_0="caller-private")
 
-        def cli(*args):
+        def cli(*args, data=""):
             return subprocess.run([binary, *args], cwd=root, env=env, timeout=15, text=True,
-                                  stdin=subprocess.DEVNULL, capture_output=True)
+                                  input=data, capture_output=True)
 
-        args = ["--", "echo", "a $b"]
+        args = ["--", "/bin/echo", "a $b"]
         if large:
             # This would exceed the per-argument Linux execve limit on 4 KiB pages.
             (root / "large.sh").write_text("#" + "x" * 180000 + "\necho 'a $b'\n")
@@ -81,11 +93,11 @@ def check(ack, state, session=None, *, missing_git=False, method="claude.ai", la
         if session:
             env["VERIFY_GUARD"] = "1"
         result = cli("run", "--provider", "claude", *args)
-        assert result.returncode != 0, result
+        assert result.returncode == 125 and not result.stdout, result
         listing = cli("list", "--json")
         assert listing.returncode == 0, listing
         [job] = json.loads(listing.stdout)
-        assert job["state"] == state, (job, result)
+        assert job["state"] == state and job["exit"] is None, (job, result)
         if state == "blocked":
             assert not calls.exists()
         else:
@@ -95,7 +107,15 @@ def check(ack, state, session=None, *, missing_git=False, method="claude.ai", la
         if session:
             assert job["remote_id"] == session
             assert job["url"] == "https://claude.ai/code/" + session
-        assert "untrusted-query" not in listing.stdout
+            assert job["url"] in result.stderr and job["id"] in result.stderr
+            collected = cli("collect", job["id"], "-", data=(root / "receipt").read_text())
+            assert (collected.returncode, collected.stdout, collected.stderr) == (0, "a $b\n", "")
+            final = json.loads(cli("status", job["id"], "--json").stdout)
+            assert final["state"] == "done" and final["manual"] and final["remote_id"] == session
+            assert calls.read_text().splitlines() == [workspace]
+        else:
+            assert "remote_id" not in job and "url" not in job
+        assert "untrusted-query" not in listing.stdout + result.stderr
 
 
 check("", "blocked", missing_git=True)
@@ -105,5 +125,5 @@ check("sent without a usable identifier", "unknown")
 check("https://claude.ai/code/cse_abcdefgh/../../other", "unknown")
 check("Session ID: session_ABCDEFGH\nhttps://claude.ai/code/cse_abcdefgh", "unknown")
 check("Session ID: session_ABCDEFGH", "awaiting_receipt", "session_ABCDEFGH")
-check("View: https://claude.ai/code/cse_abcdefgh?untrusted-query",
-      "awaiting_receipt", "cse_abcdefgh", large=True)
+check("Session ID: cse_0123456789abcdef\nView: https://claude.ai/code/cse_0123456789abcdef?untrusted-query",
+      "awaiting_receipt", "cse_0123456789abcdef", large=True)

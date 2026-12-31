@@ -28,7 +28,7 @@ struct Outcome {
 struct Capture {
     int code = -1;
     std::string out, err;
-    bool timed_out = false, cancelled = false, truncated = false;
+    bool timed_out = false, cancelled = false, truncated = false, launch_failed = false;
 };
 struct Proc {
     Args args;

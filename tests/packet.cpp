@@ -108,9 +108,16 @@ sys.stderr.buffer.write(os.getcwdb())
     j.argv.insert(j.argv.end(), odd.begin(), odd.end());
     check(j, 0, exact, j.cwd);
 
+    j.id = "packed";
+    j.argv.push_back(std::string(4000, 'x'));
+    if (sf::python_source(j).find("decompress(") == std::string::npos)
+        throw std::runtime_error("compressible arguments were not packed");
+    j.tail = 8192;
+    check(j, 0, exact + std::string(4000, 'x') + '\0', j.cwd);
+
     j.id = "script";
     j.script = (temp.path / "test ' script.sh").string();
-    sf::atomic_write(j.script, R"sh(if IFS= read -r line; then exit 92; fi
+    sf::atomic_write(j.script, "#" + std::string(10000, 'a') + "\n" + R"sh(if IFS= read -r line; then exit 92; fi
 printf '%s\000' "$@"
 printf 'script stderr' >&2
 exit 37

@@ -315,6 +315,7 @@ Capture execute(const Proc &p) {
     output.child.close();
     error.child.close();
     if (rc != ERROR_SUCCESS) {
+        result.launch_failed = true;
         result.code = rc == ERROR_FILE_NOT_FOUND || rc == ERROR_PATH_NOT_FOUND || rc == ERROR_DIRECTORY
                           ? 127
                           : 126;

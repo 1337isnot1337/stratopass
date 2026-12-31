@@ -29,6 +29,11 @@ if tool == "claude":
         print("  --ax-screen-reader  Use screen reader mode")
         if mode == "legacy-help":
             print("  --cloud [description]  Create a cloud session with the given description")
+        elif mode == "wrapped-help":
+            print("  --cloud [description|session_id|url]  Create a cloud session with the given")
+            print("                                        description, or attach to an")
+            print("                                        existing one by session ID or")
+            print("                                        claude.ai/code URL")
         else:
             print("  --cloud [description|session_id|url]  Create a cloud session with the given "
                   "description, or attach to an existing one by session ID or claude.ai/code URL")
@@ -103,10 +108,18 @@ def check(mode):
                      sys.executable, "-I", "-c", program)
         [job] = json.loads(cli("list", "--json").stdout)
         assert job["remote_id"] == session and job["url"] == "https://claude.ai/code/" + session, job
-        manual = mode not in ("valid", "echo")
+        manual = mode not in ("valid", "echo", "wrapped-help")
         if manual:
             assert job["state"] == "awaiting_receipt" and job["exit"] is None, (mode, job)
-            assert result.returncode != 0 and not result.stdout, (mode, result)
+            assert result.returncode == 125 and not result.stdout, (mode, result)
+            recovery = f"collect {job['id']} -"
+            assert recovery in job["message"] and recovery.encode() in result.stderr, (mode, job)
+            assert job["url"].encode() in result.stderr, (mode, result)
+            # Distinguish the fallback paths without pinning the full diagnostic.
+            hint = {"legacy-help": "support", "unsupported": "interaction",
+                    "disconnected": "tmux"}.get(mode)
+            if hint:
+                assert hint in job["message"].lower(), (mode, job)
             result = cli("collect", job["id"], root / "receipt")
             job = json.loads(cli("status", job["id"], "--json").stdout)
         assert job["state"] == "failed" and job["exit"] == 23, (mode, job)
@@ -131,6 +144,6 @@ def check(mode):
         assert 1 <= len(captures) <= 2 and all(c == ["capture-pane", "-p", "-J"] for c in captures), actions
 
 
-for case in ("valid", "echo", "conflict", "truncated-echo", "legacy-help", "unsupported",
+for case in ("valid", "wrapped-help", "echo", "conflict", "truncated-echo", "legacy-help", "unsupported",
              "wrong-id", "bad-digest", "disconnected"):
     check(case)

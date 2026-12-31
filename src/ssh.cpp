@@ -127,7 +127,8 @@ Outcome run_ssh(const Job &j, const Save &save) {
 #ifdef _WIN32
         // Leave bare names such as "ssh" to the process launcher's PATH search.
         if (j.bin.find_first_of("/\\") != std::string::npos) {
-            const fs::path bin(std::u8string(j.bin.begin(), j.bin.end()));
+            fs::path bin(std::u8string(j.bin.begin(), j.bin.end()));
+            if (!bin.has_extension()) bin += L".exe";
             std::error_code ec;
             if (!fs::is_regular_file(bin, ec)) return {"blocked", {}, "SSH executable unavailable"};
         }
@@ -183,6 +184,11 @@ Outcome run_ssh(const Job &j, const Save &save) {
     Capture result;
     try {
         result = execute(p);
+#ifdef _WIN32
+        if (result.launch_failed) return {"blocked", {}, "Could not start SSH on Windows"};
+    } catch (const std::invalid_argument &e) {
+        return {"blocked", {}, e.what()};
+#endif
     } catch (const std::exception &e) {
         return {"unknown", {}, e.what()};
     }

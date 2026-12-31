@@ -229,8 +229,12 @@ struct Child {
     bool exited(int& code) {
         // Pin the PID until stop() signals any remaining members of this group.
         siginfo_t info{};
-        if (::waitid(P_PID, static_cast<id_t>(pid), &info, WEXITED | WNOHANG | WNOWAIT) < 0) {
-            if (errno == EINTR) return false;
+        while (::waitid(P_PID, static_cast<id_t>(pid), &info, WEXITED | WNOHANG | WNOWAIT) < 0) {
+            if (errno == EINTR) {
+                // Retry before testing the deadline. WNOHANG may leave info untouched.
+                info = {};
+                continue;
+            }
             if (errno == ECHILD) pid = -1;
             check(errno, "waitid");
         }
@@ -298,7 +302,10 @@ Capture execute(const Proc& p) {
         if (fd.value < 0) return;
         char buffer[16384];
         int pending = sizeof buffer;
-        if (drain && ::ioctl(fd.value, FIONREAD, &pending) < 0) check(errno, "pipe size");
+        if (drain) {
+            while (::ioctl(fd.value, FIONREAD, &pending) < 0)
+                if (errno != EINTR) check(errno, "pipe size");
+        }
         while (pending > 0) {
             const auto size = std::min(sizeof buffer, static_cast<size_t>(pending));
             const auto n = ::read(fd.value, buffer, size);
@@ -316,7 +323,6 @@ Capture execute(const Proc& p) {
     };
     auto exit_delay = 1ms;
     for (;;) {
-        const auto now = Clock::now();
         if (cancelled()) {
             result.cancelled = true;
             result.code = 130;
@@ -326,6 +332,7 @@ Capture execute(const Proc& p) {
         // group cancellable until both EOFs, even if the leader already exited.
         const bool outputs_closed = output.parent.value < 0 && error.parent.value < 0;
         if (outputs_closed && child.exited(result.code)) break;
+        const auto now = Clock::now();
         if (now >= deadline) {
             result.timed_out = true;
             result.code = 124;
@@ -334,17 +341,16 @@ Capture execute(const Proc& p) {
         pollfd fds[] = {{input.parent.value, POLLOUT, 0},
                         {output.parent.value, POLLIN, 0},
                         {error.parent.value, POLLIN, 0}};
-        // EOF can precede a waitable exit by a few instructions. Retry quickly
-        // once all streams are closed, then back off for a still-running child.
+        // EOF can precede a waitable exit. An inherited stdin socket may stay
+        // open without waking poll, so recheck the leader after both output EOFs.
         auto wait = std::min(25ms, std::chrono::ceil<std::chrono::milliseconds>(deadline - now));
-        if (outputs_closed && input.parent.value < 0) {
-            wait = std::min(wait, exit_delay);
-            exit_delay = std::min(25ms, exit_delay * 2);
-        }
-        if (::poll(fds, 3, static_cast<int>(wait.count())) < 0) {
+        if (outputs_closed) wait = std::min(wait, exit_delay);
+        const int ready = ::poll(fds, 3, static_cast<int>(wait.count()));
+        if (ready < 0) {
             if (errno == EINTR) continue;
             check(errno, "poll");
         }
+        if (outputs_closed && ready == 0) exit_delay = std::min(25ms, exit_delay * 2);
         if (fds[0].revents) {
 #ifdef __APPLE__
             const auto n = ::send(input.parent.value, remaining.data(), remaining.size(), 0);
@@ -352,7 +358,8 @@ Capture execute(const Proc& p) {
             const auto n = ::send(input.parent.value, remaining.data(), remaining.size(), MSG_NOSIGNAL);
 #endif
             if (n > 0) remaining.remove_prefix(static_cast<size_t>(n));
-            else if (n == 0 || errno == EPIPE || errno == ECONNRESET) input.parent.close();
+            else if (n == 0 || errno == EPIPE || errno == ECONNRESET || errno == ENOTCONN)
+                input.parent.close();
             else if (errno != EAGAIN && errno != EINTR) check(errno, "send stdin");
             if (remaining.empty()) input.parent.close();
         }

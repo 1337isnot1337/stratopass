@@ -1,0 +1,7 @@
+#!/bin/sh
+# Only for the two local SSH stand-ins on macOS. Real deadline enforcement
+# is covered with GNU timeout on Linux. Check the remote argument contract.
+[ "$1" = -k ] && [ "$2" = 5s ] && [ "$3" = -- ] || exit 97
+case "$4" in [0-9]*s) ;; *) exit 98 ;; esac
+shift 4
+exec "$@"

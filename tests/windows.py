@@ -46,6 +46,21 @@ with tempfile.TemporaryDirectory(prefix="stratopass win ") as tmp:
     assert invoke("run", *local, echo, *literal) == (expected, b"")
     assert store.is_dir()
 
+    # Check both the direct command line and the detached worker's JSON handoff.
+    folder = root / "作業 🧭"
+    folder.mkdir()
+    utf8_args = ["café", "cafe\u0301", '雪 "☃" 🚀', "путь с пробелом\\"]
+    utf8_probe = r"""
+import os, sys
+sys.stdout.buffer.write(b"\0".join(arg.encode("utf-8") for arg in sys.argv[1:]))
+sys.stderr.buffer.write(os.path.basename(os.getcwd()).encode("utf-8"))
+"""
+    utf8_command = ["--cwd", folder, "--timeout", "10", *local, utf8_probe, *utf8_args]
+    utf8_streams = (b"\0".join(arg.encode("utf-8") for arg in utf8_args), folder.name.encode("utf-8"))
+    assert invoke("run", *utf8_command) == utf8_streams
+    utf8_job = metadata("submit", "--json", *utf8_command)
+    assert invoke("wait", utf8_job["id"]) == utf8_streams
+
     # LF, CRLF and Ctrl-Z must survive the Windows CRT and log replay verbatim.
     binary = r"""
 import sys
@@ -98,13 +113,19 @@ time.sleep(30)
     if not ready:
         raise ctypes.WinError()
     try:
-        pending = metadata("submit", "--json", "--timeout", "12", *local, hold, root.name)
+        pending = metadata("submit", "--json", "--timeout", "25", *local, hold, root.name)
         active_id = pending["id"]
         try:
             if kernel.WaitForSingleObject(ready, 8000) != 0:
                 raise TimeoutError(f"Worker did not signal readiness: {active_id}")
             running = metadata("status", active_id, "--json")
             assert (running["state"], running["exit"]) == ("running", None), running
+
+            # A second writer must lose to the detached worker's inherited lock.
+            # Exit 125 alone would also match a rejected receipt for a local job.
+            out, err = invoke("collect", active_id, "-", code=125)
+            assert not out and b"job still active" in err, (out, err)
+            assert metadata("status", active_id, "--json") == running
         finally:
             request = metadata("cancel", active_id, "--json")
             cancelled = metadata("wait", active_id, "--json", code=130)

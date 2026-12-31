@@ -15,9 +15,21 @@ printf '%s\n' 'offline fixture' > stage/share/doc/stratopass/nlohmann-json.copyr
 tar -czf "release/$archive" -C stage bin share
 if command -v sha256sum >/dev/null; then sha=(sha256sum); else sha=(shasum -a 256); fi
 digest=$("${sha[@]}" < "release/$archive")
-for target in linux-x86_64 linux-arm64 macos-arm64 macos-x86_64; do
-    printf '%s  stratopass-%s.tar.gz\n' "${digest%% *}" "$target"
-done > release/SHA256SUMS
+
+# Only the named record gets the fixture digest. Other releases have distinct decoys.
+manifest() {
+    local file n=0
+    for file in stratopass-{linux-arm64,linux-x86_64,macos-arm64,macos-x86_64}.tar.gz \
+                stratopass-windows-x86_64.zip; do
+        n=$((n + 1))
+        if [[ $file == "$1" ]]; then
+            printf '%s  %s\n' "${digest%% *}" "$file"
+        else
+            printf '%064d  %s\n' "$n" "$file"
+        fi
+    done > release/SHA256SUMS
+}
+manifest "$archive"
 
 cat > tools/uname <<'EOF'
 #!/bin/sh
@@ -56,6 +68,7 @@ cmp "$binary" "custom prefix/bin/stratopass"
 # Only the selected archive is available. All fixtures carry the host binary.
 check_target() {
     mv "release/$archive" "release/stratopass-$3.tar.gz"
+    manifest "stratopass-$3.tar.gz"
     kernel=$1 machine=$2 install_local --prefix "$tmp/$3"
     cmp "$binary" "$3/bin/stratopass"
     mv "release/stratopass-$3.tar.gz" "release/$archive"
@@ -63,15 +76,19 @@ check_target() {
 check_target Linux aarch64 linux-arm64
 check_target Darwin arm64 macos-arm64
 check_target Darwin x86_64 macos-x86_64
+manifest "$archive"
 machine=i686 reject "$tmp/unsupported"
 
 mv release/SHA256SUMS valid
 reject "$tmp/missing"
 printf '%064d  %s\n' 0 "$archive" > release/SHA256SUMS
 reject "$tmp/mismatch"
+# A matching digest under a different filename must not rescue a tampered record.
+manifest stratopass-macos-arm64.tar.gz
+reject "$tmp/tampered"
 cat valid valid > release/SHA256SUMS
 reject "$tmp/duplicate"
-for path in missing/bin/stratopass mismatch/bin/stratopass; do
+for path in missing/bin/stratopass mismatch/bin/stratopass tampered/bin/stratopass; do
     [[ ! -e "$path" && ! -L "$path" ]]
 done
 mv valid release/SHA256SUMS

@@ -24,7 +24,7 @@ inline fs::path state_root() {
     if (n) throw std::runtime_error("STRATO_STATE is too long");
     n = ::GetEnvironmentVariableW(L"LOCALAPPDATA", path.data(), static_cast<DWORD>(path.size()));
     if (!n || n >= path.size()) throw std::runtime_error("set STRATO_STATE or LOCALAPPDATA");
-    return fs::absolute(path.substr(0, n)) / L"stratopass";
+    return fs::absolute(path.substr(0, n)) / L"StratoPass" / L"state";
 }
 
 namespace windows_host {

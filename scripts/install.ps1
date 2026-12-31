@@ -18,13 +18,19 @@ if (-not $Prefix) { $Prefix = Join-Path $env:LOCALAPPDATA 'StratoPass' }
 $Prefix = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Prefix)
 $bin = Join-Path $Prefix 'bin'
 $dest = Join-Path $bin 'stratopass.exe'
-foreach ($path in $Prefix, $bin, $dest) {
-    if ((Test-Path -LiteralPath $path) -and
-        ((Get-Item -LiteralPath $path -Force).Attributes -band [IO.FileAttributes]::ReparsePoint)) {
-        throw "Refusing a link at $path"
+
+function Assert-StratoPassInstallPaths {
+    foreach ($path in $Prefix, $bin, $dest) {
+        # Read the link's own attributes, even if its target is missing.
+        try { $attributes = [IO.File]::GetAttributes($path) }
+        catch [IO.FileNotFoundException], [IO.DirectoryNotFoundException] { continue }
+        if ($attributes -band [IO.FileAttributes]::ReparsePoint) {
+            throw "Refusing a link at $path"
+        }
     }
 }
 
+Assert-StratoPassInstallPaths
 $null = [IO.Directory]::CreateDirectory($bin)
 $stage = Join-Path $bin ('.stratopass-' + [guid]::NewGuid().ToString('N'))
 $null = New-Item -ItemType Directory -Path $stage
@@ -65,6 +71,7 @@ try {
     }
 
     # Allow an identical reinstall. Never run or overwrite an existing executable.
+    Assert-StratoPassInstallPaths
     if ([IO.File]::Exists($dest)) {
         if ((Get-FileHash -LiteralPath $dest).Hash -ne (Get-FileHash -LiteralPath $exe).Hash) {
             throw "Refusing to replace $dest"
@@ -73,6 +80,10 @@ try {
         [IO.File]::Move($exe, $dest)
     }
     Write-Output "Installed stratopass $version at $dest"
+    $dirs = $env:PATH -split ';' | ForEach-Object {
+        [Environment]::ExpandEnvironmentVariables($_.Trim().Trim('"')).Replace('/', '\').TrimEnd('\')
+    }
+    if ($dirs -notcontains $bin) { Write-Output "Add $bin to PATH." }
 } finally {
     Remove-Item -LiteralPath $stage -Recurse -Force
 }

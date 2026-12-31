@@ -93,6 +93,15 @@ void streams(const fs::path& dir, const char* self) {
     check(std::signal(SIGPIPE, SIG_DFL) == SIG_DFL, "changed caller's SIGPIPE disposition");
     check(r.code == 23 && r.out.empty() && r.err.empty() && r.truncated, "early stdin close");
     check(contents(p.out_file) == "ok" && contents(p.err_file) == "err", "zero-cap spools");
+
+    // Keep the 4 MiB input pending while the child rejects it. Both output
+    // pipes must still drain beyond their capacity before the child can exit.
+    p.args = {self, "close-stdin"};
+    p.limit = out.size();
+    r = sf::execute(p);
+    check(r.code == 37 && !r.timed_out && !r.cancelled, "lost status after stdin close");
+    check(!r.truncated && r.out == out && r.err == err, "lost capture after stdin close");
+    check(contents(p.out_file) == out && contents(p.err_file) == err, "lost spools after stdin close");
 }
 
 void environment(const fs::path& dir) {
@@ -149,6 +158,12 @@ void stop(const fs::path& dir, bool cancel) {
 
 int main(int argc, char** argv) try {
     if (argc == 2 && std::string(argv[1]) == "pump") return pump();
+    if (argc == 2 && std::string(argv[1]) == "close-stdin") {
+        check(::close(STDIN_FILENO) == 0, "close stdin");
+        std::cout << payload('O') << std::flush;
+        std::cerr << payload('E');
+        return 37;
+    }
     ::alarm(25);
     TempDir dir;
     streams(dir.path, argv[0]);

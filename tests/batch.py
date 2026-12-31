@@ -82,3 +82,24 @@ with open(sys.argv[1], 'a') as f:
     result = batch("--jobs", "1")
     assert result.returncode == 0, result
     assert trace.read_text().splitlines() == ["start a", "end a", "start b", "end b"]
+
+    # Row two must execute the preflight copy while seeing row one's edit on disk.
+    script = root / "later 'row'.sh"
+    script.write_text("""IFS= read -r changed < "$1" || exit 98
+shift
+printf '<%s>' "$changed" "$@"
+exit 17
+""")
+    rewrite = [*local, "import sys; from pathlib import Path; Path(sys.argv[1]).write_text(sys.argv[2])",
+               script.name, "exit 99\n"]
+    args = ["--script", "missing file", *literal]
+    run_script = ["--provider", "local", "--script", script.name, "--", script.name, *args]
+    manifest.write_text(json.dumps([rewrite, run_script]))
+    result = batch("--jobs", "1", "--json")
+    assert result.returncode == 17, result
+    jobs = json.loads(result.stdout)
+    assert [(j["state"], j["exit"]) for j in jobs] == [("done", 0), ("failed", 17)], jobs
+    logs = subprocess.run([cli, "logs", jobs[1]["id"]], cwd=root, env=env, timeout=5,
+                          capture_output=True, text=True, check=True)
+    assert logs.stdout == "<exit 99>" + "".join(f"<{arg}>" for arg in args), logs
+    assert not logs.stderr and not (root / "injected").exists(), logs

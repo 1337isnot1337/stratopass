@@ -73,3 +73,27 @@ with tempfile.TemporaryDirectory() as tmp:
     assert "input_tokens=?" in rows["local"] and "input_tokens=0" in rows["fixture"], rows
     assert {"input_tokens=0+?", "output_tokens=7+?", "wall_ms=0+?", "start_delay_ms=5+?",
             "success_wall_ms=0", "error_wall_ms=-"} <= set(rows["overall"]), rows
+
+    # Overflow only the input aggregate. The earlier fixture contributes 0 inputs and 7 outputs.
+    maximum = (1 << 64) - 1
+    for i, (inputs, outputs) in enumerate(((maximum, maximum - 7), (1, 0))):
+        directory = store / "jobs" / f"{i:016x}"
+        directory.mkdir(mode=0o700)
+        job = dict(id=directory.name, provider="large", state="done", exit=0, created_ms=30 - i,
+                   usage=dict(input_tokens=inputs, output_tokens=outputs))
+        (directory / "meta.json").write_text(json.dumps(job))
+
+    large = json.loads(cli("stats", "--json"))
+    overall = large["overall"]
+    assert overall["jobs"] == 4 and overall["states"] == {"done": 3, "unknown": 1}, overall
+    assert overall["input_tokens"] == {
+        "known": 3, "unknown": 1, "total": None, "mean": None, "overflow": True
+    }, overall
+    assert large["providers"]["large"]["input_tokens"] == {
+        "known": 2, "unknown": 0, "total": None, "mean": None, "overflow": True
+    }, large
+    assert overall["output_tokens"]["total"] == maximum, overall
+    assert large["providers"]["fixture"] == fixture, large
+    rows = {row.split()[0]: row.split()[1:] for row in cli("stats").splitlines()}
+    assert "input_tokens=overflow" in rows["large"], rows
+    assert {"input_tokens=overflow+?", f"output_tokens={maximum}+?"} <= set(rows["overall"]), rows

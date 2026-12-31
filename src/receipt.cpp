@@ -57,27 +57,27 @@ std::string unbox(std::string_view text, size_t start, size_t end) {
     return std::string(object);
 }
 
-json parse_receipt(std::string_view input, const std::string& id) {
+json parse_receipt(std::string_view input, const std::string& id, bool* claims_job = nullptr) {
     if (input.size() > response_limit || input.find('\0') != input.npos) return nullptr;
 
-    // Count keys before the DOM can overwrite duplicates. Stop nested input at
-    // the first container, without constructing an arbitrarily deep tree.
-    struct Invalid {};
+    // Observe every top-level job value before duplicate keys can overwrite it.
+    // Stop building the DOM on a schema violation, but keep scanning for a late ID.
     size_t keys = 0;
-    auto flat = [&](int depth, json::parse_event_t event, json&) {
+    bool job_key = false, invalid = false;
+    auto flat = [&](int depth, json::parse_event_t event, json& value) {
         using Event = json::parse_event_t;
-        if (event == Event::array_start || (event == Event::object_start && depth != 0) ||
-            (event == Event::key && ++keys > 8))
-            throw Invalid{};
-        return true;
+        if (event == Event::array_start || (event == Event::object_start && depth != 0))
+            invalid = true;
+        if (depth == 1 && event == Event::key) {
+            job_key = value == "job";
+            if (++keys > 8) invalid = true;
+        }
+        if (depth == 1 && event == Event::value && job_key && claims_job && value == id)
+            *claims_job = true;
+        return !invalid;
     };
-    json r;
-    try {
-        r = json::parse(input.begin(), input.end(), flat, false);
-    } catch (const Invalid&) {
-        return nullptr;
-    }
-    if (!r.is_object() || r.size() != 8 || !r.contains("job") || r.at("job") != id)
+    auto r = json::parse(input.begin(), input.end(), flat, false);
+    if (invalid || !r.is_object() || r.size() != 8 || !r.contains("job") || r.at("job") != id)
         return nullptr;
     for (const auto* field : {"stdout", "stderr", "stdout_sha256", "stderr_sha256"})
         if (!r.contains(field) || !r.at(field).is_string()) return nullptr;
@@ -121,10 +121,13 @@ std::optional<std::string> find_receipt(const std::string& input, const std::str
             if (closers.empty() || closers.back() != c) return std::nullopt;
             closers.pop_back();
             if (!closers.empty()) continue;
-            // Even two empty streams require two 64-character digests.
-            if (text[start] != '{' || i - start < 2 * 64) continue;
+            if (text[start] != '{' || i - start < id.size()) continue;
             auto candidate = unbox(text, start, i);
-            if (parse_receipt(candidate, id).is_null()) continue;
+            bool claims_job = false;
+            if (parse_receipt(candidate, id, &claims_job).is_null()) {
+                if (claims_job) return std::nullopt;
+                continue;
+            }
             // Claude can display both the tool output and an identical final reply.
             if (match) {
                 if (!allow_echo || *match != candidate) return std::nullopt;
