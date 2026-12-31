@@ -20,10 +20,12 @@ Your coding agent gets the program’s output and exit code. On a connected Code
 Paste this into your coding agent.
 
 ```text
-Set up https://github.com/1337isnot1337/stratopass using llms.txt and verify it works.
+Set up https://github.com/1337isnot1337/stratopass using llms.txt
 ```
 
-Your agent installs the CLI and checks for an existing workspace. You may need to sign in or enable access once. Gemini runs commands directly in Antigravity (experimental). Claude requires you to copy the result back.
+Your agent installs the CLI and runs a small test if a workspace is connected. You may need to sign in or enable access once.
+
+Gemini supports direct commands through Antigravity (experimental). Claude requires you to copy the result back.
 
 <p align="center">
   <a href="https://github.com/1337isnot1337/stratopass/blob/main/llms.txt">Agent setup</a> ·
