@@ -9,7 +9,7 @@ import tempfile
 cli = Path(sys.argv[1]).resolve()
 fresh_id = "1638d27f-21fe-49b3-89ce-ec8fa85aed61"
 fake = f"fresh_id = {fresh_id!r}\n" + r'''
-import json, os, shlex, subprocess, sys
+import json, os, sys
 from pathlib import Path
 
 root = Path(__file__).parent
@@ -30,6 +30,7 @@ with trace.open("a") as f:
     print(json.dumps(args), file=f)
 
 if args[0] == "new-session":
+    import shlex, subprocess
     settings = json.loads(args[args.index("--settings") + 1])
     assert settings["title"]["enabled"] and settings["title"]["type"] == "command"
     callback = shlex.split(settings["title"]["command"])
@@ -90,6 +91,7 @@ elif args == ["load-buffer", "-"]:
     assert data and all(32 <= b <= 126 for b in data)
     (root / "buffer").write_bytes(data)
 elif args == ["send-keys", "Enter"]:
+    import shlex, subprocess
     if mode == "disconnect":
         sys.exit(1)
     command = (root / "buffer").read_text()
@@ -141,7 +143,10 @@ def check(mode, screens, actions, code=None, workspace=conversation):
             command = ["--script", script, "--", *args]
         result = subprocess.run(
             [cli, "run", "--provider", "gemini", "-w", workspace, *command],
-            cwd=root, env=env, stdin=subprocess.DEVNULL, capture_output=True, timeout=8,
+            # A single simulated handshake starts many short-lived Python
+            # processes. Intel macOS runners can exceed 8s during startup.
+            cwd=root, env=env, stdin=subprocess.DEVNULL, capture_output=True,
+            timeout=25 if sys.platform == "darwin" else 8,
         )
         listing = subprocess.run([cli, "list", "--json"], cwd=root, env=env,
                                  capture_output=True, check=True, timeout=5)

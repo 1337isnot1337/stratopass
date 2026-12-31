@@ -135,6 +135,17 @@ stratopass list
 stratopass collect JOB_ID receipt.json
 ```
 
+### Gemini session setup
+
+Use an authorized, initialized remote Antigravity conversation in a private, trusted launcher directory. Start `agy --remote-agent` there. For a dedicated session, send one short initialization message, give the conversation a unique name with `/rename`, then reopen it with `/resume` in a new remote client. Verify the message and use the full UUID of the **reopened** conversation. Some agy versions assign a different ID on creation. This setup message uses a model turn.
+
+```sh
+stratopass accounts add build-vm --provider gemini -w REMOTE_UUID --launcher-dir /absolute/path/to/empty-directory
+stratopass run --account build-vm --tail 64 -- printf stratopass-ok
+```
+
+The experimental `-w new` option requires a client that supplies a remote UUID before the first message. If it cannot, StratoPass stops before sending a command. It never approves trust prompts or sends an initialization message automatically.
+
 ## Job health and retention
 
 ```sh
