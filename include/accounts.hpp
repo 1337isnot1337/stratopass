@@ -23,6 +23,12 @@ struct Lock {
             throw std::runtime_error("cannot acquire job lock");
         }
     }
+    void wait() {
+        while (!held) {
+            if (::flock(fd, LOCK_EX) == 0) held = true;
+            else if (errno != EINTR) throw std::runtime_error("cannot wait for job lock");
+        }
+    }
     Lock(const Lock &) = delete;
     ~Lock() { ::close(fd); }
 };
@@ -32,6 +38,6 @@ struct Lock {
 bool executable(const std::string &name);
 std::string provider_bin(const std::string &provider);
 int accounts(const Args &args);
-Job load_account(const std::string &name);
+Job load_account(const std::string &name, json *preflight);
 std::unique_ptr<Lock> claim_account(const Job &job);
 } // namespace sf

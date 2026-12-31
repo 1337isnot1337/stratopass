@@ -86,7 +86,7 @@ stratopass accounts enable build
 stratopass accounts remove build
 ```
 
-Use `--bin` with an absolute path to select a trusted provider executable. A Codex agent account can save `--env ID`. A Gemini account can save `--launcher-dir DIR` for an existing, trusted, private empty directory. Keep aliases short and non-sensitive. Job history records them. Do not put credentials in the registry.
+Use `--bin` with an absolute path to select a trusted provider executable. Native Windows requires an .exe or .com file. A Codex agent account can save `--env ID`. A Gemini account can save `--launcher-dir DIR` for an existing, trusted, private empty directory. Keep aliases short and non-sensitive. Job history records them. Do not put credentials in the registry.
 
 For `run`, `submit` and each batch row, `--account NAME` selects the provider and workspace. The two other ways to select a target are `--profile NAME` and `--provider NAME`. Each account has one dispatch slot. If a slot is busy, wait and check the original job. Use `batch --jobs 1` for sequential work on one alias. Disabling or removing a name affects future dispatches. It does not cancel work already running.
 
@@ -104,7 +104,7 @@ Without an adapter, `accounts --brief` reports local availability and labels quo
 
 Only fresh, ready entries with positive capacity can run. At least one recognized percentage must be present. An age over 900 seconds, a missing alias, a busy or reserved account, malformed output or a failed adapter blocks dispatch. Other states are `stale`, `unavailable`, `busy`, `depleted/reserved` and `disabled`.
 
-Add `--pin` to bind each currently registered alias to its adapter-supplied `identity` (64 hexadecimal characters). Use an opaque, stable identifier. Recheck identities before pinning new accounts. Add `--lock-dir DIR` to coordinate with another dispatcher using the same private directory and `NAME.lock` files. The adapter runs inside the dispatch lock, so it must not count that lock as another user's activity. Use `accounts quota off` to explicitly remove the adapter, pins and shared lock directory.
+Add `--pin` to bind each currently registered alias to its adapter-supplied `identity` (64 hexadecimal characters). Use an opaque, stable identifier. Pinning refuses stale entries and changes to existing identities. To replace a pin, verify the new identity before removing and re-adding that alias and pinning again. Add `--lock-dir DIR` to coordinate with another dispatcher using the same private directory and `NAME.lock` files. The adapter runs inside the dispatch lock, so it must not count that lock as another user's activity. Use `accounts quota off` to explicitly remove the adapter, pins and shared lock directory.
 
 ## Run and collect
 

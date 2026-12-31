@@ -84,8 +84,8 @@ constexpr auto usage = R"(StratoPass 0.3.0  |  Run programs on cloud workspaces 
   --dry-run           check the request offline without creating a job
   --json              print metadata, use logs ID for raw output
 
-  stratopass run -w my-codex -- make test
-  stratopass run --provider colab -- python3 -c 'print(6*7)'
+  stratopass run -w my-codex --dry-run -- make test
+  stratopass run --provider colab --dry-run -- python3 -c 'print(6*7)'
 
 Use only authorized targets. Provider quotas and charges may apply.
 )";
@@ -176,7 +176,7 @@ struct Request {
     std::string body;
 };
 
-Request parse(const Args &args) {
+Request parse(const Args &args, json *preflight = nullptr) {
     Request r;
     std::map<std::string, std::string> options;
     const std::set<std::string> allowed{"--account",  "--env",       "--capture", "--profile",
@@ -203,7 +203,7 @@ Request parse(const Args &args) {
         if (options.contains("--profile") || options.contains("--provider") ||
             options.contains("--workspace"))
             throw Error("an account already selects its provider and workspace");
-        j = load_account(options.at("--account"));
+        j = load_account(options.at("--account"), preflight);
     } else if (options.contains("--profile")) {
         if (options.contains("--provider")) throw Error("choose a profile or a provider");
         j = load_profile(options.at("--profile"));
@@ -338,11 +338,16 @@ void finish(const fs::path &dir, json &m, const Outcome &o) {
 
 // A lock covers the entire lifetime of a worker, including the fork handoff.
 // Death between submission and acknowledgement must never trigger a replay.
-json inspect(const fs::path &dir) {
+json inspect(const fs::path &dir, [[maybe_unused]] bool wait = false) {
     private_dir(dir);
     auto m = metadata(dir);
     if (active(m)) {
         Lock lock(dir / "worker.lock");
+#ifndef _WIN32
+        // The worker holds this lock through its final atomic metadata update.
+        // Sleep in the kernel until completion or death, without polling the disk.
+        if (wait) lock.wait();
+#endif
         if (lock.held) {
             m = metadata(dir);
             if (active(m)) finish(dir, m, {"unknown", {}, "worker stopped; verify before retrying"});
@@ -679,9 +684,12 @@ int command(const std::string &action, Args args) {
 #ifdef _WIN32
     if (action == "_worker") return worker(args);
 #endif
-    if (action == "batch")
-        return batch(args, [](const Args &row, bool dry, json &output, std::string &revision) {
-            auto req = parse(row);
+    if (action == "batch") {
+        // Preflight visits every row serially. Only this pass shares a registry.
+        // Workers still reload, compare revisions and recheck quota under lock.
+        json registry;
+        return batch(args, [&registry](const Args &row, bool dry, json &output, std::string &revision) {
+            auto req = parse(row, dry ? &registry : nullptr);
             if (dry)
                 revision = req.job.account_revision;
             else if (revision != req.job.account_revision) {
@@ -694,6 +702,7 @@ int command(const std::string &action, Args args) {
             req.machine = true;
             return start(std::move(req), false, &output);
         });
+    }
     if (action == "push" || action == "pull") return transfer(action, args);
     if (action == "accounts") return accounts(args);
     if (action == "health") return health(scan_history, args);
@@ -728,7 +737,9 @@ int command(const std::string &action, Args args) {
     if (args.size() != (action == "collect" ? 2U : 1U) || !valid_id(args[0]))
         throw Error("expected job ID and, for collect, receipt file");
     auto dir = job_root() / args[0];
-    auto m = inspect(dir);
+    auto m = inspect(dir, action == "wait");
+#ifdef _WIN32
+    // Windows workers own an exclusive file handle rather than a blocking flock.
     if (action == "wait") {
         auto delay = 25ms;
         while (active(m)) {
@@ -738,6 +749,7 @@ int command(const std::string &action, Args args) {
             m = std::move(next);
         }
     }
+#endif
     if (action == "status" || action == "cancel") {
         if (action == "cancel" && active(m)) {
             atomic_write(dir / "cancel", "");

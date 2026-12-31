@@ -99,6 +99,11 @@ printf dispatched
 
     set_reply({"edge": ready})
     invoke(*pin, calls="Q")
+    pinned = config.read_bytes()
+    for update in (dict(ready, identity=changed), dict(ready, age_s=901)):
+        set_reply({"edge": update})
+        invoke(*pin, code=125, calls="Q")
+        assert config.read_bytes() == pinned
     check({"edge": dict(ready, identity=changed)}, "identity-changed")
     invoke("accounts", calls="Q")
     invoke("accounts", "--brief", calls="Q")

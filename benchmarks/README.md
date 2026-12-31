@@ -16,6 +16,8 @@ This submits ten small programs. It compares stdout and stderr as bytes and chec
 * On Codex Cloud through `codex-agent` with Codex CLI 0.180.0, all three probes matched (median 40.8 s, commit `c0e1438`). This earlier run checked the exit code in the result and both streams. The harness now also checks the CLI exit code. Three probes give limited evidence about reliability.
 * On an initialized Gemini Antigravity remote session, the same three probes matched, including the CLI exit status (median 10.2 s, agy 1.6.7, commit `72b14cd`). Two earlier setup attempts stopped before submission, one at a workspace trust prompt and one on a partial terminal update. The latter led to a guard and a regression test. The measured run used a trusted directory and an existing session.
 
+With named accounts at `cf66ec0`, all three completed Codex probes matched (median 41.36 s) and all three completed Gemini probes matched (median 8.32 s). Three other Gemini attempts stopped before dispatch. A fresh session lacked an ID, another job held the account lock, and a creation-time ID failed to reopen the workspace. Reopening the named conversation in the remote picker gave a usable UUID. Gemini ran each program directly after setup.
+
 The median covers `run` through completion, excluding subsequent log reads. These targets and suites differ. To reproduce a run, select the appropriate command below. Each sends real jobs.
 
 ```sh

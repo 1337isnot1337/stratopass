@@ -59,7 +59,7 @@ def invoke(args):
     return subprocess.run(args, stdin=subprocess.DEVNULL, capture_output=True, timeout=960)
 
 
-def run_case(command, case, iteration):
+def run_case(command, case, iteration, account=None, provider=None):
     row = {"case": case.name, "iteration": iteration, "state": "unknown", "usage": {}}
     started = time.monotonic()
     try:
@@ -73,6 +73,9 @@ def run_case(command, case, iteration):
     state, job_id = job.get("state"), job.get("id")
     if isinstance(job_id, str) and job_id and not job_id.startswith("-"):
         row["id"] = job_id
+    if account and (job.get("account") != account or job.get("provider") != provider):
+        row["state"] = "target_changed"
+        return row
     counts = job.get("usage")
     if isinstance(counts, dict):
         row["usage"] = {k: counts[k] for k in TOKENS if type(counts.get(k)) is int and counts[k] >= 0}
@@ -162,11 +165,13 @@ def main():
             suite = suite[:args.limit]
         planned = len(suite) * args.repeat
         for i in range(planned):
-            row = run_case(command, suite[i % len(suite)], 1 + i // len(suite))
+            row = run_case(command, suite[i % len(suite)], 1 + i // len(suite), args.account, args.provider)
             rows.append(row)
             if "mismatches" not in row or "logs" in row["mismatches"]:
                 break
     report = summarize(args.provider, planned, rows)
+    if any(r["state"] == "target_changed" for r in rows):
+        report["usage"]["status"] = "unavailable"
     print(json.dumps(report, separators=(",", ":")))
     return 0 if report["passed"] == planned else 1
 

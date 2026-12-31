@@ -150,6 +150,7 @@ jobs:
           echo "84a7a77576b1360c25727fb8b9dca6e07760d26aa4cb3c8a4a6e807b788e124d  $RUNNER_TEMP/old.tar.gz" | sha256sum -c -
           tar -xzf "$RUNNER_TEMP/old.tar.gz" -C "$RUNNER_TEMP/baseline" bin/stratopass
           python3 benchmarks/resources.py "$RUNNER_TEMP/baseline/bin/stratopass" "$PWD/stage/bin/stratopass"
+          python3 benchmarks/accounts.py "$PWD/stage/bin/stratopass"
           for bench in workloads bounded history; do
             python3 "benchmarks/$bench.py" "$RUNNER_TEMP/baseline/bin/stratopass" "$PWD/stage/bin/stratopass"
           done

@@ -1,6 +1,6 @@
 # Offline resource benchmarks
 
-On pushes, CI compares the packaged Linux x86-64 candidate with the checksum-verified v0.2.0 release on the same runner. The four scripts use temporary local state and contact no providers.
+On pushes, CI compares the packaged Linux x86-64 candidate with the checksum-verified v0.2.0 release on the same runner. The scripts use temporary local state and contact no providers.
 
 To reproduce the comparison, use a quiet Linux host with Python 3 and GNU time at `/usr/bin/time`. From the repository root, set `baseline` and `candidate` to the absolute paths of the two trusted executables, then run the scripts in order.
 
@@ -23,6 +23,8 @@ To reproduce the comparison, use a quiet Linux host with Python 3 and GNU time a
 `bounded.py` uses a local SSH stand-in to relay 8 MiB of stdout and 2 MiB of stderr. Both binaries save full streams by default. On the candidate, `--capture 512` opts into a Python 3 wrapper that returns each stream's last 512 bytes and dropped-byte count. `--tail` alone leaves SSH output intact and cannot be combined with `--capture`. CI verifies the saved bytes and exit status. Capture must use less state storage than both defaults and transfer under 1% of the raw output size, including the request.
 
 `history.py` verifies newest-first JSON output against 5,000 synthetic jobs. The candidate's `list --limit 10 --json` must return the ten newest records in under 1% of the baseline's full output bytes. It still scans the history.
+
+`accounts.py` checks 256 offline plans against synthetic registries of 11 and 256 accounts. It verifies ordering and absence of job state, with no calls to SSH or a quota adapter. Pass two account-capable binaries to compare them side by side. Version 0.2.0 predates accounts.
 
 ## Reading the JSON
 

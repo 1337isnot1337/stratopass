@@ -128,7 +128,12 @@ void configure_quota(json &config, const Args &args) {
         for (auto &[name, row] : rows.items()) {
             if (!quota.contains(name) || !quota.at(name).contains("identity"))
                 throw Error("cannot pin every configured account");
-            row["identity"] = quota.at(name).at("identity");
+            const auto &entry = quota.at(name);
+            if (entry.at("state") == "stale")
+                throw Error("cannot pin a stale account");
+            if (row.contains("identity") && row.at("identity") != entry.at("identity"))
+                throw Error("account identity changed, verify it before removing and re-adding the alias");
+            row["identity"] = entry.at("identity");
             account_job(name, row);
         }
     }
@@ -142,9 +147,12 @@ std::string revision(const json &config, const std::string &name) {
 }
 } // namespace
 
-Job load_account(const std::string &name) {
+Job load_account(const std::string &name, json *preflight) {
     check_account_name(name);
-    const auto config = read_accounts(accounts_path());
+    json current;
+    if (!preflight) preflight = &current;
+    if (preflight->is_null()) *preflight = read_accounts(accounts_path());
+    const auto &config = *preflight;
     const auto &rows = config.at("accounts");
     if (!rows.contains(name) || rows.at(name).value("disabled", false))
         throw Error("unknown or disabled account");

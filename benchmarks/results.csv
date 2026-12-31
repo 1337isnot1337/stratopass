@@ -68,3 +68,7 @@ cf66ec0,codex-agent,binary,done,0,41364.96,true
 cf66ec0,codex-agent,nonzero,failed,23,47728.92,true
 cf66ec0,gemini,ascii,blocked,,55437.33,false
 cf66ec0,gemini,ascii,blocked,,18.16,false
+cf66ec0,gemini,ascii,blocked,,55265.09,false
+cf66ec0,gemini,ascii,done,0,10161.53,true
+cf66ec0,gemini,binary,done,0,8321.72,true
+cf66ec0,gemini,nonzero,failed,23,8260.0,true

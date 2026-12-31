@@ -20,7 +20,7 @@ curl -q -fsSL --proto '=https' --proto-redir '=https' -o install.sh https://raw.
 cat install.sh
 ```
 
-Windows (PowerShell)
+Windows (check for PowerShell 7 with `Get-Command pwsh` first)
 
 ```powershell
 Invoke-WebRequest -Uri 'https://raw.githubusercontent.com/1337isnot1337/stratopass/v0.3.0/scripts/install.ps1' -OutFile install.ps1
@@ -54,6 +54,6 @@ Use `submit` then `wait JOB_ID` for long jobs. Review the past day's jobs with `
 
 Use `--provider colab-ssh -w SESSION` for existing sessions. Allocating a Colab runtime needs approval. Gemini uses `--provider gemini -w UUID` with an initialized Antigravity session, agy 1.6.4+, tmux and Python 3 (WSL on Windows).
 
-Use `codex-agent` or `claude` only for requested model calls. Claude requires Git, sign-in and cloud uploads. Automatic collection requires tmux and session attachment on Linux or macOS. For `awaiting_receipt` or native Windows, import the session's final JSON with `stratopass collect JOB_ID receipt.json` using the original local ID.
+Use `codex-agent` or `claude` only for requested model calls. Claude requires Git, sign-in and cloud uploads. Automatic collection requires tmux and session attachment on Linux or macOS. For `awaiting_receipt` or an `unknown` job with a matching receipt, import the session's final JSON with `stratopass collect JOB_ID receipt.json` using the original local ID.
 
 For builds, providers, transfers and batches see https://github.com/1337isnot1337/stratopass/blob/v0.3.0/docs/reference.md
