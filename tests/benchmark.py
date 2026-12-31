@@ -22,9 +22,11 @@ def logs(stdout=b"", stderr=b""):
     return CompletedProcess([], 0, stdout, stderr)
 
 
-def report(provider, limit, responses, *, repeat=1, success=False):
+def report(provider, limit, responses, *, repeat=1, success=False, names=()):
     argv = ["verify.py", "fake-stratopass", "--provider", provider, "--limit", str(limit),
             "--repeat", str(repeat)]
+    for name in names:
+        argv.extend(["--case", name])
     output = StringIO()
     # The first four run calls take 1, 2, 3 and 4 seconds. Log reads are untimed.
     with patch("sys.argv", argv), patch("subprocess.run", side_effect=responses) as cli, \
@@ -91,3 +93,10 @@ wrong_status = job("x", 0)
 wrong_status.returncode = 3
 result = report("ssh", 1, [wrong_status, logs(b"hello\n")])
 assert result["results"][0]["mismatches"] == ["status"]
+
+result = report("codex-agent", 3, [
+    job("a"), logs(b"hello\n"),
+    job("c"), logs(b"\0\xff\r\n", b"\x80\0"),
+    job("d", 23), logs(b"before", b"error"),
+], success=True, names=("ascii", "binary", "nonzero"))
+assert [row["case"] for row in result["results"]] == ["ascii", "binary", "nonzero"]

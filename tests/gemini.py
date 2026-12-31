@@ -186,3 +186,8 @@ def compact(prompt):
 
 check("success", [compact(">"), compact("!"), compact("!"), compact("! [Pasted text #1 $N chars]")], submit, 0)
 check("no-bash", [compact(">"), compact("> !")], [toggle])
+
+check("extra-prefix", [compact(">"), compact("!"), compact("! stale ! [Pasted text #1 $N chars]")], paste)
+check("changed-mode", [compact(">"), compact("!"), collapsed], paste)
+stale = compact("! [Pasted text #1 $N chars]").rsplit("\n", 1)[0]
+check("back-to-chat", [compact(">"), compact("!"), stale + "\n  > [Pasted text #1 $N chars]"], paste)

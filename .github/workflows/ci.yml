@@ -47,6 +47,7 @@ jobs:
         if: matrix.cxx == 'g++' && github.event_name == 'push'
         run: |
           cmake --install build --prefix stage --strip
+          install -Dm644 /usr/share/doc/nlohmann-json3-dev/copyright stage/share/doc/stratopass/nlohmann-json.copyright
           tar -C stage -czf stratopass-linux-x86_64.tar.gz bin share
           sha256sum stratopass-linux-x86_64.tar.gz > SHA256SUMS
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

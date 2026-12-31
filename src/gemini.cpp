@@ -134,7 +134,8 @@ std::string_view footer(std::string_view text) {
     return text.substr(line + 1);
 }
 
-bool ready(const Terminal &terminal, bool bash, const std::string &id, std::string_view paste) {
+bool ready(const Terminal &terminal, bool bash, const std::string &id, std::string_view paste,
+           bool &compact) {
     auto view = terminal.screen();
     if (view.find("Do you trust") != std::string::npos || view.find("Allow once") != std::string::npos ||
         view.find("Always allow") != std::string::npos)
@@ -165,20 +166,35 @@ bool ready(const Terminal &terminal, bool bash, const std::string &id, std::stri
     const bool prompt = line == "!" || line.starts_with("! ");
     const bool active = status.find("activated bash mode") != status.npos ||
                         (prompt && view.find("remote workspace") != view.npos);
-    if (prompt && active) {
-        if (paste.empty()) return bash && line == "!";
+    if (!bash) return !active && view.find("remote workspace") != view.npos;
+    if (!active || (compact && !prompt)) return false;
+    // Check the whole footer before isolating the Bash input. A previous
+    // paste can remain visible after the UI has switched back to chat.
+    for (auto rest = status; !rest.empty();) {
+        const auto cut = rest.find('\n');
+        auto row = rest.substr(0, cut);
+        row.remove_prefix(std::min(row.size(), row.find_first_not_of(" \t")));
+        if (row == ">" || row.starts_with("> ") || row.starts_with("❯")) return false;
+        if (cut == rest.npos) break;
+        rest.remove_prefix(cut + 1);
+    }
+    if (prompt) {
+        if (paste.empty()) {
+            compact = true;
+            return line == "!";
+        }
         if (line == "!") return false;
         status = line;
     }
-    if (!bash) return !active && view.find("remote workspace") != view.npos;
-    if (!active || status.find("❯ ") != status.npos || status.find("\n> ") != status.npos) return false;
     if (paste.empty()) return true;
     if (prompt && status.substr(2) == paste) return true;
     if (!prompt && status.find("! " + std::string(paste)) != status.npos) return true;
     // The wrapper is printable ASCII on one line, so bytes == characters.
     // A lost or incomplete paste must never produce an Enter keystroke.
     auto start = status.rfind("[Pasted text #");
-    if (start == status.npos || start < 2 || status.substr(start - 2, 2) != "! ") return false;
+    if ((prompt && start != 2) || start == status.npos || start < 2 ||
+        status.substr(start - 2, 2) != "! ")
+        return false;
     auto label = status.substr(start + std::string_view("[Pasted text #").size());
     auto end = label.find_first_not_of("0123456789");
     if (end == 0 || end == label.npos) return false;
@@ -255,10 +271,11 @@ Outcome run_gemini(const Job &job, const Save &save) {
         Terminal terminal(std::move(p));
         terminal.call({"new-session", "-d", "-x", "4096", "-y", "80", agy, "--settings",
                        title_settings(), "--remote-agent", "--resume", id});
+        bool compact = false;
         auto wait_ready = [&](bool bash, auto duration, std::string_view paste = {}) {
             auto until = Clock::now() + duration;
             while (Clock::now() < until && !cancelled()) {
-                if (ready(terminal, bash, id, paste)) return true;
+                if (ready(terminal, bash, id, paste, compact)) return true;
                 std::this_thread::sleep_for(300ms);
             }
             return false;

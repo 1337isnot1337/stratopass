@@ -123,6 +123,8 @@ def main():
     parser.add_argument("--provider", choices=DIRECT + ("codex-agent", "claude"), required=True)
     parser.add_argument("-w", "--workspace")
     parser.add_argument("--extended", action="store_true", help="add 40 edge cases")
+    parser.add_argument("--case", action="append", dest="names", metavar="NAME",
+                        help="run only this case, repeat for multiple names")
     parser.add_argument("--limit", type=int, help="maximum cases per repeat")
     parser.add_argument("--repeat", type=int, default=1)
     args = parser.parse_args()
@@ -136,6 +138,12 @@ def main():
         suite = cases(Path(directory) / "tiny script.sh")
         if args.extended:
             suite += edge_cases()
+        if args.names:
+            by_name = {case.name: case for case in suite}
+            unknown = set(args.names) - by_name.keys()
+            if unknown:
+                parser.error("unknown case(s) in selected suite: " + ", ".join(sorted(unknown)))
+            suite = [by_name[name] for name in args.names]
         if args.limit is not None:
             if args.limit < 1:
                 parser.error("--limit must be positive")

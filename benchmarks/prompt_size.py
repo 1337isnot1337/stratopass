@@ -1,6 +1,6 @@
-"""Count visible Codex agent adapter tokens offline with tiktoken (optional).
+"""Count visible Codex agent adapter tokens locally with tiktoken (optional).
 
-This measures the request and the expected receipt for one fixed program.
+First use can download the tokenizer vocabulary. This measures the request and the expected receipt for one fixed program.
 It does not measure billing, server instructions, reasoning or tool traffic.
 """
 import argparse

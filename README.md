@@ -8,7 +8,18 @@ stratopass run -w my-codex -- make test
 
 The default command uses SSH to an existing Codex Cloud workspace. StratoPass sends no prompt for that command. You need to set up the workspace first. Provider limits and billing still apply.
 
-## Build on Linux
+## Install on Linux
+
+The [release archive](https://github.com/1337isnot1337/stratopass/releases) contains the x86-64 executable and Bash and Fish completions. It was built on Ubuntu 24.04 and requires compatible glibc, libstdc++ and OpenSSL 3 libraries. Download the archive and `SHA256SUMS` into an empty directory, then run
+
+```sh
+sha256sum -c SHA256SUMS
+tar -xzf stratopass-linux-x86_64.tar.gz
+install -Dm755 bin/stratopass "$HOME/.local/bin/stratopass"
+stratopass doctor
+```
+
+### Build from source
 
 ```sh
 sudo apt-get install cmake g++ libssl-dev nlohmann-json3-dev python3 git openssh-client
@@ -69,7 +80,7 @@ stratopass stats --json
 
 `run --json` prints metadata and still returns the program status. A nonzero program exit is `failed`. A deadline normally returns 124. Status 125 can also indicate a CLI problem. Check the JSON state to distinguish a program that exited 125 from an unconfirmed run. A `blocked` run stopped before dispatch. An `unknown` run may have executed. Check the original workspace before retrying.
 
-For Claude, StratoPass creates a temporary Git repository containing one generated Python script. The Claude CLI must support cloud repo uploads. Open the returned session URL and copy the final JSON object into a file. A session ID alone leaves the job in `awaiting_receipt`.
+For Claude, StratoPass creates a temporary Git repository containing one generated Python script. Sign in with a Claude account and enable cloud repository uploads. An API key alone is insufficient. Open the returned session URL and copy the final JSON object into a file. A successful submission returns 125 with state `awaiting_receipt`. Use the local job ID for `collect`, which returns the program’s exit status.
 
 ```sh
 stratopass run --provider claude --tail 128 -- python3 -c 'print(6*7)'
@@ -79,7 +90,7 @@ stratopass collect JOB_ID receipt.json
 
 ## Output, files and privacy
 
-SSH and local jobs spool full output. Other adapters run a small Python 3 wrapper on the VM. The wrapper returns a receipt with the job ID, exit status, two Base64 streams, SHA-256 digests and byte counts omitted from the start of each stream. The default per-stream tail is 512 bytes for agent requests and 4,096 for other receipts. `--tail 0` keeps just the status, hashes and counts. Checksums detect transcription errors. A remote endpoint or agent can fabricate a receipt, so independently verify consequential results.
+SSH and local jobs spool full output. Other adapters run a small Python 3 wrapper on the VM. The wrapper returns a receipt with the job ID, exit status, two Base64 streams, SHA-256 digests of the retained bytes and counts of the bytes omitted from the start of each stream. The default per-stream tail is 512 bytes for agent requests and 4,096 for other receipts. `--tail 0` keeps the status and byte counts. Both hashes then cover empty strings. Checksums detect transcription errors. A remote endpoint or agent can fabricate a receipt, so independently verify consequential results.
 
 Pass `--script FILE` to send a shell script, up to 1 MiB before transport-specific limits. Dock needs an encoded request under 112 KiB. Gemini needs a shell command under 128 KiB after encoding. The script runs with `/bin/sh`. Ordinary program arguments refer to files already on the target. To move one regular file up to 16 MiB on an SSH workspace, use a new destination name. Transfers require Python 3 and hard-link support, verify the SHA-256 digest, and refuse to overwrite a destination.
 
@@ -121,6 +132,30 @@ python3 benchmarks/verify.py build/stratopass --provider codex -w my-codex
 ```
 
 This submits ten small programs. It compares stdout and stderr as bytes and checks the exit status. Use `--limit 1` for a first probe or `--extended` to run 50 cases. Each attempt is a separate job. The extended set includes signal termination, control bytes and exit codes 254 and 255. Use `--provider local` without `-w` to check the harness on your machine. Direct execution uses no model turn per program. The benchmark records reported token counts separately from missing data.
+
+### Measurements on 2026-12-31
+
+[Individual results](https://github.com/1337isnot1337/stratopass/blob/main/benchmarks/results.csv) cover one pass per target. A match requires the expected exit status and byte-for-byte stdout and stderr. A test that expects a nonzero exit can pass with a job state of `failed`.
+
+* On a separate Linux host over OpenSSH 10.6p2, all 50 cases matched (median 454 ms, commit `750d9ac`). The test included the CLI's own exit code. This exercised the SSH transport used by the default adapter. The host was outside Codex Cloud.
+* On Codex Cloud through `codex-agent` with Codex CLI 0.180.0, all three probes matched (median 40.8 s, commit `c0e1438`). This earlier run checked the exit code in the result and both streams. The harness now also checks the CLI exit code. Three probes give limited evidence about reliability.
+
+The median covers `run` through completion, excluding subsequent log reads. These targets and suites differ. To reproduce either run, select the appropriate command below. Each sends real jobs.
+
+```sh
+python3 benchmarks/verify.py build/stratopass --provider ssh -w my-host --extended
+python3 benchmarks/verify.py build/stratopass --provider codex-agent --case ascii --case binary --case nonzero
+```
+
+### Token measurements
+
+SSH sends commands directly. It needs no model request from StratoPass once the workspace is ready. For the optional Codex agent path, the fixed `hello` example went from 677 request tokens at `0fdc0e4` to 440 at `750d9ac` (35% smaller). The expected JSON response adds 120 tokens. The measurement uses `o200k_base`, a fixed job ID, a 120-second deadline and a 512-byte tail. To count tokens locally, run
+
+```sh
+uv run --with tiktoken==0.14.0 python benchmarks/prompt_size.py build/stratopass
+```
+
+The live Codex runs returned no usable token counters. Total usage and billing remain unknown. The sample counts omit server instructions, tools and reasoning. To check for provider-reported usage, run `python3 benchmarks/codex_usage.py --cli codex THREAD_UUID`. Counters may cover multiple turns in that thread.
 
 <details>
 <summary>Citation</summary>
