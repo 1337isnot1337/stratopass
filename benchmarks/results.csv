@@ -90,3 +90,8 @@ f314104,codex-agent,argv,done,0,51067.07,true
 f314104,codex-agent,stdin-script,failed,23,47765.67,true
 f314104,gemini,binary,done,0,7556.01,true
 f314104,gemini,stdin-script,failed,23,7362.42,true
+8824041,codex-agent,binary,done,0,41113.05,true
+8824041,codex-agent,stdin-script,failed,23,45932.50,true
+8824041,codex-agent,stdin-script-capture-8,failed,23,39756.88,true
+8824041,gemini,stdin-script-capture-8,unknown,,172684.95,false
+4b3c0f6,gemini,ascii-capture-3,done,0,7784.02,true

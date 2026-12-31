@@ -28,7 +28,7 @@ To reproduce the comparison, use a quiet Linux host with Python 3 and GNU time a
 
 ## Reading the JSON
 
-Each suite discards one warmup and varies execution order over three measured rounds. Times are medians in milliseconds from CLI launch through exit. Linux `wait4` includes user and system CPU from reaped descendants. The `stats` cases include the GNU time launcher in wall time and report CPU in 10 ms increments. Runner load and filesystem speed affect timings.
+The timing suites discard a warmup and use three measured rounds. Script staging and log replay check byte counts in a single run. Times are medians in milliseconds from CLI launch through exit. Linux `wait4` includes user and system CPU from reaped descendants. The `stats` cases include the GNU time launcher in wall time and report CPU in 10 ms increments. Runner load and filesystem speed affect timings.
 
 `peak_rss_kib` is the highest individual process reading across samples. Inherited launcher memory can mask differences near the `/bin/true` control. Do not subtract the control or infer total process tree memory.
 
@@ -38,21 +38,22 @@ State bytes count file contents, excluding fixtures and filesystem overhead. SSH
 
 ### Repeated scripts, transfers and saved logs
 
-The [v0.3.2 candidate verification](https://github.com/1337isnot1337/stratopass/actions/runs/53046184486/job/164259473900) compared both binaries on one Linux x64 runner. Timing and memory figures are medians of three samples after warmup.
+The [v0.3.3 verification](https://github.com/1337isnot1337/stratopass/actions/runs/53049057999/job/164268600712) compared both binaries on one Linux x64 runner. Timing and memory figures are medians of three samples after warmup.
 
-| Workload | v0.3.1 | v0.3.2 |
+| Workload | v0.3.1 | v0.3.3 |
 | --- | ---: | ---: |
-| Plan 256 jobs sharing a 1 MiB script, wall time | 152.67 ms | 3.04 ms |
-| Same plan, CPU time | 152.46 ms | 2.95 ms |
+| Plan 256 jobs sharing a 1 MiB script, wall time | 258.71 ms | 3.87 ms |
+| Same plan, CPU time | 258.60 ms | 3.79 ms |
+| Same plan, logical bytes read by the CLI | 268,461,520 | 1,074,640 |
 | Stage a 1 MiB foreground SSH script on disk | 1 MiB | 0 B |
-| Collect a 291-byte receipt, wall time | 5.16 ms | 3.64 ms |
-| Same collection, minor page faults | 1,385 | 359 |
-| Push 16 MiB to a mock SSH receiver, CLI peak RSS at acknowledgment | 40,420 KiB | 24,384 KiB |
+| Collect a 291-byte receipt, wall time | 7.34 ms | 5.08 ms |
+| Same collection, minor page faults | 1,386 | 362 |
+| Push 16 MiB to a mock SSH receiver, CLI peak RSS at acknowledgment | 40,696 KiB | 24,520 KiB |
 | Replay 10 MiB of saved logs, output bytes | 10,485,760 | 1,024 with `--tail 512` |
 
 Batch planning reuses a snapshot of the script. Actual job execution and VM startup are outside that measurement. Log replay with a tail reads the end of each stream and preserves both full files on disk. The SSH fixtures measure local processing only.
 
-To reproduce, set `baseline` to v0.3.1 and `candidate` to the v0.3.2 candidate at `f314104`.
+To reproduce, set `baseline` to v0.3.1 and `candidate` to v0.3.3 at `4b3c0f6`.
 
 ```sh
 for suite in collect scripts transfer batch_scripts log_tail
