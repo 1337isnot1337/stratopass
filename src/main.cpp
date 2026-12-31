@@ -255,7 +255,7 @@ Request parse(const Args &args, json *preflight = nullptr, Script body = {},
         if (!allowed.contains(key)) throw Error("unknown option or missing -- before program");
         // A missing value must never turn a dry run into a live dispatch.
         if (++it == args.end() || it->empty() || *it == "--" || *it == "--dry-run" ||
-            *it == "--json" || options.contains(key))
+            options.contains(key))
             throw Error("missing or duplicate option value");
         options[key] = *it;
     }
@@ -641,8 +641,10 @@ void brief(const json &m) {
     std::cout << '\n';
 }
 
-int report(const fs::path &dir, const json &m, bool machine, bool logs = false, bool previous = false,
+int report(const fs::path &dir, const json &m, bool machine, const std::string &action = {},
            int tail = -1, bool strict = false) {
+    const bool previous = !action.empty();
+    const bool logs = action == "logs";
     if (previous && !logs && !valid_outcome(m)) {
         if (machine) {
             std::cout << m.dump() << '\n';
@@ -658,13 +660,19 @@ int report(const fs::path &dir, const json &m, bool machine, bool logs = false, 
         if (logs || m.at("exit").is_number()) {
             std::unique_ptr<Lock> replay_lock;
             if (previous && (strict || m.at("state") == "done")) {
-                // Hold the same lock as prune across both streams. A just-finished
-                // worker may be publishing its exit before releasing the lock.
-                for (int i = 0;; ++i) {
+                // A worker can publish "done" before releasing the lock shared
+                // with prune. Only wait promises to wait through that handoff.
+                const bool wait = action == "wait";
+                auto delay = 10ms;
+                for (int retries = 10;;) {
                     replay_lock = std::make_unique<Lock>(dir / "worker.lock");
+#ifndef _WIN32
+                    if (wait) replay_lock->wait();
+#endif
                     if (replay_lock->held) break;
-                    if (i == 10) throw Error("job logs busy; retry result");
-                    std::this_thread::sleep_for(10ms);
+                    if (!wait && retries-- == 0) throw Error("job logs busy; retry result");
+                    std::this_thread::sleep_for(delay);
+                    if (wait) delay = std::min(delay * 2, 1000ms);
                 }
                 const auto saved = metadata(dir);
                 if (saved.value("logs_pruned", false)) throw Error("job logs were pruned");
@@ -1103,7 +1111,7 @@ int command(const std::string &action, Args args) {
         m["manual"] = true;
         finish(dir, m, outcome);
     }
-    return report(dir, m, machine, action == "logs", true, tail, strict);
+    return report(dir, m, machine, action, tail, strict);
 }
 } // namespace
 } // namespace sf

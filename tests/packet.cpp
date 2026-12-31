@@ -97,6 +97,40 @@ void check(const sf::Job& j, int code, const std::string& out, const std::string
     }
 }
 
+// Stop at Popen before a child can write into its own stdin pipe. The
+// separate round-trip exercises the real child under output pressure.
+void check_stdin_at_spawn(const sf::Job& j) {
+    sf::Proc p;
+    p.timeout = 5;
+    p.args = {"python3", "-I", "-c", R"py(
+import os, subprocess, sys
+readers = set()
+def track_pipe(create=os.pipe):
+    r, w = create()
+    readers.add(r)
+    return r, w
+
+def probe(*args, stdin, **kwargs):
+    expected = sys.stdin.buffer.read()
+    if 0 < len(expected) <= 512:
+        fd = stdin if isinstance(stdin, int) else stdin.fileno()
+        assert fd in readers
+        os.set_blocking(fd, False)
+        assert os.read(fd, 513) == expected
+        assert os.read(fd, 1) == b""
+    else:
+        assert stdin == (subprocess.PIPE if expected else subprocess.DEVNULL)
+    print("ready")
+    raise SystemExit
+
+os.pipe = track_pipe
+subprocess.Popen = probe
+)py" + sf::python_source(j)};
+    const auto result = sf::execute(p, *j.stdin_body);
+    if (result.code != 0 || result.timed_out || result.out != "ready\n" || !result.err.empty())
+        throw std::runtime_error(j.id + " unexpected stdin at spawn\n" + result.err);
+}
+
 void check_claude_packet() {
     TempDir temp;
     sf::Job j;
@@ -367,8 +401,7 @@ sys.stderr.buffer.write(down[:211])
     for (int n : {0, 1, 511, 512, 513}) {
         duplex.id = "stdin-" + std::to_string(n);
         duplex.stdin_body = std::make_shared<const std::string>(out.substr(0, n));
-        const auto multiplex = sf::python_source(duplex).find("select.PIPE_BUF") != std::string::npos;
-        if (multiplex != (n > 512)) throw std::runtime_error(duplex.id + " used the wrong pipe loop");
+        check_stdin_at_spawn(duplex);
         check(duplex, 0, out + sf::sha256(*duplex.stdin_body) + "\n", err);
     }
 

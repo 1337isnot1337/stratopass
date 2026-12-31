@@ -133,7 +133,25 @@ with tempfile.TemporaryDirectory() as tmp, ExitStack() as lock:
     assert (target / "artifact").read_bytes() == b"keep"
     assert (target / "receipt.json").read_bytes() == b"{}"
     assert prune("--apply") == dict(preview, dry_run=False, jobs=0, files=0, bytes=0)
-    lock.close()
+    # Simulate a worker paused after publishing success but before unlocking.
+    held_id = lock_path.parent.name
+    assert json.loads(cli("status", held_id, "--json").stdout)["state"] == "done"
+    assert "busy" in cli("result", held_id, expected=125).stderr
+    with subprocess.Popen([binary, "wait", held_id], env=env, cwd=tmp, text=True,
+                          stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as waiter:
+        try:
+            try:
+                waiter.wait(timeout=0.5)
+            except subprocess.TimeoutExpired:
+                pass
+            else:
+                raise AssertionError(("wait returned before unlock", waiter.communicate()))
+            lock.close()
+            assert waiter.communicate(timeout=5) == ("out", "err")
+            assert waiter.returncode == 0
+        finally:
+            if waiter.poll() is None:
+                waiter.kill()
     assert snapshot() == original
     assert not cli("result", silent.name).stdout
     # Prove the lock alone kept this otherwise eligible job out of the scan.

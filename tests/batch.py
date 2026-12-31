@@ -197,6 +197,13 @@ source.write_text("exit 99")
         body = f'[ "$#" -eq 0 ] || exec "$@"\nexit 0\n#{i}'
         large.write_bytes(body.encode().ljust(1024 * 1024))
         rows.append([*script_row, large.name])
+    # Spilling the fifth script would replace its ambiguous name before parsing.
+    (root / "--dry-run").write_text("exit 0\n")
+    manifest.write_text(json.dumps([*rows, [*script_row, "--dry-run"]]))
+    result = batch("--jobs", "1")
+    assert result.returncode == 125 and "batch entry 5" in result.stderr, result
+    assert not any(staging.iterdir())
+
     rows.insert(0, [*rows[0], "--", sys.executable, "-I", "-c", inspect, script.name])
     script.write_text('exit "$1"\n')
     manifest.write_text(json.dumps([*rows, [*script_row, script.name, "--", "17"]]))

@@ -32,7 +32,7 @@ if ((Get-FileHash -Algorithm SHA256 .\install.ps1).Hash -ne $expected) { throw '
 & .\install.ps1
 ```
 
-The installer verifies the archive and version. Remove only your temporary files. Use the verified path even if PATH points elsewhere.
+The installer verifies the archive and version. Remove only your temporary files. Return to your project for relative paths. Store the verified absolute path in `exe`. Replace `stratopass` below with `"$exe"` in Bash or `& $exe` in PowerShell, even if PATH points elsewhere.
 
 ## Select one authorized target
 
@@ -64,7 +64,7 @@ Send a Python 3 script and up to 1 MiB of input. Put script arguments after `--`
 stratopass run --account NAME --python analyze.py --stdin records.csv -- summary
 ```
 
-Use `--script FILE` for shell. Omit `--stdin FILE` for EOF. Use `-` for piped source or data, never both. Source and data go to the provider. `codex-agent` includes both in its prompt. SSH needs remote Python 3 for `--stdin` or `--capture N` (last N bytes per stream).
+Use `--script FILE` for shell. Omit `--stdin FILE` for EOF. Use `-` for piped source or data, never both. Use files if your shell reads commands from stdin. For binary data in PowerShell use `--stdin FILE`. Source and data go to the provider. `codex-agent` includes both in its prompt. SSH needs remote Python 3 for `--stdin` or `--capture N` (last N bytes per stream).
 
 For long jobs use `submit` then `stratopass wait ID --brief` once. Keep the client online. With `status`, `wait` or `result`, `--brief` prints state, exit and any dropped byte counts. Use `wait ID --tail 512` for saved tails or `result ID --require-complete` for complete logs.
 

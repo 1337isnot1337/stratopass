@@ -115,6 +115,9 @@ try {
         throw "Unexpected installed version. Got $reported"
     }
 
+    & python.exe -I (Join-Path $PSScriptRoot 'fixtures/installed_smoke.py') $exe
+    if ($LASTEXITCODE -ne 0) { throw 'Installed setup check failed' }
+
     [IO.File]::WriteAllText($exe, 'unrelated executable')
     Invoke-InstallCheck $prefix 'Refusing to replace'
     if ([IO.File]::ReadAllText($exe) -cne 'unrelated executable') { throw 'Existing file was changed' }

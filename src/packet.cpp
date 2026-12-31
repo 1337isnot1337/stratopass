@@ -134,12 +134,14 @@ del body
         }
     }
     const bool feed = j.stdin_body && !j.stdin_body->empty();
-    // A fresh blocking pipe can accept the POSIX minimum PIPE_BUF before
-    // either output is drained. Use the original size, even for zlib data.
+    // Fill and close an empty pipe before spawning the reader. One write up
+    // to the POSIX minimum PIPE_BUF fits even if the child never reads stdin.
     const bool small_stdin = readable && feed && j.stdin_body->size() <= 512;
     const bool multiplex = feed && !small_stdin;
-    if (small_stdin) source += "data=" + decoded_bytes(*j.stdin_body) + "\n";
-    else if (multiplex) source += "data=memoryview(" + decoded_bytes(*j.stdin_body) + ")\n";
+    if (small_stdin)
+        source += "rd,w=os.pipe()\nos.write(w," + decoded_bytes(*j.stdin_body) + ")\nos.close(w)\n";
+    else if (multiplex)
+        source += "data=memoryview(" + decoded_bytes(*j.stdin_body) + ")\n";
     source += "end=now()+" + std::to_string(j.timeout) + "\n";
     const auto cwd = j.cwd.empty() ? std::string{} : ",cwd=b.b64decode('" + b64_encode(j.cwd) + "')";
     // Don't reap the leader while a descendant can still hold either pipe.
@@ -168,7 +170,7 @@ del body
     source += "try: p=sp.Popen(";
     source += args;
     source += ",stdin=";
-    source += feed ? "-1" : "sp.DEVNULL";
+    source += small_stdin ? "rd" : multiplex ? "-1" : "sp.DEVNULL";
     source += ",stdout=-1,stderr=-1,start_new_session=True" + cwd + pass + R"py()
 except OSError as e:
 )py";
@@ -178,16 +180,6 @@ else:
  q={p.stdout:0,p.stderr:1}
  try:
 )py";
-    if (small_stdin) {
-        // Close stdin before draining. A child may close its end before
-        // either the buffered write or the implicit flush on close.
-        source += R"py(  try:
-   with p.stdin as f:
-    if now()>=end: raise TimeoutError
-    f.write(data)
-  except BrokenPipeError: pass
-)py";
-    }
     source += multiplex ? "  w=[p.stdin]\n  while q or (w and p.poll() is None):\n" : "  while q:\n";
     source += R"py(   t=end-now()
    if t<=0: raise TimeoutError
@@ -215,7 +207,9 @@ else:
    try: os.killpg(p.pid,9)
    except ProcessLookupError: p.kill()
    p.wait()
-r=dict(job=)py" + json(j.id).dump() + ",exit=rc if rc>=0 else 128-rc";
+)py";
+    if (small_stdin) source += "finally: os.close(rd)\n";
+    source += "r=dict(job=" + json(j.id).dump() + ",exit=rc if rc>=0 else 128-rc";
     source += counts_only ? ",o='',od=s[0],e='',ed=s[1])\n" : ")\n";
     // Compact receipts bind both streams, counts, job and exit together.
     // Dict insertion order here is also the digest order in receipt.cpp.

@@ -51,7 +51,7 @@ echo "$?"
 
 The second program prints `hello` and exits with status 7. StratoPass passes each argument literally. Use a shell explicitly for pipelines and redirects.
 
-For `run` and `submit`, `--dry-run` and `--json` are switches before the program separator (`--`). After the separator they pass through as program arguments. For batches, put these switches after the manifest filename. Prefix filenames that match switches with `./`, as in `./--dry-run`.
+For `run` and `submit`, put `--dry-run` and `--json` before the program separator (`--`). After the separator they pass through as program arguments. For batches, put these switches after the manifest filename. Use `./--dry-run` for a file or directory named `--dry-run` so the CLI can distinguish the path from a preview request.
 
 ## Choose where a program runs
 

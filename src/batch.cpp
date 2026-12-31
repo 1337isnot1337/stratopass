@@ -95,13 +95,11 @@ struct Workers {
     }
 };
 
-bool batch_switch(const std::string &arg) { return arg == "--dry-run" || arg == "--json"; }
-
 int run_rows(json::array_t &rows, const BatchRun &run, bool dry, size_t jobs);
 } // namespace
 
 int batch(const Args &args, const BatchRun &run) {
-    if (args.empty() || batch_switch(args.front()) || args.front() == "--jobs")
+    if (args.empty() || args.front() == "--dry-run")
         throw std::invalid_argument("batch requires a JSON file");
     size_t jobs = 2;
     bool dry = false, as_json = false, have_jobs = false;
@@ -158,8 +156,9 @@ int run_rows(json::array_t &rows, const BatchRun &run, bool dry, size_t jobs) {
             // provider and numeric checks to the same parser as a direct run.
             std::string *script = nullptr;
             for (size_t i = 0; i < command.size() && command[i] != "--"; i += 2) {
-                if (batch_switch(command[i]) ||
-                    (i + 1 < command.size() && batch_switch(command[i + 1])))
+                // Staging can replace a script path before the run parser sees it.
+                if (command[i] == "--dry-run" || command[i] == "--json" ||
+                    (i + 1 < command.size() && command[i + 1] == "--dry-run"))
                     throw std::invalid_argument("use --dry-run and --json on batch only");
                 const bool script_option = command[i] == "--script" || command[i] == "--python";
                 if (script_option && script)

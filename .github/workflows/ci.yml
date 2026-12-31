@@ -31,14 +31,28 @@ jobs:
           persist-credentials: false
       - name: Linux dependencies
         if: runner.os == 'Linux'
+        timeout-minutes: 5
         run: |
-          sudo apt-get update
-          sudo apt-get install -y time cmake g++-12 libssl-dev zlib1g-dev nlohmann-json3-dev git openssh-client tmux python3
-          if [ "${{ matrix.target }}" = sanitizers ]; then sudo apt-get install -y clang libclang-rt-dev; fi
+          # Use the hosted image's Ubuntu mirror only. Unrelated vendor
+          # repositories can otherwise stall every native Linux build.
+          sources=/etc/apt/sources.list.d/ubuntu.sources
+          [[ -s "$sources" ]] || sources=/etc/apt/sources.list
+          apt=(sudo apt-get -o Dir::Etc::sourcelist="$sources" -o Dir::Etc::sourceparts=-
+               -o Acquire::Retries=2 -o Acquire::Languages=none
+               -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15)
+          packages=(time cmake libssl-dev zlib1g-dev nlohmann-json3-dev git openssh-client tmux python3)
+          if [[ "${{ matrix.target }}" == sanitizers ]]; then
+            packages+=(clang libclang-rt-dev)
+          else
+            packages+=(g++-12 libdigest-sha-perl)
+          fi
+          "${apt[@]}" update
+          "${apt[@]}" install -y --no-install-recommends --no-upgrade "${packages[@]}"
       - name: macOS dependencies
         if: runner.os == 'macOS'
         env:
           HOMEBREW_NO_AUTO_UPDATE: 1
+          HOMEBREW_NO_INSTALL_CLEANUP: 1
         run: |
           brew install nlohmann-json
           # Only fake SSH targets run the remote deadline wrapper locally.
@@ -83,7 +97,8 @@ jobs:
           bash tests/install.sh "$PWD/stage/bin/stratopass"
           tar -C stage -czf "stratopass-$TARGET.tar.gz" bin share
           shasum -a 256 "stratopass-$TARGET.tar.gz" > SHA256SUMS
-          bash scripts/install.sh --from "$PWD" --prefix "$RUNNER_TEMP/verified"
+          bash scripts/install.sh --from "$PWD" --prefix "$RUNNER_TEMP/verified install"
+          python3 -I tests/fixtures/installed_smoke.py "$RUNNER_TEMP/verified install/bin/stratopass"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: matrix.target != 'sanitizers' && github.event_name == 'push'
         with:
