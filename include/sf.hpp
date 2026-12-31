@@ -21,6 +21,7 @@ struct Job {
     bool capture = false;
     Args argv;
     int timeout = 900;
+    int wait_slot = 0;
     int tail = 4096;
     fs::path dir;
     Script script_body; // A non-null snapshot can contain an empty script.

@@ -1,7 +1,11 @@
 """Offline POSIX checks for quota decisions before account dispatch."""
+from contextlib import ExitStack
+import ctypes
 import fcntl
 import json
+import os
 from pathlib import Path
+import select
 import subprocess
 import sys
 import tempfile
@@ -123,6 +127,73 @@ printf dispatched
         fcntl.flock(slot, fcntl.LOCK_EX | fcntl.LOCK_NB)
         check({"edge": ready}, "busy", locked=True)
     check({"edge": ready})
+
+    # Watch the private lock directory before launch so even a fast first
+    # attempt is observable. kqueue on BSD/macOS, inotify on Linux.
+    def watch_locks(stack):
+        if hasattr(select, "kqueue"):
+            fd = os.open(locks, os.O_RDONLY)
+            stack.callback(os.close, fd)
+            queue = select.kqueue()
+            stack.callback(queue.close)
+            change = select.kevent(fd, filter=select.KQ_FILTER_VNODE, flags=select.KQ_EV_ADD,
+                                   fflags=select.KQ_NOTE_WRITE)
+            queue.control([change], 0)
+            return queue
+        libc = ctypes.CDLL(None)
+        fd = libc.inotify_init1(os.O_CLOEXEC)
+        assert fd >= 0
+        stack.callback(os.close, fd)
+        watch = libc.inotify_add_watch(fd, os.fsencode(locks), 0x100)  # IN_CREATE
+        assert watch >= 0
+        return fd
+
+    def queued(calls, *, edit=None, row=ready, error=0):
+        trace.write_text("")
+        allowed = calls == "QS"
+        set_reply({"edge": dict(ready, age_s=901) if allowed else ready})
+        shared = locks / "edge.lock"
+        shared.unlink()
+        identity_lock, = locks.glob(".pin-*.lock")
+        with ExitStack() as held:
+            slot = held.enter_context(identity_lock.open("r+b"))
+            fcntl.flock(slot, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            watch = watch_locks(held)
+            args = [cli, *run, "--wait-slot", "10", *command]
+            with subprocess.Popen(args, cwd=root, env=env, stdin=subprocess.DEVNULL,
+                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE) as worker:
+                try:
+                    # The worker creates the shared alias while holding its local
+                    # alias. Acquiring the latter proves it dropped the partial claim.
+                    events, _, _ = select.select([watch, worker.stdout], [], [], 5)
+                    assert events == [watch] and shared.exists(), "no contended slot attempt"
+                    local = held.enter_context((root / ".slots" / "edge.lock").open("r+b"))
+                    fcntl.flock(local, fcntl.LOCK_EX)
+                    assert trace.read_bytes() == b""
+                    if edit:
+                        registry = json.loads(pinned)
+                        registry["accounts"]["edge"].update(edit)
+                        config.write_text(json.dumps(registry))
+                    set_reply({"edge": row}, error)
+                    held.close()
+                    out, err = worker.communicate(timeout=15)
+                finally:
+                    if worker.returncode is None:
+                        worker.kill()
+        config.write_bytes(pinned)
+        job = json.loads(out)
+        assert trace.read_text() == calls and not err, job
+        assert worker.returncode == (0 if allowed else 125), job
+        expected = ("done", 0) if allowed else ("blocked", None)
+        assert (job["state"], job["exit"]) == expected and job["account"] == "edge", job
+        assert ("started_ms" in job) == allowed and "slot busy" not in job.get("message", ""), job
+
+    queued("", edit={"workspace": "new-host"})
+    queued("", edit={"disabled": True})
+    queued("Q", row=dict(ready, age_s=901))
+    queued("Q", row=dict(ready, busy=True))
+    queued("Q", error=17)
+    queued("QS")
 
     invoke("list", "--json")
     for meta in state.rglob("meta.json"):

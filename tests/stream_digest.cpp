@@ -29,6 +29,17 @@ int main() try {
     const std::string_view bytes(data);
     const auto expected = sf::sha256(bytes);
 
+    // A snapshot must preserve even a partial block for subsequent updates.
+    sf::StreamDigest prefix;
+    prefix.update(bytes.substr(0, 65537));
+    const auto first = sf::sha256(bytes.substr(0, 65537));
+    if (prefix.snapshot() != first || prefix.snapshot() != first)
+        throw std::runtime_error("incorrect repeated prefix digest");
+    prefix.update(bytes.substr(65537));
+    if (prefix.snapshot() != expected || prefix.finish() != expected)
+        throw std::runtime_error("snapshot changed the running digest");
+    expect_closed([&] { prefix.snapshot(); }, "accepted a snapshot after finish");
+
     // Keep a second context open while finishing the fragmented streams.
     sf::StreamDigest whole;
     whole.update(bytes);

@@ -24,6 +24,7 @@ with tempfile.TemporaryDirectory(prefix="stratopass accounts ") as tmp:
         result = subprocess.run([cli, *args], cwd=root, env=env, stdin=subprocess.DEVNULL,
                                 capture_output=True, timeout=10)
         assert result.returncode == code, result
+        assert b"private-canary" not in result.stdout + result.stderr, result
         return result.stdout
 
     def inventory(**expected):
@@ -49,6 +50,49 @@ with tempfile.TemporaryDirectory(prefix="stratopass accounts ") as tmp:
     selected = ["run", "--account", "builder"]
     for option, value in (("--provider", "ssh"), ("--profile", "ci"), ("-w", "other-host")):
         invoke(*selected, option, value, *dry, code=125)
+
+    for action in ("run", "submit"):
+        for value in ("-1", "86401", "1.5", "abc"):
+            invoke(action, "--account", "builder", "--wait-slot", value, *dry, code=125)
+        for value in (0, 86400):
+            plan = json.loads(invoke(action, "--account", "builder", "--wait-slot", str(value), *dry))
+            assert plan.get("wait_slot", 0) == value and plan["state"] == "planned", plan
+        invoke(action, "--profile", "ci", "--wait-slot", "1", *dry, code=125)
+
+    manifest = root / "batch.json"
+    row = ["--account", "builder", "--wait-slot", "30", "--", "probe"]
+    manifest.write_text(json.dumps([row, row]), encoding="utf-8")
+    plans = json.loads(invoke("batch", manifest, "--dry-run", "--json"))
+    assert [plan["wait_slot"] for plan in plans] == [30, 30], plans
+    manifest.write_text(json.dumps([row, [*row[:3], "86401", *row[4:]]]), encoding="utf-8")
+    invoke("batch", manifest, "--dry-run", code=125)
+
+    # Filesystem exceptions include paths. Cover direct and batch preflight,
+    # then a failure after batch preflight but before claiming an account.
+    options = ["--account", "builder", "--wait-slot", "1"]
+    script = [*options, "--script", "private-canary.sh"]
+    manifest.write_text(json.dumps([script]), encoding="utf-8")
+    invoke("run", "--dry-run", *script, code=125)
+    invoke("batch", manifest, "--dry-run", code=125)
+    invoke("batch", manifest, "private-canary", code=125)
+
+    bad = root / "private-canary"
+    bad.touch()
+    env["STRATO_STATE"] = str(bad)
+    invoke("health", "--brief", code=125)
+    invoke("status", "0" * 16, "--brief", code=125)
+    manifest.write_text(json.dumps([[*options, "--", "private-canary"]]), encoding="utf-8")
+    [failure] = json.loads(invoke("batch", manifest, code=125))
+    assert failure["state"] == "unknown" and failure["exit"] is None, failure
+    env["STRATO_STATE"] = str(state)
+
+    if os.name != "nt":
+        link = root / "private-canary.json"
+        link.symlink_to(accounts)
+        env["STRATO_ACCOUNTS"] = str(link)
+        invoke("accounts", "--brief", code=125)
+        invoke("run", *options, *dry, code=125)
+        env["STRATO_ACCOUNTS"] = str(accounts)
 
     invoke("accounts", "disable", "builder")
     inventory(builder="disabled", spare="unavailable")

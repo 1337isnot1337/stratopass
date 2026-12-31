@@ -116,7 +116,7 @@ int batch(const Args &args, const BatchRun &run) {
             if (ec != std::errc{} || ptr != end || jobs < 1 || jobs > 10)
                 throw std::invalid_argument("--jobs must be an integer from 1 to 10");
         } else
-            throw std::invalid_argument("invalid batch option: " + args[i]);
+            throw std::invalid_argument("invalid batch option");
     }
 
     // Finish the workers and remove staged scripts before writing to a possibly closed pipe.
@@ -180,6 +180,8 @@ int run_rows(json::array_t &rows, const BatchRun &run, bool dry, size_t jobs) {
                 if (codes[index] != 0) throw std::invalid_argument("preflight failed");
                 row = nullptr;
             }
+        } catch (const fs::filesystem_error &) {
+            throw std::invalid_argument("batch entry " + std::to_string(index + 1) + ": file access failed");
         } catch (const std::exception &e) {
             throw std::invalid_argument("batch entry " + std::to_string(index + 1) + ": " + e.what());
         } catch (...) {
@@ -193,6 +195,9 @@ int run_rows(json::array_t &rows, const BatchRun &run, bool dry, size_t jobs) {
             // Release finished commands without waiting for the slowest row.
             const auto command = std::move(commands[i]);
             codes[i] = run(command, false, rows[i], revisions[i], std::move(bodies[i]));
+        } catch (const fs::filesystem_error &) {
+            codes[i] = 125;
+            rows[i] = unknown("file access failed");
         } catch (const std::exception &e) {
             codes[i] = 125;
             rows[i] = unknown(e.what());

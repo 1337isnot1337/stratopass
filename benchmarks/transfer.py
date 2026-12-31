@@ -2,6 +2,7 @@
 
 Both binaries send the same request. The receiver returns the bare digest to
 v0.3.1 and prefixes it with "OK " for the candidate in either target mode.
+Use --framed-baseline to compare two builds that both require the prefix.
 
 Wall time and user plus system CPU time include the streaming Python receiver.
 Before acknowledging the push, the receiver samples the native CLI's VmHWM
@@ -111,7 +112,7 @@ def sample(binary, root, expected, role, account=False):
     return elapsed, int(rss), cpu, None if rchar == "-" else int(rchar)
 
 
-def compare(baseline, candidate, account=False):
+def compare(baseline, candidate, account=False, framed_baseline=False):
     paths = {"baseline": baseline, "candidate": candidate}
     modes = {"baseline": "workspace", "candidate": "account" if account else "workspace"}
     runs = {name: [] for name in paths}
@@ -125,7 +126,9 @@ def compare(baseline, candidate, account=False):
                            capture_output=True, timeout=10, check=True)
         for trial in range(SAMPLES + 1):
             for name in (reversed(paths) if trial % 2 else paths):
-                result = sample(paths[name], root, expected, name, account=modes[name] == "account")
+                # The fixture role selects only the acknowledgement format.
+                role = "candidate" if framed_baseline else name
+                result = sample(paths[name], root, expected, role, account=modes[name] == "account")
                 if trial:
                     runs[name].append(result)
     report = dict(operation="push", transport="mock_ssh", samples=SAMPLES, file_bytes=SIZE)
@@ -141,7 +144,7 @@ def compare(baseline, candidate, account=False):
 class Parser(argparse.ArgumentParser):
     def error(self, message):
         # The default diagnostic echoes unrecognized arguments, including paths.
-        self.exit(2, "Expected transfer.py BASELINE CANDIDATE [--account]\n")
+        self.exit(2, "Expected transfer.py BASELINE CANDIDATE [--account] [--framed-baseline]\n")
 
 
 if __name__ == "__main__":
@@ -149,11 +152,13 @@ if __name__ == "__main__":
     parser.add_argument("baseline", type=Path)
     parser.add_argument("candidate", type=Path)
     parser.add_argument("--account", action="store_true", help="push via a temporary account on the candidate")
+    parser.add_argument("--framed-baseline", action="store_true", help="return OK plus the digest to both builds")
     args = parser.parse_args()
     if sys.platform != "linux":
         parser.exit(2, "Linux with procfs is required\n")
     try:
-        report = compare(args.baseline.resolve(strict=True), args.candidate.resolve(strict=True), args.account)
+        report = compare(args.baseline.resolve(strict=True), args.candidate.resolve(strict=True),
+                         args.account, args.framed_baseline)
     except (OSError, RuntimeError, ValueError, subprocess.SubprocessError):
         sys.exit("Transfer benchmark failed")
     print(json.dumps(report, separators=(",", ":")))

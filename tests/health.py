@@ -330,3 +330,46 @@ with tempfile.TemporaryDirectory() as tmp:
     assert [row.get("reason") for row in recent] == [None, None] + ["receipt_unconfirmed"] * len(messages)
     assert all(row["kind"] == "unknown" and row["exit"] is None for row in recent[1:])
     check_brief(receipts, "--brief")
+
+    # Count only confirmed account contention. The older generic error also covered quota failures.
+    store = Path(tmp) / "slots"
+    env["STRATO_STATE"] = str(store)
+    health("--json")
+    busy = "account slot busy"
+    record(1, "blocked", 1, message=busy + " canary")
+    record(2, "blocked", 2, account="other",
+           message="account unavailable, changed or busy; check stratopass accounts --brief")
+    record(3, "unknown", 3, message=busy)
+    record(4, "blocked", 4, message=busy, account="canary@example.org")
+    record(5, "blocked", 5, message=busy, provider="local")
+    record(6, "blocked", 6, message=busy, exit=125)
+    record(7, "blocked", 7, message=busy, account=None)
+    record(8, "blocked", 8, message=busy, provider="canary")
+    record(9, "blocked", 9, message=[busy])
+    record(10, "blocked", 90000, message=busy, exit=None)
+    other = json.loads(health("--json"))
+    assert set(other) == set(empty) and other["reason_counts"] == empty["reason_counts"]
+    assert "slot_busy" not in health()
+
+    record(11, "blocked", 0, message=busy, exit=None)
+    record(12, "blocked", 3600, message=busy, exit=None)
+    record(13, "blocked", 3601, message=busy, exit=None, provider="codex", account="lab")
+    raw, text = health("--json"), health()
+    slots = json.loads(raw)
+    assert slots["reason_counts"] == dict(empty["reason_counts"], account_slot_busy=3)
+    assert slots["account_slot_busy_counts"] == {"build-1": 2, "lab": 1}
+    assert slots["overall"]["blocked"] == 11 and slots["recent_failures_truncated"]
+    for summary in (slots["overall"], *slots["accounts"].values(), *slots["providers"].values()):
+        assert set(summary) == set(empty["overall"]), summary
+    recent = slots["recent_failures"]
+    assert [row.get("reason") for row in recent] == ["account_slot_busy"] + [None] * 9
+    assert recent[0]["kind"] == "blocked" and busy not in raw + text
+    assert text.count("reason=account_slot_busy") == 1
+    assert "slot_busy=0" not in text
+    for name, count in slots["account_slot_busy_counts"].items():
+        assert any(line.startswith(f"account={name} ") and f"slot_busy={count}" in line.split()
+                   for line in text.splitlines()), text
+    check_brief(slots, "--brief")
+    short = json.loads(health("--json", "--since", "600"))
+    assert short["account_slot_busy_counts"] == {"build-1": 1}
+    assert short["reason_counts"]["account_slot_busy"] == 1

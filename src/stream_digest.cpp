@@ -20,6 +20,7 @@ struct StreamDigest::Impl {
     EVP_MD_CTX* ctx = EVP_MD_CTX_new();
     ~Impl() { EVP_MD_CTX_free(ctx); }
 #endif
+    std::string finish();
 };
 
 StreamDigest::StreamDigest() : impl(std::make_unique<Impl>()) {
@@ -54,15 +55,31 @@ void StreamDigest::update(std::string_view bytes) {
     }
 }
 
+std::string StreamDigest::snapshot() const {
+    if (!impl) throw std::logic_error("SHA-256 context is closed");
+    Impl copy;
+#ifdef _WIN32
+    const bool ok = BCryptDuplicateHash(impl->ctx, &copy.ctx, nullptr, 0, 0) >= 0;
+#else
+    const bool ok = copy.ctx && EVP_MD_CTX_copy_ex(copy.ctx, impl->ctx) == 1;
+#endif
+    if (!ok) throw std::runtime_error("SHA-256 context copy failed");
+    return copy.finish();
+}
+
 std::string StreamDigest::finish() {
     if (!impl) throw std::logic_error("SHA-256 context is closed");
     auto state = std::move(impl);
+    return state->finish();
+}
+
+std::string StreamDigest::Impl::finish() {
     std::array<unsigned char, 32> digest;
 #ifdef _WIN32
-    const bool ok = BCryptFinishHash(state->ctx, digest.data(), static_cast<ULONG>(digest.size()), 0) >= 0;
+    const bool ok = BCryptFinishHash(ctx, digest.data(), static_cast<ULONG>(digest.size()), 0) >= 0;
 #else
     unsigned int length = 0;
-    const bool ok = EVP_DigestFinal_ex(state->ctx, digest.data(), &length) == 1 && length == digest.size();
+    const bool ok = EVP_DigestFinal_ex(ctx, digest.data(), &length) == 1 && length == digest.size();
 #endif
     if (!ok) throw std::runtime_error("SHA-256 finalization failed");
 

@@ -72,6 +72,15 @@ function __stratopass_options
                 set -a used workspace
             case --bin
                 set -a used bin
+            case --script --python --stdin
+                if test "$words[1]" = --stdin
+                    set -a used stdin
+                else
+                    set -a used source
+                end
+                test "$words[2]" = -; and set -a used pipe
+            case --wait-slot
+                set -a used wait-slot selector
             case --env
                 set -a used env
             case --capture
@@ -88,7 +97,7 @@ function __stratopass_options
         case account
             test -z "$provider"; and not contains -- workspace $used
         case workspace
-            not contains -- env $used; and not contains -- "$provider" --account colab codex-agent claude local
+            not contains -- wait-slot $used; and not contains -- env $used; and not contains -- "$provider" --account colab codex-agent claude local
         case env
             test "$provider" = codex-agent
         case capture
@@ -96,7 +105,11 @@ function __stratopass_options
             not contains -- tail $used; and not contains -- env $used; and contains -- "$provider" '' codex ssh
         case tail
             not contains -- capture $used
-        case bin
+        case wait-slot
+            not contains -- workspace $used; and contains -- "$provider" '' --account
+        case pipe
+            echo -
+        case bin source stdin
             return 0
         case providers
             if contains -- env $used
@@ -124,7 +137,11 @@ complete -c stratopass -n "$run; and __stratopass_options capture" -l capture -x
 complete -c stratopass -n "$run" -l timeout -x -d 'Timeout in seconds'
 complete -c stratopass -n "$run; and __stratopass_options tail" -l tail -x -d 'Bytes to retain per output stream'
 complete -c stratopass -n "$run" -l cwd -x -a '(__fish_complete_directories)' -d 'Working directory'
-complete -c stratopass -n "$run" -l script -rF -d 'Local script file or - for stdin'
+complete -c stratopass -n "$run; and __stratopass_options wait-slot" -l wait-slot -x -d 'Seconds to wait for an account slot'
+set -l source_file "$run; and __stratopass_options source"
+complete -c stratopass -n "$source_file" -l script -rF -a '(__stratopass_options pipe)' -d 'Shell script file or - for stdin'
+complete -c stratopass -n "$source_file" -l python -rF -a '(__stratopass_options pipe)' -d 'Python 3 script file or - for stdin'
+complete -c stratopass -n "$run; and __stratopass_options stdin" -l stdin -rF -a '(__stratopass_options pipe)' -d 'Binary input file or - for stdin'
 complete -c stratopass -n "$run" -a -- -d 'Pass the program and arguments'
 complete -c stratopass -n '__stratopass_command run submit stats doctor' -l json -d 'Print JSON'
 complete -c stratopass -n "$run" -l dry-run -d 'Validate without running'
@@ -178,7 +195,9 @@ complete -c stratopass -n "$job; and test (count (commandline -opc)) -eq 2" -a '
 complete -c stratopass -n '__stratopass_command collect; and test (count (commandline -opc)) -eq 3' -F -a '-' -d 'Read receipt from standard input'
 complete -c stratopass -n '__stratopass_command collect; and test (count (commandline -opc)) -eq 4' -l json -d 'Print JSON'
 complete -c stratopass -n '__stratopass_command status cancel; and test (count (commandline -opc)) -eq 3' -l json -d 'Print JSON'
-set -l logs "__stratopass_command logs wait result; and test (count (commandline -opc)) -eq 3; and string match -qr '^[0-9a-f]{16}\$' -- (commandline -opc)[3]"
+set -l after_id "test (count (commandline -opc)) -eq 3; and string match -qr '^[0-9a-f]{16}\$' -- (commandline -opc)[3]"
+complete -c stratopass -n "__stratopass_command status wait result; and $after_id" -l brief -d 'Print job state and exit code without logs'
+set -l logs "__stratopass_command logs wait result; and $after_id"
 complete -c stratopass -n "$logs" -l json -d 'Print JSON'
 complete -c stratopass -n "$logs; and __stratopass_command result" -l require-complete -d 'Reject incomplete saved output'
 complete -c stratopass -n "$logs" -l tail -x -d 'Replay the last N bytes of each stream (0 to 1048576)'
@@ -186,7 +205,7 @@ complete -c stratopass -n "$logs" -l tail -x -d 'Replay the last N bytes of each
 # Avoid invoking completions for the wrapped program, which may query a provider.
 function __stratopass_program
     set -l words (commandline -opc)
-    if test (contains -i -- -- $words) -eq (count $words); and not contains -- --script $words
+    if test (contains -i -- -- $words) -eq (count $words); and __stratopass_options source
         __fish_complete_command
     end
 end

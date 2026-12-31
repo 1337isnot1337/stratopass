@@ -80,6 +80,7 @@ constexpr auto usage = R"(StratoPass 0.3.6  |  Run programs on cloud workspaces 
   -w, --workspace ID  SSH alias, Dock portal, Raft box, Gemini remote conversation
                       UUID, or existing Colab session for colab-ssh
   --account NAME      use one registered remote account
+  --wait-slot SEC     wait for that account's local lock, 0..86400 (default 0)
   --env ID            select a saved environment for codex-agent
   --capture BYTES     retain only each stream's suffix on SSH (needs Python 3)
   --profile NAME      load a remote profile from stratopass/config.json
@@ -240,7 +241,8 @@ Request parse(const Args &args, json *preflight = nullptr, Script body = {},
     std::map<std::string, std::string> options;
     const std::set<std::string> allowed{"--account",  "--env",       "--capture", "--profile",
                                         "--provider", "--workspace", "--timeout", "--tail",
-                                        "--script",   "--python",    "--cwd",     "--stdin"};
+                                        "--script",   "--python",    "--cwd",     "--stdin",
+                                        "--wait-slot"};
     auto it = args.begin();
     for (; it != args.end() && *it != "--"; ++it) {
         auto key = *it == "-w" ? "--workspace" : *it;
@@ -296,6 +298,10 @@ Request parse(const Args &args, json *preflight = nullptr, Script body = {},
         j.tail = number(options.at("--capture"), 0, 1048576);
     }
     if (options.contains("--cwd")) j.cwd = options.at("--cwd");
+    if (options.contains("--wait-slot")) {
+        if (j.account.empty()) throw Error("--wait-slot requires --account");
+        j.wait_slot = number(options.at("--wait-slot"), 0, 86400);
+    }
     if (options.contains("--timeout")) j.timeout = number(options.at("--timeout"), 1, 86400);
     if (options.contains("--tail")) j.tail = number(options.at("--tail"), 0, 1048576);
     j.python_script = options.contains("--python");
@@ -359,9 +365,13 @@ fs::path state_root() {
 }
 
 void private_dir(const fs::path &dir, bool create = false) {
-    if (create) fs::create_directories(dir);
     struct stat s{};
-    if (::lstat(dir.c_str(), &s) || !S_ISDIR(s.st_mode) || s.st_uid != ::geteuid() || (s.st_mode & 0077))
+    int rc = ::lstat(dir.c_str(), &s);
+    if (rc < 0 && create && errno == ENOENT) {
+        fs::create_directories(dir);
+        rc = ::lstat(dir.c_str(), &s);
+    }
+    if (rc || !S_ISDIR(s.st_mode) || s.st_uid != ::geteuid() || (s.st_mode & 0077))
         throw Error("missing or unsafe state directory (must be owned by you and mode 0700)");
 }
 
@@ -726,10 +736,13 @@ void work(Job &j, json &m) {
     };
     Outcome o;
     std::unique_ptr<AccountSlot> slot;
+    bool busy = false;
     const auto cancel = j.dir / "cancel";
     if (!j.account.empty() && !fs::exists(cancel)) {
         try {
             slot = claim_account(j);
+        } catch (const AccountBusy &) {
+            busy = true;
         } catch (const std::exception &) {
             // An interrupted quota check cannot authorize dispatch.
         }
@@ -737,8 +750,10 @@ void work(Job &j, json &m) {
     try {
         if (fs::exists(cancel))
             o = {"cancelled", 130, {}};
+        else if (busy)
+            o = {"blocked", {}, "account slot busy"};
         else if (!j.account.empty() && !slot)
-            o = {"blocked", {}, "account unavailable, changed or busy; check stratopass accounts --brief"};
+            o = {"blocked", {}, "account unavailable or changed; check stratopass accounts --brief"};
         else if (j.provider != "local" && !executable(j.bin))
             o = {"blocked", {}, "provider executable is missing; run stratopass doctor"};
         else {
@@ -849,6 +864,7 @@ int worker(const Args &args) {
     j.cwd = request.at("cwd");
     j.workspace = request.at("workspace");
     j.timeout = m.at("timeout");
+    j.wait_slot = m.value("wait_slot", 0);
     j.tail = m.at("tail");
     if (m.at("script") == true) j.script = (j.dir / "script").string();
     work(j, m);
@@ -862,6 +878,7 @@ int start(Request r, bool submit, json *result = nullptr) {
               {"timeout", j.timeout},   {"tail", j.tail},        {"script", !j.script.empty()},
               {"argc", j.argv.size()},  {"state", "planned"},    {"exit", nullptr}};
     if (!j.account.empty()) m["account"] = j.account;
+    if (j.wait_slot) m["wait_slot"] = j.wait_slot;
     if (j.capture) m["capture"] = true;
     if (j.python_script) m["python_script"] = true;
     if (r.dry) {
@@ -1132,6 +1149,9 @@ int main(int argc, char **argv) {
     try {
         if (argc < 2) return sf::command("--help", {});
         return sf::command(argv[1], sf::Args(argv + 2, argv + argc));
+    } catch (const std::filesystem::filesystem_error &e) {
+        // what() can include private paths, even for metadata-only queries.
+        std::cerr << "stratopass: file access failed (" << e.code().message() << ")\n";
     } catch (const sf::json::exception &) {
         std::cerr << "stratopass: invalid JSON or metadata\n";
     } catch (const std::exception &e) {

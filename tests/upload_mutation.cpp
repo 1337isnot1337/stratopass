@@ -87,6 +87,13 @@ int main() try {
     };
 
     exercise("returned overwritten first byte", [&] { write_byte(path, 0); });
+    // The middle block must be checked before it is sent, even when the
+    // write leaves no size or timestamp change for the final check.
+    exercise("returned overwritten middle block", [&] {
+        const auto time = fs::last_write_time(path);
+        write_byte(path, max_chunk + 1);
+        fs::last_write_time(path, time);
+    }, true);
     exercise("returned overwritten final byte", [&] { write_byte(path, original.size() - 1); }, true);
     exercise("returned bytes after truncation", [&] { fs::resize_file(path, 0); }, true);
     exercise("returned appended data", [&] { write_byte(path, original.size()); }, true);

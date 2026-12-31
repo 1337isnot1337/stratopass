@@ -10,6 +10,7 @@ class StreamDigest {
     StreamDigest();
     ~StreamDigest();
     void update(std::string_view bytes);
+    std::string snapshot() const; // digest of the prefix, without closing the stream
     std::string finish(); // lowercase SHA-256, one call
 };
 

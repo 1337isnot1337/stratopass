@@ -76,3 +76,25 @@ with tempfile.TemporaryDirectory() as tmp:
         for action in ("result", "wait"):
             reject(action, directory.name)
             assert json.loads(cli(action, directory.name, "--json", code=125).stdout) == record
+
+    # Existing state directories must still pass the privacy checks.
+    for parent in (store, store / "jobs"):
+        parent.chmod(0o710)
+        try:
+            reject("status", directory.name, "--brief")
+        finally:
+            parent.chmod(0o700)
+
+    # A history scan would recover this abandoned job. Replaying either
+    # output stream would fail because its path is a directory.
+    sibling = store / "jobs" / "fedcba9876543210"
+    sibling.mkdir(mode=0o700)
+    record = json.dumps(dict(id=sibling.name, provider="local", state="running",
+                             exit=None, message="x" * 60000))
+    (sibling / "meta.json").write_text(record)
+    for stream in ("stdout", "stderr"):
+        (directory / stream).mkdir(mode=0o700)
+    saved("done", 0, b"done\t0\n")
+    saved("failed", 23, b"failed\t23\n")
+    assert (sibling / "meta.json").read_text() == record
+    assert not (sibling / "worker.lock").exists()

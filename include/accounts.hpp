@@ -39,6 +39,9 @@ bool executable(const std::string &name);
 std::string provider_bin(const std::string &provider);
 int accounts(const Args &args);
 Job load_account(const std::string &name, json *preflight);
+struct AccountBusy : std::runtime_error {
+    AccountBusy() : std::runtime_error("account slot busy") {}
+};
 struct AccountSlot {
     Lock local;
     std::optional<Lock> shared, pinned, shared_pin;

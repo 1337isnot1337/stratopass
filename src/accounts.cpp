@@ -1,5 +1,8 @@
 #include "accounts.hpp"
+#include <algorithm>
+#include <chrono>
 #include <iostream>
+#include <thread>
 #ifndef _WIN32
 #include <sys/stat.h>
 #endif
@@ -191,10 +194,36 @@ AccountSlot::AccountSlot(const json &config, const std::string &name, const fs::
 }
 
 std::unique_ptr<AccountSlot> claim_account(const Job &job) {
-    const auto config = read_accounts(accounts_path());
+    using namespace std::chrono;
+    const auto path = accounts_path();
+    const auto config = read_accounts(path);
     if (revision(config, job.account) != job.account_revision) throw Error("account changed");
-    auto slot = std::make_unique<AccountSlot>(config, job.account);
-    if (!slot->held() || describe(job, config, snapshot(config, &job)).at("state") != "ready")
+    const auto slots = slot_directory(path);
+    const auto until = steady_clock::now() + seconds(job.wait_slot);
+    auto delay = 25ms;
+    std::unique_ptr<AccountSlot> slot;
+    for (;;) {
+        slot = std::make_unique<AccountSlot>(config, job.account, slots);
+        // Even a nonblocking lock can finish late after filesystem I/O.
+        if (job.wait_slot && steady_clock::now() >= until) throw AccountBusy();
+        if (slot->held()) break;
+        if (!job.wait_slot) throw AccountBusy();
+
+        // Never hold one alias or identity lock while waiting for another.
+        slot.reset();
+        const auto now = steady_clock::now();
+        // Leave time for another probe near expiry without spinning on tiny intervals.
+        const auto half = duration_cast<milliseconds>((until - now) / 2);
+        const auto pause = std::min(delay, std::max(10ms, half));
+        std::this_thread::sleep_until(std::min(until, now + pause));
+        if (fs::exists(job.dir / "cancel")) throw Error("cancelled");
+        if (steady_clock::now() >= until) throw AccountBusy();
+        delay = std::min(250ms, delay * 2);
+    }
+    // Even the first lock attempt can overlap revocation of the quota adapter.
+    if (job.wait_slot && revision(read_accounts(accounts_path()), job.account) != job.account_revision)
+        throw Error("account changed while waiting");
+    if (describe(job, config, snapshot(config, &job)).at("state") != "ready")
         throw Error("account unavailable");
     // A slow adapter may have overlapped a disable, rebind or quota change.
     if (revision(read_accounts(accounts_path()), job.account) != job.account_revision)

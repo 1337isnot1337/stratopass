@@ -105,6 +105,7 @@ Metric classify(const json &state, std::optional<int> code) {
 
 struct Summary {
     std::array<size_t, MetricCount> counts{};
+    size_t slot_busy = 0; // Subset of blocked jobs for this account, separate from outcome totals.
 
     void add(Metric kind, bool truncated) {
         ++counts[Jobs];
@@ -123,6 +124,7 @@ struct Summary {
         std::cout << name;
         for (size_t i = 0; i < labels.size(); ++i)
             if (counts[i] || i == Jobs) std::cout << ' ' << labels[i] << '=' << counts[i];
+        if (slot_busy) std::cout << " slot_busy=" << slot_busy;
         std::cout << '\n';
     }
 };
@@ -177,13 +179,21 @@ int health(ScanJobs scan, const Args &args) {
         const auto provider = provider_name(field(job, "provider"));
         const auto account = account_name(field(job, "account"));
         providers[provider].add(kind, truncated);
-        if (!account.empty()) accounts[account].add(kind, truncated);
+        const char *reason = nullptr;
+        if (!account.empty()) {
+            auto &summary = accounts[account];
+            summary.add(kind, truncated);
+            if (kind == Blocked && provider != "local" && provider != "unknown" &&
+                field(job, "exit").is_null() && field(job, "message") == "account slot busy") {
+                ++summary.slot_busy;
+                reason = "account_slot_busy";
+            }
+        }
         if (kind == Success || kind == Active || kind == Cancelled) return;
         if ((state == "unknown" || state == "awaiting_receipt") && receipt_providers.contains(provider))
             collectible.insert(provider);
         if (kind == ProgramFailed && (code == 126 || code == 127)) possible_launch_error = true;
 
-        const char *reason = nullptr;
         if (state == "unknown") {
             const auto &message = field(job, "message");
             if (provider == "codex-agent" &&
@@ -264,8 +274,15 @@ int health(ScanJobs scan, const Args &args) {
         if (unconfirmed_count) report["reason_counts"]["receipt_unconfirmed"] = unconfirmed_count;
         for (const auto &[name, summary] : providers)
             report["providers"][name] = summary.report();
-        for (const auto &[name, summary] : accounts)
+        size_t busy = 0;
+        for (const auto &[name, summary] : accounts) {
             report["accounts"][name] = summary.report();
+            if (summary.slot_busy) {
+                report["account_slot_busy_counts"][name] = summary.slot_busy;
+                busy += summary.slot_busy;
+            }
+        }
+        if (busy) report["reason_counts"]["account_slot_busy"] = busy;
         for (auto &[key, row] : recent)
             report["recent_failures"].push_back(std::move(row));
         std::cout << report << '\n';

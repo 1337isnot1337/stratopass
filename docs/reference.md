@@ -16,6 +16,10 @@ To install offline, download the matching [archive](https://github.com/1337isnot
 
 Linux binaries target Ubuntu 22.04 and require compatible glibc, libstdc++, zlib and OpenSSL 3. macOS binaries link OpenSSL statically. The Windows client uses native executables, including OpenSSH, and needs Windows 10 version 1903 or newer for UTF-8 command lines. Use WSL for the Gemini adapter. The client platform and the remote workspace are independent. Remote programs run in a Unix environment.
 
+### Shell completion
+
+The installers copy only the executable. From the root of a trusted checkout matching your version, run `source "$PWD/completions/stratopass.bash"` in Bash 4 or later, or `source "$PWD/completions/stratopass.fish"` in fish. This enables completion for the current session. The Linux and macOS archives also include both scripts under `share`. On macOS, use a recent Bash or fish. StratoPass ships no native zsh or PowerShell completions. In any shell, `stratopass --help` lists the options.
+
 ### Build from source
 
 Use a C++20 compiler and CMake 3.20 or later. On Debian or Ubuntu, install `cmake g++ libssl-dev zlib1g-dev nlohmann-json3-dev python3 git openssh-client coreutils`. On macOS ensure Python 3 and Git are installed, then install `nlohmann-json openssl@3 coreutils` with Homebrew, set `OPENSSL_ROOT_DIR=$(brew --prefix openssl@3)` in the environment and put the coreutils `libexec/gnubin` directory on PATH for the SSH tests.
@@ -88,9 +92,11 @@ stratopass accounts enable build
 stratopass accounts remove build
 ```
 
+If other agents share an account, add `--wait-slot 30` to `run`, `submit` or a batch row. The job stays queued for up to 30 seconds for that account’s local lock. The default is zero. A waiting job occupies one batch worker. You can cancel it by job ID. StratoPass checks quota once it holds the lock. It never switches accounts or retries a dispatch. A busy slot at expiry returns `blocked` and exit 125. The program’s `--timeout` is separate.
+
 Use `--bin` with an absolute path to select a trusted provider executable. Native Windows requires an .exe or .com file. A Codex agent account can save `--env ID`. A Gemini account can save `--launcher-dir DIR` for an existing, trusted, private empty directory. Keep aliases short and non-sensitive. Job history records them. Do not put credentials in the registry.
 
-For `run`, `submit` and each batch row, `--account NAME` selects the provider and workspace. The two other ways to select a target are `--profile NAME` and `--provider NAME`. Each account has one dispatch slot. If a slot is busy, wait and check the original job. Use `batch --jobs 1` for sequential work on one alias. Disabling or removing a name affects future dispatches. It does not cancel work already running.
+For `run`, `submit` and each batch row, `--account NAME` selects the provider and workspace. The two other ways to select a target are `--profile NAME` and `--provider NAME`. Each account has one dispatch slot. Use `batch --jobs 1` for sequential work on one alias. Disabling or removing a name affects future dispatches. It does not cancel work already running.
 
 The registry defaults to `accounts.json` beside the profile configuration. Set `STRATO_ACCOUNTS` to a separate absolute file to override it. Keep it in a private directory. The CLI rejects invalid entries, duplicate keys and symlinked registry files. On Unix the file must be owned by you and writable only by you.
 
@@ -164,6 +170,8 @@ The experimental `-w new` option requires a client that supplies a remote UUID b
 
 ## Job health and retention
 
+When another job holds the local slot, a blocked attempt adds to `reason_counts.account_slot_busy` and `account_slot_busy_counts` by alias in health JSON. These optional counts exclude quota refusals and older records with ambiguous reasons.
+
 ```sh
 stratopass health --brief
 stratopass health --since 86400 --json
@@ -172,6 +180,8 @@ stratopass prune --older-than 604800
 ```
 
 Health reads local job metadata for the last day by default. Use `--brief` for a single line of totals. The full report groups outcomes by provider and alias and lists up to ten recent problems. Exit 124 is a possible timeout. A program can also return that code itself. Inspect `status ID --json` before taking action on an unverified result. Health sends no telemetry and starts no jobs.
+
+When an account lock prevents dispatch, the job counts as `blocked`. For these jobs, `health --json` includes the total in `reason_counts.account_slot_busy` and counts by alias in `account_slot_busy_counts`. Both fields are omitted when there are no matches. The full text report shows `slot_busy` on affected account lines. Counts cover the entire reporting window and exclude older diagnostics that also indicated quota or configuration problems.
 
 The limited list keeps only the newest requested records in memory. It still checks every local job. Pruning previews how many bytes old successful logs occupy. Add `--apply` to remove those output files. Metadata, failures and unconfirmed jobs remain. A pruned job keeps its original exit in JSON and reports unavailable output on text replay.
 
@@ -237,18 +247,21 @@ PY
 
 ### SSH file transfers
 
-`push` and `pull` transfer one regular file up to 16 MiB. The remote host needs Python 3. Choose a new destination name. The receiver verifies the SHA-256 digest before publishing the file and refuses to replace an existing destination, even if it appeared during the transfer.
+Use `push` to upload one regular file or `pull` to download one. The limit is 16 MiB in either direction. Linux, macOS and Windows clients can connect to a Unix host with Python 3. The SSH process has a five-minute timeout.
 
 ```sh
 stratopass push -w my-codex inputs.csv inputs.csv
 stratopass pull -w my-codex results.csv results.csv
 ```
 
-For uploads up to 128 KiB, the client sends a snapshot. For larger uploads, it hashes 128 KiB chunks and rechecks each chunk as it sends it. For downloads, the remote host buffers the file and the client streams it into a temporary file.
+For a saved `ssh` or `codex` account, replace `-w my-codex` with `--account NAME`. The transfer uses the account’s SSH executable, host, quota checks and exclusive slot.
 
-Pushes and Unix pulls keep using the original destination directory even if it moves. They require hard-link support there. Windows pulls rename the open temporary file without replacing the destination.
+- `push` takes an in-memory snapshot of files up to 128 KiB. For larger files, the client reads the same open file twice. The first pass records the running SHA-256 digest after each 128 KiB block. The second checks that digest before sending each block. Each byte travels over SSH once.
+- `pull` reads the remote file once. The host streams up to 128 KiB at a time, checks the file’s size and modification time, then sends the SHA-256 digest.
 
-For a saved `ssh` or `codex` account, replace `-w my-codex` with `--account NAME`. Transfers use its SSH binary, host, quota checks and exclusive slot. They print the verified digest and create no job record. If a push is unconfirmed, check the destination on that same host before retrying.
+Choose a new destination name. The receiver writes to a private temporary file and verifies the digest before publishing the file. It never overwrites a destination, even if another process creates it during the transfer. Pushes and Unix pulls use a hard link in the original destination directory, even if it moves. Windows pulls rename the open temporary file.
+
+A successful transfer prints the SHA-256 digest. If a push is unconfirmed, check the destination on the same host before retrying. Transfers create no job record. Both paths can appear in local process listings and shell history.
 
 Only send data authorized for the target. Commands, scripts and output can appear in process listings, shell or provider histories, remote repositories and logs. Keep secrets out of them. Protect local job data under `$XDG_STATE_HOME/stratopass` (default `~/.local/state/stratopass`) or `%LOCALAPPDATA%\StratoPass\state` on Windows, or set `STRATO_STATE` to a private directory. Output remains there until you remove it.
 

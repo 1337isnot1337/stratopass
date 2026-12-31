@@ -42,7 +42,7 @@ jobs:
                -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15)
           packages=(time cmake libssl-dev zlib1g-dev nlohmann-json3-dev git openssh-client tmux python3)
           if [[ "${{ matrix.target }}" == sanitizers ]]; then
-            packages+=(clang libclang-rt-dev)
+            packages+=(clang libclang-rt-dev fish)
           else
             packages+=(g++-12 libdigest-sha-perl)
           fi
@@ -80,6 +80,9 @@ jobs:
         run: |
           python3 benchmarks/verify.py build/stratopass --provider local --extended
           python3 benchmarks/verify.py build/stratopass --provider local --case stdin-script --case stdin-python --case binary-stdin
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            timeout --kill-after=0.25s 4.5s python3 -I benchmarks/wait_slot.py build/stratopass
+          fi
       - name: Package and verify
         if: matrix.target != 'sanitizers'
         env:
@@ -214,6 +217,7 @@ jobs:
           mkdir -p "$RUNNER_TEMP/last"
           tar -xzf "$RUNNER_TEMP/last.tar.gz" -C "$RUNNER_TEMP/last" bin/stratopass
           python3 benchmarks/bounded.py "$RUNNER_TEMP/last/bin/stratopass" "$PWD/stage/bin/stratopass" --compare-captures
+          python3 benchmarks/transfer.py "$RUNNER_TEMP/last/bin/stratopass" "$PWD/stage/bin/stratopass" --framed-baseline
           python3 benchmarks/terminal_cost.py "$RUNNER_TEMP/last/bin/stratopass" "$PWD/stage/bin/stratopass"
           python3 benchmarks/accounts.py --pinned-fixture "$RUNNER_TEMP/last/bin/stratopass" "$PWD/stage/bin/stratopass"
           bash scripts/install.sh --from "$PWD/dist" --prefix "$RUNNER_TEMP/last"

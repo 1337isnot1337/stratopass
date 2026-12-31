@@ -1,8 +1,8 @@
 # Offline resource benchmarks
 
-On pushes, CI compares the packaged Linux x86-64 candidate with checksum-verified v0.2.0, v0.3.1 and v0.3.4 releases on the same runner. The scripts use temporary local state and contact no providers.
+On Git pushes, CI compares the packaged Linux x86-64 candidate with checksum-verified v0.2.0, v0.3.1 and v0.3.5 releases on the same runner. The scripts use temporary local state and contact no providers.
 
-Use a quiet Linux host with procfs, Python 3 and GNU time at `/usr/bin/time`. In a POSIX shell, set `baseline`, `previous`, `last` and `candidate` to the absolute paths of the verified v0.2.0, v0.3.1, v0.3.4 and current binaries, respectively. Run from the repository root.
+Use a quiet Linux host with procfs, Python 3 and GNU time at `/usr/bin/time`. In a POSIX shell, set `baseline`, `previous`, `last` and `candidate` to the absolute paths of the verified v0.2.0, v0.3.1, v0.3.5 and current binaries, respectively. Run from the repository root.
 
 ```sh
 (
@@ -20,9 +20,12 @@ Use a quiet Linux host with procfs, Python 3 and GNU time at `/usr/bin/time`. In
     python3 benchmarks/transfer.py "$previous" "$candidate" --account
     python3 benchmarks/history.py "$previous" "$candidate" --large
     python3 benchmarks/batch_scripts.py "$previous" "$candidate" --agent
-    python3 benchmarks/brief.py "$candidate"
     python3 benchmarks/idle.py "$previous" "$candidate"
+    python3 benchmarks/batch_stdin.py "$candidate"
+    python3 benchmarks/brief.py "$candidate"
     python3 benchmarks/receipt_size.py
+    python3 benchmarks/bounded.py "$last" "$candidate" --compare-captures
+    python3 benchmarks/terminal_cost.py "$last" "$candidate"
     python3 benchmarks/accounts.py --pinned-fixture "$last" "$candidate"
 )
 ```
@@ -43,13 +46,19 @@ Use a quiet Linux host with procfs, Python 3 and GNU time at `/usr/bin/time`. In
 
 `accounts.py` checks 256 offline plans against synthetic registries of 11 and 256 accounts. It verifies ordering and absence of job state, with no calls to SSH or a quota adapter. `--pinned-fixture` measures inventory with shared and distinct identities. Version 0.2.0 predates accounts.
 
+The transfer benchmarks compare the candidate with v0.3.1 using a 16 MiB fixture and a local mock SSH process. `transfer.py` verifies the upload at the mock receiver. `pull.py` replays a response and verifies the saved file. Both check the byte count and SHA-256 digest.
+
+CI fails the memory check if the CLI’s median peak resident memory (RSS) exceeds 80% of the baseline and also exceeds the threshold for that direction (32 MiB for uploads, 24 MiB for downloads). The extra `transfer.py --account` run uses a temporary account only on the candidate and skips this check.
+
+When comparing two builds that both expect `OK` and a space before the upload digest, use `transfer.py --framed-baseline`. Leave it off for v0.3.1, which expects the digest alone.
+
 ## Reading the JSON
 
 The timing suites discard a warmup and use three measured rounds. Script staging and log replay check byte counts in a single run. Times are medians in milliseconds from CLI launch through exit. Linux `wait4` includes user and system CPU from reaped descendants. The `stats` cases include the GNU time launcher in wall time and report CPU in 10 ms increments. Runner load and filesystem speed affect timings.
 
 `peak_rss_kib` is the highest individual process reading across samples. Inherited launcher memory can mask differences near the `/bin/true` control. Do not subtract the control or infer total process tree memory.
 
-Transfer CPU time includes the mock SSH process. Both directions sample CLI peak RSS before the mock exits, so later allocations can be missed. `transfer.py` samples CLI reads before push acknowledgment. `pull.py` counts reads and writes through exit, including the mock sender and local file publication.
+Transfer wall time and CPU time include the mock SSH process. Neither benchmark runs the remote Python helper or measures network throughput. The mock samples the CLI’s peak RSS before exiting, so later allocations can be missed. `transfer.py` samples CLI reads before acknowledging the upload. In `pull.py`, both `median_cli_rchar_bytes` and `median_cli_wchar_bytes` include the mock sender and local file publication through exit.
 
 Linux `rchar` and `wchar` count logical bytes, including cached reads and pipe traffic. A payload can count more than once. `syscr` counts read calls. Read counters for `history.py` and `collect.py` include GNU time. Collection also includes Python's pipe reads. Unavailable counters report `null`.
 
@@ -76,7 +85,7 @@ The [v0.3.4 release check](https://github.com/1337isnot1337/stratopass/actions/r
 | Pull, wall time | 64.33 ms | 48.11 ms |
 | Pull, CPU time | 70.13 ms | 53.33 ms |
 
-Uploads read the file twice to catch changes between hashing and sending each block. That check doubled the CLI's logical reads and raised CPU time by 6.8%. Each byte of file content crosses the transport once.
+In this test, v0.3.4 read the 16 MiB upload twice and sent it once. Median push CPU time was 6.8% higher than in v0.3.1.
 
 ### Repeated scripts, transfers and saved logs
 

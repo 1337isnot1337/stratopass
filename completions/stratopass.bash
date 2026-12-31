@@ -1,4 +1,15 @@
 # Bash completion for stratopass. Never invoke the CLI or a provider on Tab.
+_stratopass_input() {
+    local piped=$2
+    if [[ -z $1 || $1 == - ]]; then
+        compopt -o filenames
+        mapfile -t COMPREPLY < <(compgen -f -- "$1")
+        if (( !piped )); then COMPREPLY+=(-); fi
+    else
+        compopt -o default
+    fi
+}
+
 _stratopass() {
     local cur=${COMP_WORDS[COMP_CWORD]} prev=${COMP_WORDS[COMP_CWORD-1]}
     local cmd=${COMP_WORDS[1]} words i state dir id script=0 pending='' provider='' workspace=0
@@ -38,7 +49,7 @@ _stratopass() {
     else
         case $cmd in
             run|submit|accounts)
-                local start=2 have_bin=0 have_env=0 limit=''
+                local start=2 have_bin=0 have_env=0 have_input=0 piped=0 wait_slot=0 limit=''
                 if [[ $cmd == accounts ]]; then
                     # Only "accounts add NAME" takes options after the name.
                     [[ ${COMP_WORDS[2]} == add && COMP_CWORD -ge 4 ]] || return 0
@@ -53,7 +64,11 @@ _stratopass() {
                             --env) have_env=1 ;;
                             --capture|--tail) limit=$pending ;;
                             -w|--workspace) workspace=1 ;;
-                            --script) script=1 ;;
+                            --script|--python|--stdin)
+                                if [[ $pending == --stdin ]]; then have_input=1; else script=1; fi
+                                if [[ ${COMP_WORDS[i]} == - ]]; then piped=1; fi
+                                ;;
+                            --wait-slot) wait_slot=1 ;;
                         esac
                         pending=''
                     elif [[ ${COMP_WORDS[i]} == -- ]]; then
@@ -82,18 +97,27 @@ _stratopass() {
                             fi
                         fi
                         ;;
-                    -w|--workspace|--profile|--account|--env|--timeout|--tail|--capture) return 0 ;;
+                    -w|--workspace|--profile|--account|--env|--timeout|--wait-slot|--tail|--capture) return 0 ;;
                     --cwd) compopt -o dirnames; return 0 ;;
-                    --script|--bin) compopt -o default; return 0 ;;
+                    --bin) compopt -o default; return 0 ;;
+                    --script|--python|--stdin)
+                        _stratopass_input "$cur" "$piped"
+                        return 0
+                        ;;
                     *)
                         if [[ $cmd == accounts ]]; then
                             words=''
                             [[ -n $provider ]] || words+=' --provider'
                             (( have_bin )) || words+=' --bin'
                         else
-                            words='--timeout --cwd --script --json --dry-run --'
+                            words='--timeout --cwd --json --dry-run --'
+                            (( script )) || words+=' --script --python'
+                            (( have_input )) || words+=' --stdin'
+                            if (( !workspace && !wait_slot )) && [[ -z $provider || $provider == --account ]]; then
+                                words+=' --wait-slot'
+                            fi
                             if [[ -z $provider ]]; then
-                                words+=' --provider --profile'
+                                (( wait_slot )) || words+=' --provider --profile'
                                 (( workspace )) || words+=' --account'
                             fi
                             if [[ -z $limit ]]; then
@@ -109,7 +133,7 @@ _stratopass() {
                         case ${provider:-codex} in
                             --account|colab|codex-agent|claude|local) ;;
                             *)
-                                (( workspace || have_env )) || words+=' -w --workspace'
+                                (( workspace || have_env || wait_slot )) || words+=' -w --workspace'
                                 ;;
                         esac
                         ;;
@@ -176,13 +200,7 @@ _stratopass() {
                     return 0
                 elif [[ ${COMP_WORDS[1]} == collect && COMP_CWORD -eq 3 ]]; then
                     # A receipt can also come from standard input.
-                    if [[ -z $cur || $cur == - ]]; then
-                        compopt -o filenames
-                        mapfile -t COMPREPLY < <(compgen -f -- "$cur")
-                        COMPREPLY+=(-)
-                    else
-                        compopt -o default
-                    fi
+                    _stratopass_input "$cur" 0
                     return 0
                 fi
                 if [[ ${COMP_WORDS[1]} == collect ]]; then
@@ -191,13 +209,14 @@ _stratopass() {
                     (( COMP_CWORD == 3 )) || return 0
                 fi
                 words='--json'
-                if [[ $cmd == logs || $cmd == wait || $cmd == result ]]; then
-                    [[ $prev =~ ^[0-9a-f]{16}$ && ${#COMP_WORDS[@]} -le 4 ]] || return 0
-                    words+=' --tail'
-                    if [[ $cmd == result ]]; then
-                        words+=' --require-complete'
-                    fi
-                fi
+                case $cmd in
+                    status|logs|wait|result)
+                        [[ $prev =~ ^[0-9a-f]{16}$ && ${#COMP_WORDS[@]} -le 4 ]] || return 0
+                        [[ $cmd == logs ]] || words+=' --brief'
+                        [[ $cmd == status ]] || words+=' --tail'
+                        [[ $cmd != result ]] || words+=' --require-complete'
+                        ;;
+                esac
                 ;;
             *) return 0 ;;
         esac

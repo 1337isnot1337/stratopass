@@ -350,6 +350,27 @@ close_stdin = ["/bin/sh", "-c", r"exec 0<&-; printf 'out\000'; printf 'err\000' 
 for limit in (None, 3):
     check(close_stdin, payload=binary, capture=limit, code=255, stdout=b"out\0", stderr=b"err\0")
 
+# Fill stdout before reading stdin, then reject the remaining input and fill
+# stderr. SSH stages raw stdin, while --capture pumps all three pipes at once.
+pending = binary * 6
+burst = bytes(range(256)) * 1024
+partial_reader = r"""
+import os, sys
+burst = bytes(range(256)) * 1024
+sys.stdout.buffer.write(burst)
+sys.stdout.buffer.flush()
+prefix = sys.stdin.buffer.read(8191)
+os.close(0)
+sys.stderr.buffer.write(burst[::-1] + b"err\xff\0")
+sys.stderr.buffer.flush()
+sys.stdout.buffer.write(prefix + b"out\0")
+raise SystemExit(255)
+"""
+# 8197 retains the whole prefix and the last two bytes of the first burst.
+for limit in (None, 0, 513, 8197):
+    check([], python=True, script=partial_reader, payload=pending, capture=limit, code=255,
+          stdout=burst + pending[:8191] + b"out\0", stderr=burst[::-1] + b"err\xff\0")
+
 check(["/bin/cat"], payload=binary, storage="file", stdout=binary)
 check(["/bin/sh", "-c", "touch injected"], payload=binary, storage="blocked", code=125)
 if sys.platform.startswith("linux"):

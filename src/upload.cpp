@@ -1,6 +1,7 @@
 #include "transfer_stream.hpp"
 
 #include <algorithm>
+#include <optional>
 #include <utility>
 #ifdef _WIN32
 #include "windows_host.hpp"
@@ -15,7 +16,8 @@
 namespace sf {
 struct Upload::Impl {
     char buffer[128 * 1024];
-    std::vector<std::string> hashes;
+    std::vector<std::string> prefixes;
+    std::optional<StreamDigest> recheck;
     std::string digest;
     size_t remaining = 0, index = 0;
     bool failed = false;
@@ -141,13 +143,15 @@ Upload::Upload(const fs::path& path, size_t limit) : impl(std::make_unique<Impl>
         impl->rewind_source();
     }
 
+    // Save the SHA-256 of each prefix from the running file digest. Both
+    // passes hash each byte once and use identical 128 KiB block boundaries.
     StreamDigest digest;
     while (impl->remaining < limit) {
         const auto wanted = std::min(sizeof impl->buffer, limit - impl->remaining);
         const auto bytes = impl->block(wanted);
         if (bytes.empty()) break;
         digest.update(bytes);
-        impl->hashes.push_back(sha256(bytes));
+        impl->prefixes.push_back(digest.snapshot());
         impl->remaining += bytes.size();
         if (bytes.size() < wanted) break;
     }
@@ -157,6 +161,7 @@ Upload::Upload(const fs::path& path, size_t limit) : impl(std::make_unique<Impl>
     impl->verify_source();
     impl->digest = digest.finish();
     impl->rewind_source();
+    impl->recheck.emplace();
 }
 
 Upload::~Upload() = default;
@@ -164,13 +169,17 @@ Upload::~Upload() = default;
 const std::string& Upload::digest() const { return impl->digest; }
 
 std::string_view Upload::next() {
-    if (impl->hashes.empty()) return {impl->buffer, std::exchange(impl->remaining, 0)};
+    if (!impl->recheck) return {impl->buffer, std::exchange(impl->remaining, 0)};
     if (impl->failed) throw std::runtime_error("upload already failed");
     impl->failed = true;
     const auto wanted = std::min(sizeof impl->buffer, impl->remaining);
     const auto bytes = impl->block(wanted);
-    if (bytes.size() != wanted || (wanted && sha256(bytes) != impl->hashes[impl->index]))
-        throw std::runtime_error("upload source changed");
+    if (bytes.size() != wanted) throw std::runtime_error("upload source changed");
+    if (wanted) {
+        impl->recheck->update(bytes);
+        if (impl->recheck->snapshot() != impl->prefixes[impl->index])
+            throw std::runtime_error("upload source changed");
+    }
     // Probe before returning even a full final block. Any extra byte invalidates the view.
     if (wanted == impl->remaining &&
         (impl->read_some(impl->buffer, 1) || impl->stamp() != impl->original))

@@ -2,14 +2,14 @@
 
 Preserve files and settings. Never guess hosts, sign in automatically, copy credentials, accept trust prompts or fall back to local compute. Get explicit approval for charges or new Colab runtimes. Use `codex-agent` or `claude` only for requested model calls. Claude requires Git, sign-in and cloud uploads.
 
-## Install only if needed
+## Install if needed
 
-Check PATH and the default below for a trusted binary. If `stratopass --version` prints `stratopass 0.3.6`, use that path and skip installation.
+Check PATH and defaults. Reuse trusted `stratopass 0.3.6` binaries (`stratopass --version`).
 
 - Unix `"$HOME/.local/bin/stratopass"`
 - PowerShell `& "$env:LOCALAPPDATA\StratoPass\bin\stratopass.exe"`
 
-If you trust this repository, run one block in a fresh private temporary directory. Stop on any error or digest mismatch. No clone, admin rights or shell edits needed.
+Install only from a trusted repository in a fresh private temp directory. No clone, admin rights or shell edits. Stop on errors or hash mismatch.
 
 Linux or macOS (Bash)
 
@@ -32,42 +32,42 @@ if ((Get-FileHash -Algorithm SHA256 .\install.ps1).Hash -ne $expected) { throw '
 & .\install.ps1
 ```
 
-The installer verifies the archive and version. Remove only your temporary files. Return to your project for relative paths. Store the verified absolute path in `exe`. Replace `stratopass` below with `"$exe"` in Bash or `& $exe` in PowerShell, even if PATH points elsewhere.
+The installer verifies the archive and version. Remove only your temp files and return to the project. Set `exe` to the verified absolute path. Replace `stratopass` below with `"$exe"` (Bash) or `& $exe` (PowerShell).
 
-## Select one authorized target
+## One authorized target
 
-Verify capacity, provider, workspace and executable. Keep configs private. Skip anything writable by untrusted users.
+Verify capacity, provider, workspace and executable. Keep configs private. Skip anything untrusted users can edit.
 
-With a direct profile or Codex SSH alias, skip account discovery. Replace `--account NAME` with `--profile NAME` or `-w ALIAS`. Register aliases only on request.
+Replace `--account NAME` with `--profile NAME` or Codex SSH `-w ALIAS` to skip account discovery. Register aliases only on request.
 
-Listing or using accounts can run `quota_command`. Verify it first. Check `$STRATO_ACCOUNTS` or `accounts.json` beside the profile config (`$STRATO_CONFIG` or `$XDG_CONFIG_HOME/stratopass/config.json`, default `$HOME/.config/stratopass/config.json`, USERPROFILE if HOME is unset on Windows).
+Listing or using accounts can run `quota_command`. Vet it first in `$STRATO_ACCOUNTS` or `accounts.json` beside `$STRATO_CONFIG` (default `${XDG_CONFIG_HOME:-$HOME/.config}/stratopass/config.json`, HOME falls back to USERPROFILE on Windows).
 
-For accounts, run `stratopass accounts --brief` once. `NAME` is the first field of a `ready` row. Use only the requested account if specified. Otherwise prefer direct providers. Verify capacity separately for `quota unchecked`.
+For accounts, run `stratopass accounts --brief` once. Use only the requested account. Otherwise choose NAME from a `ready` row’s first field, preferring direct providers. Verify `quota unchecked` separately.
 
-## Verify access
+## Verify
 
-Without an authorized target, replace `--account NAME` with `-w ALIAS` for this offline check only.
+Without an authorized target, use literal `-w ALIAS` instead of `--account NAME` offline only.
 
 ```sh
 stratopass run --account NAME --timeout 30 --dry-run --json -- printf stratopass-ok
 ```
 
-Check the planned target. Run once without `--dry-run --json` only on an authorized target. Require exactly `stratopass-ok`, empty stderr and exit 0.
+Check the plan. If authorized, run once without `--dry-run --json`. Require exactly `stratopass-ok`, empty stderr and exit 0.
 
 Report version, result and missing steps. If untested, say “installed, remote access unverified” and why. For Codex SSH, the user can select **Set up SSH** and verify the host key.
 
-## Run requested jobs
+## Requested jobs
 
-Send a Python 3 script and up to 1 MiB of input. Put script arguments after `--`.
+`--wait-slot SEC` requires `--account`. It waits for the local lock (default 0), separate from `--timeout`.
 
 ```sh
 stratopass run --account NAME --python analyze.py --stdin records.csv -- summary
 ```
 
-Use `--script FILE` for shell. Omit `--stdin FILE` for EOF. Use `-` for piped source or data, never both. Use files if your shell reads commands from stdin. For binary data in PowerShell use `--stdin FILE`. Source and data go to the provider. `codex-agent` includes both in its prompt. SSH needs remote Python 3 for `--stdin` or `--capture N` (last N bytes per stream).
+Put options before `--` and script arguments after. Use `--python FILE` (Python 3) or `--script FILE` (shell). `--stdin FILE` sends up to 1 MiB (default EOF). Pipe via `--stdin -`, `--python -` or `--script -` only once per job. Use files for PowerShell binary data or when the shell reads stdin. Dry runs read both inputs. Jobs send both to the provider (`codex-agent` prompt). SSH needs remote Python 3 for `--stdin` or `--capture N` (last N bytes per stream).
 
-For long jobs use `submit` then `stratopass wait ID --brief` once. Keep the client online. With `status`, `wait` or `result`, `--brief` prints state, exit and any dropped byte counts. Use `wait ID --tail 512` for saved tails or `result ID --require-complete` for complete logs.
+For long jobs, keep the client online. Use `submit` then `stratopass wait ID --brief` once. `--brief` with `status`, `wait` or `result` shows state, exit and any dropped byte counts. `wait ID --tail 512` replays tails. `result ID --require-complete` rejects partial logs.
 
-Respect refusals. Never retry automatically. Check unconfirmed jobs in the original session. If automatic collection fails, import a matching final receipt with `stratopass collect ID receipt.json` using the original local ID.
+Respect refusals. Never retry automatically. Check unconfirmed jobs in their original session. If automatic collection fails, use `stratopass collect ID receipt.json` with the original local ID and matching final receipt.
 
 https://github.com/1337isnot1337/stratopass/blob/v0.3.6/docs/reference.md
