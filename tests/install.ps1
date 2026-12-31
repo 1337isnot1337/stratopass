@@ -25,7 +25,7 @@ function Invoke-InstallCheck([string]$Target, [string]$ExpectedError, [string]$P
             param([switch]$UseBasicParsing, [string]$Uri, [string]$OutFile, [int]$TimeoutSec)
             if ($Mode -ne 'download') { throw 'Unexpected download' }
             $name = [IO.Path]::GetFileName($OutFile)
-            if ($Uri -cne "https://github.com/1337isnot1337/stratopass/releases/download/v0.3.6/$name") {
+            if ($Uri -cne "https://github.com/1337isnot1337/stratopass/releases/download/v0.3.7/$name") {
                 throw "Unexpected URL $Uri"
             }
             [IO.File]::Copy((Join-Path $Source $name), $OutFile)
@@ -111,11 +111,11 @@ try {
     if ($messages -contains $hint) { throw 'Redundant PATH hint for equivalent directory' }
     if ((Get-FileHash -LiteralPath $exe).Hash -ne $hash) { throw 'Reinstall changed the executable' }
     $reported = @(& $exe --version)
-    if ($LASTEXITCODE -ne 0 -or $reported.Count -ne 1 -or $reported[0] -cne 'stratopass 0.3.6') {
+    if ($LASTEXITCODE -ne 0 -or $reported.Count -ne 1 -or $reported[0] -cne 'stratopass 0.3.7') {
         throw "Unexpected installed version. Got $reported"
     }
 
-    & python.exe -I (Join-Path $PSScriptRoot 'fixtures/installed_smoke.py') $exe
+    & python.exe -I (Join-Path $PSScriptRoot 'fixtures/installed_smoke.py') $exe (Join-Path $PSHOME 'pwsh.exe')
     if ($LASTEXITCODE -ne 0) { throw 'Installed setup check failed' }
 
     [IO.File]::WriteAllText($exe, 'unrelated executable')
@@ -155,6 +155,10 @@ try {
             'x86_64' = 'ee30b485cb2f310601d92d92f48cc041a4e126163c6ec3364faf49c9f6378af0'
             'arm64' = '0332a006980221979e5f9ecb9b48a414a1b6cad1f8efe09b77471522e12bca3f'
         }
+        '0.3.6' = @{
+            'x86_64' = '31f9ad40c6c5c523d90685d6898c69ea6c647fa82fe1eca31dd22bc573bbb190'
+            'arm64' = '59d9025d8ae9a58196ee9d6d81ad1e2ca144d975ed88ed3bd846598613feec66'
+        }
     }
     foreach ($version in $priorReleases.Keys) {
         $prior = $priorReleases[$version]
@@ -178,7 +182,7 @@ try {
     $onlineExe = Join-Path $online 'bin\stratopass.exe'
     $null = Invoke-InstallCheck $online -Mode download
     $messages = Invoke-InstallCheck $online -Mode cached
-    if ($messages -notcontains "Installed stratopass 0.3.6 at $onlineExe") { throw 'Missing cached install result' }
+    if ($messages -notcontains "Installed stratopass 0.3.7 at $onlineExe") { throw 'Missing cached install result' }
     if ((Get-FileHash -LiteralPath $onlineExe).Hash -ne $hash) { throw 'Cached installation changed' }
 
     # Even the correct plaintext hash cannot substitute for the protected receipt.

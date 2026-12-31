@@ -219,6 +219,7 @@ jobs:
           python3 benchmarks/bounded.py "$RUNNER_TEMP/last/bin/stratopass" "$PWD/stage/bin/stratopass" --compare-captures
           python3 benchmarks/transfer.py "$RUNNER_TEMP/last/bin/stratopass" "$PWD/stage/bin/stratopass" --framed-baseline
           python3 benchmarks/terminal_cost.py "$RUNNER_TEMP/last/bin/stratopass" "$PWD/stage/bin/stratopass"
+          python3 benchmarks/many.py "$RUNNER_TEMP/last/bin/stratopass" "$PWD/stage/bin/stratopass"
           python3 benchmarks/accounts.py --pinned-fixture "$RUNNER_TEMP/last/bin/stratopass" "$PWD/stage/bin/stratopass"
           bash scripts/install.sh --from "$PWD/dist" --prefix "$RUNNER_TEMP/last"
           cmp "$RUNNER_TEMP/last/bin/stratopass" "$PWD/stage/bin/stratopass"

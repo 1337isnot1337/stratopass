@@ -239,13 +239,14 @@ bool clipped_receipt(std::string_view view) {
 
 std::optional<std::string> recover_receipt(const Terminal &terminal, const std::string &conversation,
                                            const std::string &marker, const std::string &job_id,
-                                           std::string_view visible) {
+                                           std::string_view visible, bool &redrawn) {
     // Capture history and the pane together. Never splice two snapshots or
     // import a receipt entirely in history, even if it has the expected ID.
     const auto history = unwrap(terminal.call({"capture-pane", "-p", "-J", "-S", "-768"}));
     if (idle_conversation(terminal).id != conversation)
         throw std::runtime_error("Gemini conversation changed during receipt recovery");
-    if (!history.ends_with(visible)) return std::nullopt;
+    redrawn = !history.ends_with(visible);
+    if (redrawn) return std::nullopt;
     const auto boundary = history.size() - visible.size();
     const auto start = history.find(marker);
     if (start >= boundary) return std::nullopt;
@@ -378,7 +379,7 @@ Outcome run_gemini(const Job &job, const Save &save) {
         const auto until = Clock::now() + std::chrono::seconds(job.timeout) + 45s;
         auto delay = 125ms;
         bool expanded = false, can_expand = false, partial = false, rejected = false;
-        bool history_read = false;
+        unsigned history_attempts_left = 2;
         std::optional<std::string> clipped;
         while (Clock::now() < until && !cancelled()) {
             std::this_thread::sleep_until(std::min(until, Clock::now() + delay));
@@ -409,7 +410,8 @@ Outcome run_gemini(const Job &job, const Save &save) {
                                               : view.find(expand_hint, pos) != view.npos;
                 // The title can become idle without a redraw. Keep the normalized
                 // pane for that check, invalidating it on every changed frame.
-                if (!history_read && pos == view.npos && !rejected && !can_expand && clipped_receipt(view))
+                if (history_attempts_left && pos == view.npos && !rejected && !can_expand &&
+                    clipped_receipt(view))
                     clipped.emplace(std::move(view));
             }
             if (rejected && idle_conversation(terminal).id == id)
@@ -422,8 +424,11 @@ Outcome run_gemini(const Job &job, const Save &save) {
                 delay = 125ms;
             }
             if (clipped && idle_conversation(terminal).id == id) {
-                history_read = true;
-                auto receipt = recover_receipt(terminal, id, marker, job.id, *clipped);
+                bool redrawn = false;
+                auto receipt = recover_receipt(terminal, id, marker, job.id, *clipped, redrawn);
+                // Retry only after a mismatched snapshot and a new clipped frame.
+                // A consistent but unverifiable history must stay rejected.
+                history_attempts_left = redrawn ? history_attempts_left - 1 : 0;
                 clipped.reset();
                 if (receipt) {
                     unconfirmed = "Could not verify or save Gemini receipt";

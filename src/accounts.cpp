@@ -2,6 +2,7 @@
 #include <algorithm>
 #include <chrono>
 #include <iostream>
+#include <map>
 #include <thread>
 #ifndef _WIN32
 #include <sys/stat.h>
@@ -39,7 +40,8 @@ json snapshot(const json &config, const Job *job = nullptr) {
                                     : quota_snapshot(command);
 }
 
-json describe(const Job &job, const json &config, const json &quota) {
+json describe(const Job &job, const json &config, const json &quota,
+              std::map<std::string, bool> *path_tools = nullptr) {
     const auto &record = config.at("accounts").at(job.account);
     const auto &provider = job.provider;
     bool checked = config.contains("quota_command");
@@ -55,13 +57,19 @@ json describe(const Job &job, const json &config, const json &quota) {
                 info[key] = it->at(key);
     } else if (record.contains("identity"))
         info["state"] = "unavailable";
-    if (!executable(job.bin.empty() ? provider_bin(provider) : job.bin) ||
-        (provider == "claude" && !executable("git")))
+    auto on_path = [path_tools](const std::string &name) {
+        if (!path_tools) return executable(name);
+        auto [it, inserted] = path_tools->try_emplace(name);
+        if (inserted) it->second = executable(name);
+        return it->second;
+    };
+    const bool installed = job.bin.empty() ? on_path(provider_bin(provider)) : executable(job.bin);
+    if (!installed || (provider == "claude" && !on_path("git")))
         info["state"] = "unavailable";
 #ifdef _WIN32
     if (provider == "gemini") info["state"] = "unavailable";
 #else
-    if (provider == "gemini" && (!executable("tmux") || !executable("python3")))
+    if (provider == "gemini" && (!on_path("tmux") || !on_path("python3")))
         info["state"] = "unavailable";
 #endif
     if (record.value("disabled", false)) info["state"] = "disabled";
@@ -72,10 +80,13 @@ void inventory(const fs::path &path, bool machine, bool brief) {
     const auto config = read_accounts(path);
     const auto slots = slot_directory(path);
     const auto quota = snapshot(config);
+    // Share only built-in tool lookups within this listing. Explicit launchers
+    // and dispatch always get fresh checks.
+    std::map<std::string, bool> path_tools;
     json rows = json::object();
     for (const auto &[name, fields] : config.at("accounts").items()) {
         const auto job = account_job(name, fields);
-        auto row = describe(job, config, quota);
+        auto row = describe(job, config, quota, &path_tools);
         bool busy = row.at("state") == "busy";
         try {
             AccountSlot slot(config, name, slots);

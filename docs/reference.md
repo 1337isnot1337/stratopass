@@ -8,13 +8,17 @@ Follow [agent setup](https://github.com/1337isnot1337/stratopass/blob/main/llms.
 
 | Client | Command | Default executable |
 | --- | --- | --- |
-| Linux x64 and ARM64 | `bash scripts/install.sh` | `$HOME/.local/bin/stratopass` |
+| Linux x64 and ARM64 (glibc) | `bash scripts/install.sh` | `$HOME/.local/bin/stratopass` |
 | macOS Intel and Apple silicon | `bash scripts/install.sh` | `$HOME/.local/bin/stratopass` |
 | Windows x64 and ARM64 | `pwsh -NoProfile -File scripts/install.ps1` | `$env:LOCALAPPDATA\StratoPass\bin\stratopass.exe` |
 
 To install offline, download the matching [archive](https://github.com/1337isnot1337/stratopass/releases) and `SHA256SUMS` to one directory. Pass `--from DIR` on Unix or `-From DIR` on Windows. To change the destination prefix use `--prefix DIR` or `-Prefix DIR`.
 
-Linux binaries target Ubuntu 22.04 and require compatible glibc, libstdc++, zlib and OpenSSL 3. macOS binaries link OpenSSL statically. The Windows client uses native executables, including OpenSSH, and needs Windows 10 version 1903 or newer for UTF-8 command lines. Use WSL for the Gemini adapter. The client platform and the remote workspace are independent. Remote programs run in a Unix environment.
+Linux releases are built on Ubuntu 22.04. They require the glibc loader and compatible `libc.so.6`, `libgcc_s.so.1`, `libstdc++.so.6`, `libz.so.1` and `libcrypto.so.3` (OpenSSL 3). The installer selects by kernel and CPU architecture. These binaries cannot run on musl alone. There is no static Linux archive.
+
+On minimal Linux systems, provide Bash, coreutils, tar and gzip. Downloads use `curl`. Repeat installs use `cmp` from diffutils.
+
+macOS binaries link OpenSSL statically. The Windows client uses native executables, including OpenSSH, and needs Windows 10 version 1903 or newer for UTF-8 command lines. Use WSL for the Gemini adapter. The client platform and the remote workspace are independent. Remote programs run in a Unix environment.
 
 ### Shell completion
 
@@ -22,7 +26,7 @@ The installers copy only the executable. From the root of a trusted checkout mat
 
 ### Build from source
 
-Use a C++20 compiler and CMake 3.20 or later. On Debian or Ubuntu, install `cmake g++ libssl-dev zlib1g-dev nlohmann-json3-dev python3 git openssh-client coreutils`. On macOS ensure Python 3 and Git are installed, then install `nlohmann-json openssl@3 coreutils` with Homebrew, set `OPENSSL_ROOT_DIR=$(brew --prefix openssl@3)` in the environment and put the coreutils `libexec/gnubin` directory on PATH for the SSH tests.
+Use a C++20 compiler and CMake 3.20 or later. On Debian or Ubuntu, install `cmake make g++ libssl-dev zlib1g-dev nlohmann-json3-dev python3 git openssh-client coreutils`. On macOS ensure Python 3 and Git are installed, then install `nlohmann-json openssl@3 coreutils` with Homebrew, set `OPENSSL_ROOT_DIR=$(brew --prefix openssl@3)` in the environment and put the coreutils `libexec/gnubin` directory on PATH for the SSH tests.
 
 ```sh
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
@@ -128,6 +132,10 @@ stratopass stats --json
 `submit` leaves a local worker running. Keep the machine online. `wait` replays output after the worker finishes. `logs` prints the output saved so far. `result` replays it with the program exit code. Use `cancel` to request cancellation. A provider may keep working after local cancellation.
 
 Use `status JOB_ID --brief`, `wait JOB_ID --brief` or `result JOB_ID --brief` to skip log replay. Each prints a tab-separated line with the state and exit code (`-` if unavailable). If either stream lost bytes during capture, two more columns give the stdout and stderr byte counts omitted. A valid status query returns 0. Wait and result return the program exit, 130 for cancellation or 125 if unconfirmed. Use `--json`, `--tail` and `--require-complete` separately from `--brief`.
+
+Use `status ID ... --brief` or `wait ID ... --brief` to query 1 to 256 distinct jobs in one invocation. Each job produces the same line as a single lookup, in argument order. `status` returns 0 for a valid query. `wait` waits for all workers and returns the first nonzero job status in argument order, or 0 if all succeeded. An invalid ID, duplicate ID or unreadable record fails the query with exit 125 and no rows.
+
+These queries use the same local recovery as a single-job lookup. A stopped worker with no confirmed result becomes `unknown`. Neither query reruns a job or reads its output logs.
 
 For long builds, `stratopass wait JOB_ID --tail 512` waits for completion, prints the last 512 bytes of each saved stream and returns the program exit code. Use `result JOB_ID --tail 512` to replay a finished job or `logs JOB_ID --tail 512` for a snapshot without waiting. This leaves the files intact. Choose 0 to 1,048,576 bytes. A cut can split a UTF-8 character. Use `--json` separately for metadata. To reduce network traffic, choose `--capture` when starting an SSH job.
 

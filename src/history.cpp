@@ -18,16 +18,17 @@ bool newer(const json &a, const json &b) {
 }
 } // namespace
 
-json latest(ScanJobs scan, size_t limit) {
+json latest(ScanJobs scan, size_t limit, void (*project)(json &)) {
     json rows = json::array();
     if (!limit) return rows;
     auto &heap = rows.get_ref<json::array_t &>();
     // The oldest retained job is at the root, including the lowest ID on a tie.
     scan([&](json row) {
+        if (heap.size() == limit && !newer(row, heap.front())) return;
+        if (project) project(row);
         if (heap.size() < limit) {
             heap.push_back(std::move(row));
         } else {
-            if (!newer(row, heap.front())) return;
             std::pop_heap(heap.begin(), heap.end(), newer);
             heap.back() = std::move(row);
         }

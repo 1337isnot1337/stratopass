@@ -4,6 +4,7 @@ import ctypes
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -196,6 +197,19 @@ time.sleep(30)
     timed = metadata("run", "--json", "--timeout", "1", "--stdin", "-", *local,
                      "import time;time.sleep(8)", code=124, data=b"unread" * 16384)
     assert (timed["state"], timed["exit"]) == ("failed", 124), timed
+
+    # The installer accepts padding outside a quoted PATH entry. Exercise both
+    # detection and launch offline. A process PATH is not a shell expression.
+    shutil.copyfile(cli, folder / "dock.exe")
+
+    def dock_installed():
+        return next(row["installed"] for row in metadata("doctor", "--json") if row["provider"] == "dock")
+
+    env["PATH"] = rf"%PATH%;%USERPROFILE%\{folder.name}"
+    assert not dock_installed()
+    env["PATH"] += f';  "{folder}"  '
+    assert dock_installed()
+    assert invoke("run", "--provider", "local", "--", "dock", "--version") == invoke("--version")
 
     # Use the Python installation selected by CTest without relying on sh.exe.
     env["PATH"] = str(Path(sys.executable).parent)

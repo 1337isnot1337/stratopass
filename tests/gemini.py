@@ -66,7 +66,8 @@ elif args[:3] == ["capture-pane", "-p", "-J"]:
     if index >= len(screens) and (root / "receipt").exists():
         text = (root / "receipt").read_text()
         if mode.startswith("scrollback"):
-            if index >= len(screens) + 3:
+            redraw = (root / "redraw").exists()
+            if index >= len(screens) + (5 if redraw else 3):
                 sys.exit(1)  # Bound polling if recovery fails.
             # agy hard wraps survive -J. Only a negative -S reaches above the pane.
             launch = calls[0]
@@ -85,6 +86,9 @@ elif args[:3] == ["capture-pane", "-p", "-J"]:
             if args[3:]:
                 assert len(args) == 5 and args[3] == "-S" and int(args[4]) < 0
                 history = -int(args[4])
+            # The footer changes between the first visible pane and the combined capture.
+            if redraw and (history or any(c[0] == "capture-pane" and "-S" in c for c in calls)):
+                rows.append("remote workspace")
             print("\n".join(rows[-(height + history):]))
             sys.exit()
         print("previous reply has an unclosed brace {")
@@ -162,7 +166,7 @@ paste = [toggle, ["load-buffer", "-"], ["paste-buffer", "-p", "-d"]]
 submit = [*paste, ["send-keys", "Enter"]]
 
 
-def check(mode, screens, actions, code=None, workspace=conversation):
+def check(mode, screens, actions, code=None, workspace=conversation, *, redraw=False):
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
         for name, source in [("agy", fake), ("tmux", fake), ("argv probe", probe)]:
@@ -172,6 +176,8 @@ def check(mode, screens, actions, code=None, workspace=conversation):
         (root / "python3").symlink_to(sys.executable)
         (root / "mode").write_text(mode)
         (root / "screens").write_text(json.dumps(screens))
+        if redraw:
+            (root / "redraw").touch()
         (root / "trace").touch()
         state = root / "state"
         env = dict(HOME=tmp, STRATO_STATE=str(state), PATH=tmp, TMUX="parent", GEMINI_API_KEY="dummy")
@@ -241,11 +247,13 @@ def check(mode, screens, actions, code=None, workspace=conversation):
             assert writes == [*actions, ["kill-server"]], (mode, calls)
             if scrollback:
                 assert job["remote_id"] == conversation, job
-                [history] = [i for i, c in enumerate(calls) if c[0] == "capture-pane" and "-S" in c]
+                histories = [i for i, c in enumerate(calls) if c[0] == "capture-pane" and "-S" in c]
+                assert len(histories) == (2 if redraw else 1), calls
                 title = ["display-message", "-p", "#{pane_title}"]
-                before = calls[calls.index(submit[-1]) + 1:history]
+                before = calls[calls.index(submit[-1]) + 1:histories[0]]
                 assert before.count(title) >= (2 if mode == "scrollback" else 1), calls
-                assert title in calls[history + 1:], calls
+                for history in histories:
+                    assert calls[history - 1] == calls[history + 1] == title, calls
             captures = calls.count(["capture-pane", "-p", "-J"])
             if mode in ("fresh-uninitialized", "fresh-null", "fresh-absent"):
                 assert 1 < captures <= len(screens), (mode, calls)
@@ -358,6 +366,8 @@ check("binary-stdin", [remote, bash, collapsed], submit, 23)
 check("empty-stdin", [remote, bash, collapsed], submit, 0)
 check("compressed-script", [remote, bash, collapsed], submit, 37)
 check("expand", [remote, bash, collapsed], [*submit, ["send-keys", "C-o"]], 0)
+check("scrollback", [remote, bash, collapsed, collapsed], submit, 17, redraw=True)
+check("scrollback-conflict", [remote, bash, collapsed, collapsed], submit, redraw=True)
 
 # Keep the idle pane available past the UUID grace period, before fake tmux disconnects.
 for missing in ("fresh-uninitialized", "fresh-null", "fresh-absent"):

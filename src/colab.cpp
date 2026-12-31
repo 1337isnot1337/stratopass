@@ -41,8 +41,7 @@ std::string colab_binary(const std::string& bin) {
     path.resize(n);
     std::wistringstream dirs(path);
     for (std::wstring dir; std::getline(dirs, dir, L';');) {
-        if (dir.size() >= 2 && dir.front() == L'"' && dir.back() == L'"')
-            dir = dir.substr(1, dir.size() - 2);
+        unquote_windows_path_entry(dir);
         if (dir.empty()) continue;
         auto found = executable(fs::path(dir) / name);
         if (!found.empty()) return found;

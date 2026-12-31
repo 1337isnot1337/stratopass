@@ -52,6 +52,16 @@ struct Proc {
     std::function<std::string_view()> next_input;
     std::function<void(std::string_view)> stdout_sink;
 };
+#ifdef _WIN32
+// Allow padding outside quotes, preserving spaces in names and unquoted relative paths.
+template <class Text> void unquote_windows_path_entry(Text &dir) {
+    size_t first = 0, end = dir.size();
+    while (first < end && (dir[first] == ' ' || dir[first] == '\t')) ++first;
+    while (first < end && (dir[end - 1] == ' ' || dir[end - 1] == '\t')) --end;
+    if (end - first >= 2 && dir[first] == '"' && dir[end - 1] == '"')
+        dir = dir.substr(first + 1, end - first - 2);
+}
+#endif
 // Synchronous. The caller owns stdin bytes until the child and all I/O workers finish.
 // Capture a bounded prefix per stream and optionally spool the full streams to files.
 Capture execute(const Proc &p, std::string_view stdin_bytes);
@@ -66,7 +76,8 @@ std::string sha256_base64(std::string_view s);
 std::string b64_encode(const std::string &s);
 std::string b64_decode(const std::string &s);
 std::string remote_command(const Job &j);
-std::string python_source(const Job &j);
+// SSH can supply the returned stdin view as the wrapper's payload variable.
+std::string python_source(const Job &j, std::string_view *raw_stdin = nullptr);
 // Agent receipts use the compact or legacy two-digest schema.
 std::string make_prompt(const Job &j);
 Outcome
@@ -93,7 +104,8 @@ using JobVisitor = std::function<void(json)>;
 using ScanJobs = void (*)(const JobVisitor &);
 int stats(ScanJobs scan, bool as_json);
 int health(ScanJobs scan, const Args &args);
-json latest(ScanJobs scan, size_t limit);
+// A projection runs only on rows entering the heap and must preserve created_ms and id.
+json latest(ScanJobs scan, size_t limit, void (*project)(json &) = nullptr);
 using LockedJobVisitor = std::function<void(const fs::path &, const json &)>;
 using ScanLockedJobs = void (*)(const LockedJobVisitor &);
 int prune(const Args &args, ScanLockedJobs scan, bool as_json);

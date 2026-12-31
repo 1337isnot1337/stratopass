@@ -92,6 +92,23 @@ printf dispatched
     check({"edge": unidentified})
     check({"edge": ready})
 
+    # Two aliases share the PATH lookup. Their quota decisions stay independent
+    # and the explicit launcher remains usable when the default tool vanishes.
+    for name in ("one", "two"):
+        invoke("accounts", "add", name, "--provider", "ssh", "-w", name)
+    default = root / "ssh"
+    default.symlink_to(ssh)
+    set_reply(dict(edge=ready, one=ready, two=dict(ready, busy=True)))
+    rows = json.loads(invoke("accounts", "--json", calls="Q"))
+    assert [rows[key]["state"] for key in ("edge", "one", "two")] == ["ready", "ready", "busy"]
+    default.unlink()
+    set_reply(dict(edge=dict(ready, age_s=901), one=ready, two=ready))
+    rows = json.loads(invoke("accounts", "--json", calls="Q"))
+    assert rows["edge"]["state"] == "stale"
+    for name in ("one", "two"):
+        assert rows[name]["state"] == "unavailable"
+        invoke("accounts", "remove", name)
+
     locks = root / "shared locks"
     locks.mkdir(mode=0o700)
     pin = ["accounts", "quota", adapter, "--pin", "--lock-dir", locks]

@@ -51,14 +51,15 @@ const std::map<std::string, Provider> providers{{"ssh", {"ssh", "direct", true, 
                                                 {"claude", {"claude", "agent", false, run_claude}},
                                                 {"local", {"", "local", false, run_local}}};
 
-constexpr auto usage = R"(StratoPass 0.3.6  |  Run programs on cloud workspaces in your subscription
+constexpr auto usage = R"(StratoPass 0.3.7  |  Run programs on cloud workspaces in your subscription
 
   stratopass run     [options] -- PROGRAM [ARG ...]
   stratopass submit  [options] -- PROGRAM [ARG ...]
   stratopass batch   FILE [--jobs N] [--dry-run] [--json]
   stratopass run|submit [options] (--script|--python) FILE [-- ARG ...]
   stratopass status|cancel ID [--json]
-  stratopass status|wait|result ID --brief
+  stratopass status|wait ID [ID ...] --brief   1 to 256 distinct jobs
+  stratopass result ID --brief
   stratopass wait|result|logs ID [--tail BYTES|--json]
   stratopass result ID --require-complete
   stratopass collect ID FILE [--json]     use - for standard input
@@ -130,8 +131,7 @@ bool executable(const std::string &name) {
     if (fs::path(name).has_parent_path()) return check(name);
     std::istringstream dirs(env("PATH"));
     for (std::string dir; std::getline(dirs, dir, ';');) {
-        if (dir.size() >= 2 && dir.front() == '"' && dir.back() == '"')
-            dir = dir.substr(1, dir.size() - 2);
+        unquote_windows_path_entry(dir);
         if (!dir.empty() && check(fs::path(dir) / name)) return true;
     }
 #else
@@ -376,10 +376,10 @@ void private_dir(const fs::path &dir, bool create = false) {
 }
 
 #endif
-fs::path job_root() {
+fs::path job_root(bool create = true) {
     const auto root = state_root();
-    private_dir(root, true);
-    private_dir(root / "jobs", true);
+    private_dir(root, create);
+    private_dir(root / "jobs", create);
     return root / "jobs";
 }
 
@@ -502,6 +502,18 @@ json inspect(const fs::path &dir, [[maybe_unused]] bool wait = false,
     return m;
 }
 
+void keep_summary_fields(json &row) {
+    // Keep just the sort key and displayed fields while accumulating rows.
+    for (auto it = row.begin(); it != row.end();) {
+        const auto &key = it.key();
+        if (key == "created_ms" || key == "id" || key == "state" || key == "provider" ||
+            key == "exit" || key == "remote_id")
+            ++it;
+        else
+            it = row.erase(it);
+    }
+}
+
 template<HistoryView view>
 void scan_history(const JobVisitor &visit) {
     for (const auto &item : fs::directory_iterator(job_root())) {
@@ -512,17 +524,7 @@ void scan_history(const JobVisitor &visit) {
         } catch (const std::exception &) {
             continue;
         } // incomplete or unsafe entry
-        if constexpr (view == HistoryView::summary) {
-            // Keep just the sort key and displayed fields while accumulating rows.
-            for (auto it = row.begin(); it != row.end();) {
-                const auto &key = it.key();
-                if (key == "created_ms" || key == "id" || key == "state" || key == "provider" ||
-                    key == "exit" || key == "remote_id")
-                    ++it;
-                else
-                    it = row.erase(it);
-            }
-        }
+        if constexpr (view == HistoryView::summary) keep_summary_fields(row);
         visit(std::move(row));
     }
 }
@@ -637,18 +639,72 @@ int job_exit(const json &m) {
     return m.at("state") == "cancelled" ? 130 : 125;
 }
 
-void brief(const json &m) {
+void brief(const json &m, std::ostream &stream = std::cout) {
     const auto &state = m.at("state").get_ref<const std::string &>();
     const auto &code = m.at("exit");
     const auto &out = m.contains("stdout_dropped") ? m.at("stdout_dropped") : json(0u);
     const auto &err = m.contains("stderr_dropped") ? m.at("stderr_dropped") : json(0u);
     if (!valid_outcome(m) || !out.is_number_unsigned() || !err.is_number_unsigned())
         throw Error("invalid job metadata");
-    std::cout << state << '\t';
-    if (code.is_null()) std::cout << '-';
-    else std::cout << code;
-    if (out != 0 || err != 0) std::cout << '\t' << out << '\t' << err;
-    std::cout << '\n';
+    stream << state << '\t';
+    if (code.is_null()) stream << '-';
+    else stream << code;
+    if (out != 0 || err != 0) stream << '\t' << out << '\t' << err;
+    stream << '\n';
+}
+
+json read_job(const fs::path &dir, bool wait) {
+    auto m = inspect(dir, wait);
+#ifdef _WIN32
+    // Windows workers own an exclusive file handle rather than a blocking flock.
+    if (wait) {
+        auto delay = 25ms;
+        while (active(m)) {
+            std::this_thread::sleep_for(delay);
+            auto next = inspect(dir);
+            delay = next.at("state") == m.at("state") ? std::min(delay * 2, 1000ms) : 50ms;
+            m = std::move(next);
+        }
+    }
+#endif
+    return m;
+}
+
+int brief_many(const Args &ids, bool wait) {
+    if (ids.empty() || ids.size() > 256) throw Error("expected 1 to 256 job IDs");
+    std::set<std::string> seen;
+    for (const auto &id : ids)
+        if (!valid_id(id) || !seen.insert(id).second) throw Error("invalid or duplicate job ID");
+
+    struct Row {
+        std::string line;
+        int code;
+        bool running;
+    };
+    auto format = [](const json &m) {
+        std::ostringstream line;
+        brief(m, line);
+        return Row{line.str(), job_exit(m), active(m)};
+    };
+    // Validate every record before waiting. Keep only the bounded printable fields.
+    const auto root = job_root(false);
+    std::vector<Row> rows;
+    rows.reserve(ids.size());
+    for (const auto &id : ids) {
+        const auto dir = root / id;
+        rows.push_back(format(read_job(dir, false)));
+    }
+
+    int code = 0;
+    std::ostringstream output;
+    for (size_t i = 0; i < ids.size(); ++i) {
+        auto &row = rows[i];
+        if (wait && row.running) row = format(read_job(root / ids[i], true));
+        output << row.line;
+        if (wait && !code) code = row.code;
+    }
+    std::cout << output.str();
+    return code;
 }
 
 int report(const fs::path &dir, const json &m, bool machine, const std::string &action = {},
@@ -987,7 +1043,7 @@ int command(const std::string &action, Args args) {
         return 0;
     }
     if (action == "--version") {
-        std::cout << "stratopass 0.3.6\n";
+        std::cout << "stratopass 0.3.7\n";
         return 0;
     }
     if (action == "run" || action == "submit") return start(parse(args), action == "submit");
@@ -1031,12 +1087,12 @@ int command(const std::string &action, Args args) {
     bool machine = std::erase(args, "--json") > 0;
     if (action == "prune") return prune(args, scan_locked, machine);
     if (action == "list") {
-        ScanJobs scan = machine ? scan_history<HistoryView::full> : scan_history<HistoryView::summary>;
         json rows;
         if (args.empty())
-            rows = history(scan);
+            rows = history(machine ? scan_history<HistoryView::full> : scan_history<HistoryView::summary>);
         else if (args.size() == 2 && args.front() == "--limit")
-            rows = latest(scan, number(args.back(), 1, 100000));
+            rows = latest(scan_history<HistoryView::full>, number(args.back(), 1, 100000),
+                          machine ? nullptr : keep_summary_fields);
         else
             throw Error("unexpected arguments");
         if (machine)
@@ -1054,6 +1110,11 @@ int command(const std::string &action, Args args) {
     }
     const std::set<std::string> verbs{"wait", "status", "logs", "result", "cancel", "collect"};
     if (!verbs.contains(action)) throw Error("unknown command, see --help");
+    if ((action == "status" || action == "wait") && args.size() > 2 && args.back() == "--brief") {
+        if (machine) throw Error("choose --brief or --json");
+        args.pop_back();
+        return brief_many(args, action == "wait");
+    }
     const bool compact = (action == "status" || action == "wait" || action == "result") &&
                          args.size() == 2 && args[1] == "--brief";
     if (compact) {
@@ -1075,19 +1136,7 @@ int command(const std::string &action, Args args) {
     if (args.size() != (action == "collect" ? 2U : 1U) || !valid_id(args[0]))
         throw Error("expected job ID and, for collect, receipt file");
     auto dir = job_root() / args[0];
-    auto m = inspect(dir, action == "wait");
-#ifdef _WIN32
-    // Windows workers own an exclusive file handle rather than a blocking flock.
-    if (action == "wait") {
-        auto delay = 25ms;
-        while (active(m)) {
-            std::this_thread::sleep_for(delay);
-            auto next = inspect(dir);
-            delay = next.at("state") == m.at("state") ? std::min(delay * 2, 1000ms) : 50ms;
-            m = std::move(next);
-        }
-    }
-#endif
+    auto m = read_job(dir, action == "wait");
     if (compact) {
         brief(m);
         return action == "status" ? 0 : job_exit(m);

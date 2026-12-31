@@ -6,7 +6,7 @@ namespace sf {
 namespace {
 // Encode only data, never the supervisor. Keep the plain representation for
 // tiny or high-entropy inputs where an extra Python import would cost more.
-std::string decoded_bytes(const std::string& input) {
+std::string decoded_bytes(const std::string& input, std::string_view* raw = nullptr) {
     if (input.size() >= 192 && input.size() <= 4 * 1024 * 1024) {
         const auto size = static_cast<uLong>(input.size());
         uLongf len = compressBound(size);
@@ -17,6 +17,11 @@ std::string decoded_bytes(const std::string& input) {
             compressed.resize(len);
             return "__import__('zlib').decompress(b.b64decode('" + b64_encode(compressed) + "'))";
         }
+    }
+    // SSH capture can send large uncompressed inputs after the wrapper.
+    if (raw && input.size() >= 64 * 1024) {
+        *raw = input;
+        return "payload";
     }
     return "b.b64decode('" + b64_encode(input) + "')";
 }
@@ -49,7 +54,8 @@ bool inline_python(const std::string& body, bool utf8_checked) {
 
 // These bytes are sent to a VM on every request. Encode inputs separately
 // from code and keep just the requested suffix of each pipe in memory.
-std::string python_source(const Job& j) {
+std::string python_source(const Job& j, std::string_view* raw_stdin) {
+    if (raw_stdin) *raw_stdin = {};
     if (j.script.empty() && (j.argv.empty() || j.argv.front().empty()))
         throw std::invalid_argument("Expected a command or script");
     if (j.timeout <= 0 || j.tail < 0)
@@ -141,7 +147,7 @@ del body
     if (small_stdin)
         source += "rd,w=os.pipe()\nos.write(w," + decoded_bytes(*j.stdin_body) + ")\nos.close(w)\n";
     else if (multiplex)
-        source += "data=memoryview(" + decoded_bytes(*j.stdin_body) + ")\n";
+        source += "data=memoryview(" + decoded_bytes(*j.stdin_body, raw_stdin) + ")\n";
     source += "end=now()+" + std::to_string(j.timeout) + "\n";
     const auto cwd = j.cwd.empty() ? std::string{} : ",cwd=b.b64decode('" + b64_encode(j.cwd) + "')";
     // Don't reap the leader while a descendant can still hold either pipe.

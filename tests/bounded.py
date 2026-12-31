@@ -1,5 +1,6 @@
 """Exercise bounded SSH receipts offline with the real remote Python wrapper."""
 from base64 import b64encode
+import hashlib
 import json
 from pathlib import Path
 import shutil
@@ -25,9 +26,21 @@ with open("calls", "a") as calls:
 if mode == "raw":
     os.execv(command[0], command)
 
-# Inherit SSH stdin so the command runs the actual source sent by the CLI.
-assert sys.argv[-1] in ("exec python3 -I -", "python3 -I -")
-reply = subprocess.check_output(command, timeout=8)
+if mode.startswith("input-"):
+    request = sys.stdin.buffer.read()
+    Path("request").write_bytes(request)
+    assert len(sys.argv[-1]) < 512 and "private-input" not in sys.argv[-1]
+    if mode == "input-short":
+        request = request[:-1]
+    if mode == "input-extra":
+        request += b"x"
+    result = subprocess.run(command, input=request, stdout=subprocess.PIPE, timeout=8)
+    if result.returncode:
+        sys.exit(result.returncode)
+    reply = result.stdout
+else:
+    assert sys.argv[-1] in ("exec python3 -I -", "python3 -I -")
+    reply = subprocess.check_output(command, timeout=8)
 Path("wire").write_bytes(reply)
 if mode == "corrupt":
     receipt = json.loads(reply)
@@ -51,7 +64,7 @@ sys.exit(int(sys.argv[1]))
 streams = (bytes(range(256)) * 259 + b"\xff\0", b"err\0\x80!\r\n")
 
 
-def check(provider, limit, code=0, mode="capture", *, payload=program, expected=streams):
+def check(provider, limit, code=0, mode="capture", *, payload=program, expected=streams, data=None):
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
         env = dict(HOME=tmp, PATH=tmp, STRATO_STATE=str(root / "state"), MODE=mode)
@@ -65,7 +78,10 @@ def check(provider, limit, code=0, mode="capture", *, payload=program, expected=
             return subprocess.run([cli, *args], cwd=root, env=env, capture_output=True, timeout=12)
 
         option = "--tail" if mode == "raw" else "--capture"
-        run = invoke("run", "--provider", provider, "-w", "build", option, str(limit),
+        if data is not None:
+            (root / "private-input").write_bytes(data)
+        extra = ("--stdin", "private-input") if data is not None else ()
+        run = invoke("run", "--provider", provider, "-w", "build", option, str(limit), *extra,
                      "--json", "--", "python3", "-I", "-c", payload, str(code))
         assert run.stdout, run
         assert (root / "calls").read_text().splitlines() == ["ssh"], run
@@ -81,6 +97,14 @@ def check(provider, limit, code=0, mode="capture", *, payload=program, expected=
             assert run.returncode == code and (logs.stdout, logs.stderr) == expected, job
             return
 
+        if mode.startswith("input-"):
+            request = (root / "request").read_bytes()
+            assert request.endswith(data) and len(request) < len(data) + 4096
+            if mode != "input-ok":
+                assert run.returncode == 125 and status["state"] == "unknown" and status["exit"] is None
+                assert not (root / "ran").exists() and not logs.stdout and not logs.stderr
+                return
+            assert (root / "ran").read_text() == "x"
         wire = json.loads((root / "wire").read_bytes())
         assert (wire["job"], wire["exit"]) == (job["id"], code), wire
         if mode in ("corrupt", "disconnect", "truncated"):
@@ -119,6 +143,21 @@ check("codex", 4097)
 check("ssh", 5, mode="corrupt")
 check("codex", 5, mode="disconnect")
 check("ssh", 5, mode="truncated")
+
+# A complete wrapper with missing or surplus stdin must not start the program.
+reader = """
+import hashlib, sys
+with open('ran', 'a') as marker:
+    marker.write('x')
+sys.stdout.buffer.write(hashlib.sha256(sys.stdin.buffer.read()).digest())
+"""
+binary = hashlib.shake_256(b"private-input").digest(1024 * 1024)
+for mode in ("input-ok", "input-short", "input-extra"):
+    check("ssh", 32, mode=mode, payload=reader, data=binary,
+          expected=(hashlib.sha256(binary).digest(), b""))
+# Compressible input still fits in the ordinary self-contained wrapper.
+repeated = b"x" * len(binary)
+check("codex", 32, payload=reader, data=repeated, expected=(hashlib.sha256(repeated).digest(), b""))
 
 # Two distinct 1 MiB streams, both at the capture limit and one byte over it.
 large = """

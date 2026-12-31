@@ -200,7 +200,7 @@ Outcome run_ssh(const Job &j, const Save &save) {
     if (j.timeout <= 0 || j.timeout > std::numeric_limits<int>::max() - grace)
         return {"blocked", {}, "invalid SSH timeout"};
     Proc p;
-    std::string_view initial;
+    std::string_view initial, suffix;
     p.timeout = j.timeout + grace;
     p.cancel_file = j.dir / "cancel";
     try {
@@ -219,9 +219,20 @@ Outcome run_ssh(const Job &j, const Save &save) {
         std::string remote;
         if (j.capture) {
             // Only the receipt importer writes job logs in bounded mode.
-            remote = "exec python3 -I -";
-            p.input = python_source(j);
+            p.input = python_source(j, &suffix);
             initial = p.input;
+            if (suffix.empty()) {
+                remote = "exec python3 -I -";
+            } else {
+                // Only lengths enter argv. Verify both frames and EOF before running the wrapper.
+                remote = "exec python3 -I -c 'import sys\nn,m=" + std::to_string(initial.size()) +
+                         "," + std::to_string(suffix.size()) + R"py(
+f=sys.stdin.buffer
+source=f.read(n)
+payload=f.read(m+1)
+if len(source)!=n or len(payload)!=m: sys.exit(125)
+exec(source)')py";
+            }
             p.limit = 4 * 1024 * 1024;
         } else {
             p.out_file = j.dir / "stdout";
@@ -265,14 +276,8 @@ Outcome run_ssh(const Job &j, const Save &save) {
                 const auto& body = j.script_body ? *j.script_body : p.input;
                 if (body.find('\0') != std::string::npos)
                     return {"blocked", {}, j.python_script ? "NUL in Python script" : "NUL in shell script"};
-                if (j.stdin_body) {
-                    // Both snapshots outlive execute(), including its Windows writer.
-                    p.next_input = [source = std::string_view(body)]() mutable {
-                        return std::exchange(source, std::string_view{});
-                    };
-                } else {
-                    initial = body;
-                }
+                if (j.stdin_body) suffix = body;
+                else initial = body;
                 if (j.python_script) {
                     // Read and acknowledge in the interpreter itself. A second
                     // pipe can fail after a successful first-stage length check.
@@ -310,6 +315,9 @@ ${1%.}"' '/bin/sh')sh";
             if (remote.size() >= 128 * 1024)
                 return {"blocked", {}, "quoted command too long, use --script"};
         }
+        // Both snapshots outlive execute(), including its Windows writer.
+        if (!suffix.empty())
+            p.next_input = [suffix]() mutable { return std::exchange(suffix, std::string_view{}); };
         p.args.push_back(std::move(remote));
         save({{"state", "submitting"}});
         // Cancellation may arrive during preparation. After execute starts, dispatch is uncertain.

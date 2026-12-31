@@ -116,8 +116,7 @@ fs::path executable(fs::path program, const fs::path &cwd, const Variables &vars
     for (;;) {
         const auto end = path.find(L';');
         auto dir = path.substr(0, end);
-        if (dir.size() >= 2 && dir.front() == L'"' && dir.back() == L'"')
-            dir = dir.substr(1, dir.size() - 2);
+        unquote_windows_path_entry(dir);
         if (!dir.empty()) {
             const auto candidate = cwd / fs::path(dir) / program;
             const DWORD attrs = GetFileAttributesW(candidate.c_str());
