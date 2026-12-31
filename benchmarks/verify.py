@@ -82,7 +82,7 @@ def run_case(command, case, iteration):
         return row
     row.update(state=state, exit=job["exit"])
     mismatches = []
-    if job["exit"] != case.code or state != ("failed" if case.code else "done"):
+    if result.returncode != case.code or job["exit"] != case.code or state != ("failed" if case.code else "done"):
         mismatches.append("status")
     try:
         logs = invoke([command[0], "logs", job_id])

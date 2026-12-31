@@ -22,7 +22,7 @@ std::string conversation_id(std::string id) {
     // /resume in the TUI accepts prefixes. Batch jobs must pin the whole ID.
     if (id.size() != 36) return {};
     for (size_t i = 0; i < id.size(); ++i) {
-        char& c = id[i];
+        char &c = id[i];
         if (c >= 'A' && c <= 'F') c = static_cast<char>(c + ('a' - 'A'));
         const bool dash = i == 8 || i == 13 || i == 18 || i == 23;
         if (dash ? c != '-' : !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))) return {};
@@ -32,7 +32,7 @@ std::string conversation_id(std::string id) {
 
 // Keep the launcher directory stable for installations that require workspace
 // trust. Neither job data nor the tmux socket belongs in this directory.
-fs::path launcher(const Job& job) {
+fs::path launcher(const Job &job) {
     auto dir = fs::absolute(job.dir).parent_path().parent_path() / "gemini-workspace";
     if (auto override = std::getenv("STRATO_GEMINI_DIR"); override && *override) {
         dir = override;
@@ -40,26 +40,34 @@ fs::path launcher(const Job& job) {
     } else if (::mkdir(dir.c_str(), 0700) && errno != EEXIST)
         throw std::runtime_error("Cannot create the Gemini launcher directory");
     struct stat st{};
-    if (::lstat(dir.c_str(), &st) || !S_ISDIR(st.st_mode) || st.st_uid != ::geteuid()
-        || (st.st_mode & 0077) || !fs::is_empty(dir))
+    if (::lstat(dir.c_str(), &st) || !S_ISDIR(st.st_mode) || st.st_uid != ::geteuid() ||
+        (st.st_mode & 0077) || !fs::is_empty(dir))
         throw std::runtime_error("Gemini requires a private empty directory at " + dir.string());
     return dir;
 }
 
-Proc client(const fs::path& dir) {
+Proc client(const fs::path &dir) {
     Proc p;
     p.cwd = dir;
     p.timeout = 8;
-    p.environment = {{"TERM", "xterm-256color"}, {"AGY_CLI_DISABLE_AUTO_UPDATE", "true"},
-                     {"PWD", dir.string()}};
+    p.environment = {
+        {"TERM", "xterm-256color"}, {"AGY_CLI_DISABLE_AUTO_UPDATE", "true"}, {"PWD", dir.string()}};
     // Retain the CLI's own sign-in and keyring, never forward unrelated API
     // keys, shell startup overrides or a parent tmux server to the new session.
-    static constexpr std::string_view keep[] = {
-        "PATH", "HOME", "USER", "LOGNAME", "LANG", "LC_CTYPE", "LC_ALL",
-        "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME",
-        "XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS"
-    };
-    for (char** e = environ; *e; ++e) {
+    static constexpr std::string_view keep[] = {"PATH",
+                                                "HOME",
+                                                "USER",
+                                                "LOGNAME",
+                                                "LANG",
+                                                "LC_CTYPE",
+                                                "LC_ALL",
+                                                "XDG_CONFIG_HOME",
+                                                "XDG_DATA_HOME",
+                                                "XDG_STATE_HOME",
+                                                "XDG_CACHE_HOME",
+                                                "XDG_RUNTIME_DIR",
+                                                "DBUS_SESSION_BUS_ADDRESS"};
+    for (char **e = environ; *e; ++e) {
         std::string_view entry(*e);
         auto name = entry.substr(0, entry.find('='));
         if (std::find(std::begin(keep), std::end(keep), name) == std::end(keep))
@@ -71,7 +79,8 @@ Proc client(const fs::path& dir) {
 class Terminal {
     Proc base;
     fs::path temp;
-public:
+
+  public:
     explicit Terminal(Proc p) : base(std::move(p)) {
         char path[] = "/tmp/stratopass-XXXXXX";
         if (!::mkdtemp(path)) throw std::runtime_error("Cannot create a private tmux directory");
@@ -79,13 +88,16 @@ public:
         base.args = {"tmux", "-u", "-f", "/dev/null", "-S", (temp / "socket").string()};
     }
     ~Terminal() {
-        try { call({"kill-server"}); } catch (...) {}
+        try {
+            call({"kill-server"});
+        } catch (...) {
+        }
         std::error_code ec;
         fs::remove(temp / "socket", ec);
         fs::remove(temp / "socket.lock", ec);
         fs::remove(temp, ec);
     }
-    std::string call(const Args& args, const std::string& input = {}) const {
+    std::string call(const Args &args, const std::string &input = {}) const {
         Proc p = base;
         p.args.insert(p.args.end(), args.begin(), args.end());
         p.input = input;
@@ -95,8 +107,8 @@ public:
         return r.out;
     }
     std::string screen() const { return call({"capture-pane", "-p", "-J"}); }
-    const fs::path& directory() const { return base.cwd; }
-    bool idle(const std::string& id) const {
+    const fs::path &directory() const { return base.cwd; }
+    bool idle(const std::string &id) const {
         auto title = call({"display-message", "-p", "#{pane_title}"});
         title.resize(title.find_last_not_of(" \t\r\n") + 1);
         return title == "stratopass idle " + id;
@@ -123,44 +135,50 @@ std::string_view footer(std::string_view text) {
     return text.substr(line + 1);
 }
 
-bool ready(const Terminal& terminal, bool bash, const std::string& id, std::string_view paste) {
+bool ready(const Terminal &terminal, bool bash, const std::string &id, std::string_view paste) {
     auto view = terminal.screen();
-    if (view.find("Do you trust") != std::string::npos ||
-        view.find("Allow once") != std::string::npos ||
+    if (view.find("Do you trust") != std::string::npos || view.find("Allow once") != std::string::npos ||
         view.find("Always allow") != std::string::npos)
-        throw std::runtime_error("Review Gemini workspace trust or approval manually in "
-                                 + terminal.directory().string());
+        throw std::runtime_error("Review Gemini workspace trust or approval manually in " +
+                                 terminal.directory().string());
     if (view.find("Conversation Not Opened") != std::string::npos ||
         view.find("is a local conversation") != std::string::npos ||
         view.find("send a message first") != std::string::npos ||
         view.find("Send a message first") != std::string::npos)
-        throw std::runtime_error("Gemini requires an existing remote conversation with a completed first message");
-    if (view.find("Loading conversation") != std::string::npos || !terminal.idle(id))
-        return false;
+        throw std::runtime_error(
+            "Gemini requires an existing remote conversation with a completed first message");
+    if (view.find("Loading conversation") != std::string::npos || !terminal.idle(id)) return false;
     auto status = footer(view);
     // agy 1.6.7 shows a bare ! instead of a mode banner on some terminals.
     // Match the input line, never an exclamation point inside chat text.
     auto line = status;
-    for (int i=0; i<2; ++i) {
-        auto newline=line.rfind('\n');
-        if (newline==line.npos) { line={}; break; }
-        line=line.substr(0,newline);
+    for (int i = 0; i < 2; ++i) {
+        auto newline = line.rfind('\n');
+        if (newline == line.npos) {
+            line = {};
+            break;
+        }
+        line = line.substr(0, newline);
     }
-    line.remove_prefix(line.rfind('\n')+1);
-    const bool prompt = line=="!" || line.starts_with("! ");
+    line.remove_prefix(line.rfind('\n') + 1);
+    if (auto first = line.find_first_not_of(" \t"); first != line.npos) line.remove_prefix(first);
+    line = line.substr(0, line.find_last_not_of(" \t\r") + 1);
+    const bool prompt = line == "!" || line.starts_with("! ");
     const bool active = status.find("activated bash mode") != status.npos ||
                         (prompt && view.find("remote workspace") != view.npos);
     if (prompt && active) {
-        if (paste.empty()) return bash && (line=="!" || line=="! ");
-        status=line;
+        if (paste.empty()) return bash && (line == "!" || line == "! ");
+        status = line;
     }
     if (!bash) return !active && view.find("remote workspace") != view.npos;
-    if (!active) return false;
-    if (paste.empty() || status.find(paste) != status.npos) return true;
+    if (!active || status.find("❯ ") != status.npos || status.find("\n> ") != status.npos) return false;
+    if (paste.empty()) return true;
+    if (prompt && status.substr(2) == paste) return true;
+    if (!prompt && status.find("! " + std::string(paste)) != status.npos) return true;
     // The wrapper is printable ASCII on one line, so bytes == characters.
     // A lost or incomplete paste must never produce an Enter keystroke.
     auto start = status.rfind("[Pasted text #");
-    if (start == status.npos) return false;
+    if (start == status.npos || start < 2 || status.substr(start - 2, 2) != "! ") return false;
     auto label = status.substr(start + std::string_view("[Pasted text #").size());
     auto end = label.find_first_not_of("0123456789");
     return end != 0 && end != label.npos &&
@@ -180,10 +198,14 @@ std::string unwrap(std::string_view screen) {
         if (line.ends_with("│")) line.remove_suffix(3);
         line = line.substr(0, line.find_last_not_of(" \t\r") + 1);
         while (!line.empty()) {
-            if (line.starts_with("│") || line.starts_with("⎿")) line.remove_prefix(3);
-            else if (line.starts_with("\xc2\xa0")) line.remove_prefix(2);
-            else if (line.front() == ' ' || line.front() == '\t') line.remove_prefix(1);
-            else break;
+            if (line.starts_with("│") || line.starts_with("⎿"))
+                line.remove_prefix(3);
+            else if (line.starts_with("\xc2\xa0"))
+                line.remove_prefix(2);
+            else if (line.front() == ' ' || line.front() == '\t')
+                line.remove_prefix(1);
+            else
+                break;
         }
         text.append(line);
         if (nl == screen.npos) break;
@@ -193,7 +215,7 @@ std::string unwrap(std::string_view screen) {
 }
 } // namespace
 
-Outcome run_gemini(const Job& job, const Save& save) {
+Outcome run_gemini(const Job &job, const Save &save) {
     bool submitted = false;
     auto cancelled = [&] { return fs::exists(job.dir / "cancel"); };
     const Outcome stopped{"cancelled", 130, "Cancelled before Gemini submission"};
@@ -210,7 +232,7 @@ Outcome run_gemini(const Job& job, const Save& save) {
             throw std::runtime_error("Invalid Gemini executable");
         auto command = remote_command(job);
         if (command.empty() || std::any_of(command.begin(), command.end(),
-                [](unsigned char c) { return c < 32 || c > 126; }))
+                                           [](unsigned char c) { return c < 32 || c > 126; }))
             throw std::runtime_error("Gemini requires a single printable command");
         // The remote Python -c argument must fit Linux's per-argument limit.
         if (command.size() >= 128 * 1024)
@@ -223,13 +245,14 @@ Outcome run_gemini(const Job& job, const Save& save) {
         int major, minor, patch;
         char extra;
         // Before 1.6.4 shell mode could execute a collapsed paste's literal label.
-        if (version.code || std::sscanf(version.out.c_str(), "%5d.%5d.%5d %c", &major, &minor, &patch, &extra) != 3
-            || major < 1 || (major == 1 && (minor < 6 || (minor == 6 && patch < 4))))
+        if (version.code ||
+            std::sscanf(version.out.c_str(), "%5d.%5d.%5d %c", &major, &minor, &patch, &extra) != 3 ||
+            major < 1 || (major == 1 && (minor < 6 || (minor == 6 && patch < 4))))
             throw std::runtime_error("Gemini remote Bash requires Antigravity CLI 1.6.4 or newer");
 
         Terminal terminal(std::move(p));
-        terminal.call({"new-session", "-d", "-x", "4096", "-y", "80",
-                       agy, "--settings", title_settings(), "--remote-agent", "--resume", id});
+        terminal.call({"new-session", "-d", "-x", "4096", "-y", "80", agy, "--settings",
+                       title_settings(), "--remote-agent", "--resume", id});
         auto wait_ready = [&](bool bash, auto duration, std::string_view paste = {}) {
             auto until = Clock::now() + duration;
             while (Clock::now() < until && !cancelled()) {
@@ -239,11 +262,11 @@ Outcome run_gemini(const Job& job, const Save& save) {
             return false;
         };
         if (!wait_ready(false, 55s))
-            throw std::runtime_error("Check local python3, agy --remote-agent --resume and workspace trust in "
-                                     + dir.string());
+            throw std::runtime_error(
+                "Check local python3, agy --remote-agent --resume and workspace trust in " +
+                dir.string());
         terminal.call({"send-keys", "-l", "!"});
-        if (!wait_ready(true, 5s))
-            throw std::runtime_error("Gemini did not confirm remote Bash mode");
+        if (!wait_ready(true, 5s)) throw std::runtime_error("Gemini did not confirm remote Bash mode");
 
         // Keep the payload off the local process command line. No newline,
         // model prompt, approval key or local shell fallback.
@@ -265,16 +288,23 @@ Outcome run_gemini(const Job& job, const Save& save) {
             auto view = unwrap(terminal.screen());
             const bool can_expand = view.find("ctrl+o to expand") != std::string::npos;
             if (auto pos = view.find(marker); pos != std::string::npos) {
-                if (auto receipt = find_receipt(view.substr(pos), job.id)) return import_receipt(job, *receipt);
+                if (auto receipt = find_receipt(view.substr(pos), job.id))
+                    return import_receipt(job, *receipt);
             }
             if (!expanded && can_expand && terminal.idle(id)) {
                 terminal.call({"send-keys", "C-o"});
                 expanded = true;
             }
         }
-        return {"unknown", {}, "Gemini disconnected without a verified receipt. Check the remote session before retrying"};
-    } catch (const std::exception& e) {
-        if (submitted) return {"unknown", {}, "Gemini submission unconfirmed. Check the remote session before retrying"};
+        return {
+            "unknown",
+            {},
+            "Gemini disconnected without a verified receipt. Check the remote session before retrying"};
+    } catch (const std::exception &e) {
+        if (submitted)
+            return {"unknown",
+                    {},
+                    "Gemini submission unconfirmed. Check the remote session before retrying"};
         std::error_code ec;
         if (fs::exists(job.dir / "cancel", ec)) return stopped;
         return {"blocked", {}, e.what()};

@@ -14,7 +14,7 @@ namespace {
 constexpr auto wrapper = R"sh(if [ -n "$1" ]; then CDPATH= cd -P -- "$1" || exit 126; fi
 shift
 exec 3>&2 2>/dev/null
-"$@" 2>&3 3>&-
+/bin/sh -c 'exec 2>&3 3>&-; exec "$@"' sh "$@"
 rc=$?
 exec 2>&3 3>&-
 case "$rc" in
@@ -22,7 +22,7 @@ case "$rc" in
 esac
 exit "$rc")sh";
 
-int take_status(const fs::path& path) {
+int take_status(const fs::path &path) {
     char bytes[sizeof("stratopass-status=255") - 1];
     constexpr auto length = static_cast<off_t>(sizeof(bytes));
     const int fd = ::open(path.c_str(), O_RDWR | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
@@ -40,7 +40,7 @@ int take_status(const fs::path& path) {
 }
 } // namespace
 
-std::string shell_quote(const std::string& s) {
+std::string shell_quote(const std::string &s) {
     std::string result = "'";
     for (char c : s) {
         if (c == '\0') throw std::invalid_argument("NUL in shell argument");
@@ -57,16 +57,16 @@ std::string shell_quote(const std::string& s) {
     return result;
 }
 
-std::string shell_join(const Args& args) {
+std::string shell_join(const Args &args) {
     std::string result;
-    for (const auto& arg : args) {
+    for (const auto &arg : args) {
         if (!result.empty()) result += ' ';
         result += shell_quote(arg);
     }
     return result;
 }
 
-Outcome run_ssh(const Job& j, const Save& save) {
+Outcome run_ssh(const Job &j, const Save &save) {
     constexpr auto allowed = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_.-";
     if (j.workspace.empty() || j.workspace.find_first_of("_.-") == 0 ||
         j.workspace.find_first_not_of(allowed) != std::string::npos)
@@ -89,41 +89,58 @@ Outcome run_ssh(const Job& j, const Save& save) {
     p.err_file = j.dir / "stderr";
     p.limit = 0;
     try {
-        if (fs::exists(p.cancel_file))
-            return {"unknown", {}, "SSH cancelled before launch"};
+        if (fs::exists(p.cancel_file)) return {"unknown", {}, "SSH cancelled before launch"};
 
         // GNU timeout manages a process group by default. Deliver one quoted
         // command string to the login shell since SSH joins extra arguments.
         Args command{"/bin/sh", "-c", wrapper, "stratopass", j.cwd,
-                     "timeout", "-k", "5s", "--", std::to_string(j.timeout) + "s"};
+                     "timeout", "-k", "5s",    "--",         std::to_string(j.timeout) + "s"};
         if (!j.script.empty()) {
             p.input = read_file(j.script, 1024 * 1024);
-            if (p.input.find('\0') != std::string::npos)
-                return {"blocked", {}, "NUL in shell script"};
+            if (p.input.find('\0') != std::string::npos) return {"blocked", {}, "NUL in shell script"};
             command.insert(command.end(), {"/bin/sh", "-s", "--"});
         }
         command.insert(command.end(), j.argv.begin(), j.argv.end());
         const auto remote = "exec " + shell_join(command);
-        if (remote.size() >= 128 * 1024)
-            return {"blocked", {}, "quoted command too long, use --script"};
+        if (remote.size() >= 128 * 1024) return {"blocked", {}, "quoted command too long, use --script"};
         // Preserve the profile's proxy, identity and host-key settings. Replace
         // its interactive login command with our own non-interactive session.
-        p.args = {j.bin.empty() ? "ssh" : j.bin, "-T", "-S", "none",
-                  "-o", "BatchMode=yes", "-o", "ForwardAgent=no",
-                  "-o", "ClearAllForwardings=yes", "-o", "ForwardX11=no",
-                  "-o", "StrictHostKeyChecking=yes", "-o", "ConnectTimeout=30",
-                  "-o", "RemoteCommand=none", "-o", "SessionType=default",
-                  "-o", "ForkAfterAuthentication=no", "-o", "StdinNull=no",
-                  "--", j.workspace, remote};
+        p.args = {j.bin.empty() ? "ssh" : j.bin,
+                  "-T",
+                  "-S",
+                  "none",
+                  "-o",
+                  "BatchMode=yes",
+                  "-o",
+                  "ForwardAgent=no",
+                  "-o",
+                  "ClearAllForwardings=yes",
+                  "-o",
+                  "ForwardX11=no",
+                  "-o",
+                  "StrictHostKeyChecking=yes",
+                  "-o",
+                  "ConnectTimeout=30",
+                  "-o",
+                  "RemoteCommand=none",
+                  "-o",
+                  "SessionType=default",
+                  "-o",
+                  "ForkAfterAuthentication=no",
+                  "-o",
+                  "StdinNull=no",
+                  "--",
+                  j.workspace,
+                  remote};
         save({{"state", "submitting"}});
-    } catch (const std::exception& e) {
+    } catch (const std::exception &e) {
         return {"blocked", {}, e.what()};
     }
 
     Capture result;
     try {
         result = execute(p);
-    } catch (const std::exception& e) {
+    } catch (const std::exception &e) {
         return {"unknown", {}, e.what()};
     }
     if (result.cancelled) return {"unknown", {}, "SSH cancelled, remote status unknown"};

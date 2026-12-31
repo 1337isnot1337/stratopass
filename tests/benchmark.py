@@ -86,3 +86,8 @@ for state in ("blocked", "awaiting_receipt"):
     assert result["attempted"] == 1 and result["accuracy"] == 0
     assert result["median_elapsed_ms"] is None and result["completed_accuracy"] is None
     assert result["usage"]["status"] == "unavailable"
+
+wrong_status = job("x", 0)
+wrong_status.returncode = 3
+result = report("ssh", 1, [wrong_status, logs(b"hello\n")])
+assert result["results"][0]["mismatches"] == ["status"]

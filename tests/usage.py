@@ -66,7 +66,7 @@ send({"id": request["id"], "result": {"summary": {"lifetimeTokens": 99999},
 
 with tempfile.TemporaryDirectory() as tmp:
     root = Path(tmp)
-    cli = root / "codex4"
+    cli = root / "custom-codex"
     cli.write_text("#!" + sys.executable + " -I\n" + server)
     cli.chmod(0o700)
     env = dict(HOME=tmp, PATH=tmp, CODEX_HOME="private", OPENAI_API_KEY="private",
@@ -75,7 +75,7 @@ with tempfile.TemporaryDirectory() as tmp:
 
     def check(mode, expected, target=thread):
         (root / "mode").write_text(mode)
-        result = subprocess.run([sys.executable, "-I", helper, "--cli", "codex4", target],
+        result = subprocess.run([sys.executable, "-I", helper, "--cli", "custom-codex", target],
                                 env=env, cwd=root, capture_output=True, timeout=6)
         assert not result.stderr and b"private" not in result.stdout, mode
         assert json.loads(result.stdout) == expected, mode
