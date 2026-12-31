@@ -63,23 +63,31 @@ raise SystemExit(code)
 '''
 
 
+class BenchmarkError(ValueError):
+    """Diagnostic built only from known fixture labels and numeric checks."""
+
+
 def check_logs(state, job, capture):
     if not re.fullmatch("[0-9a-f]{16}", job["id"]):
-        raise ValueError("invalid SSH job ID")
+        raise BenchmarkError("invalid SSH job ID")
     folder = state / "jobs" / job["id"]
     stored = 0
     for name, size in SIZES.items():
         keep = size if capture is None else capture
-        dropped = job.get(name + "_dropped", 0)
+        field = name + "_dropped"
+        dropped = job.get(field, 0 if capture is None else None)
+        # Check both counters on every trial, including the zero-byte capture.
+        if type(dropped) is not int or dropped != size - keep:
+            raise BenchmarkError(f"expected {field}={size - keep}")
         path = folder / name
-        if type(dropped) is not int or dropped != size - keep or path.stat().st_size != keep:
-            raise ValueError(f"wrong retained or dropped byte count for {name}")
+        if path.stat().st_size != keep:
+            raise BenchmarkError(f"expected {keep} retained {name} bytes")
         with path.open("rb") as log:
             for index in range(dropped // 65536, size // 65536):
                 marker = index + (128 if name == "stderr" else 0)
                 expected = bytes([marker]) * (min(keep, 65536) - 256) + bytes(range(256))
                 if log.read(65536) != expected:
-                    raise ValueError(f"incorrect saved {name} block {index}")
+                    raise BenchmarkError(f"incorrect saved {name} block {index}")
         stored += keep
     return stored
 
@@ -108,31 +116,31 @@ def sample(binary, capture):
         code = os.waitstatus_to_exitcode(status)
         error_bytes = os.fstat(err.fileno()).st_size
         if code != EXIT or error_bytes:
-            raise ValueError(f"SSH run exited {code} with {error_bytes} stderr bytes")
+            raise BenchmarkError(f"SSH run exited {code} with {error_bytes} stderr bytes")
         out.seek(0)
         job = json.load(out)
         if (job["provider"] != "ssh" or job["state"] != "failed" or
                 type(job["exit"]) is not int or job["exit"] != EXIT or
                 job.get("capture", False) is not bounded or
                 (bounded and (type(job["tail"]) is not int or job["tail"] != capture))):
-            raise ValueError("incorrect SSH job status")
+            raise BenchmarkError("incorrect SSH job status")
         stored = check_logs(state, job, capture)
         wire = json.loads((root / "wire.json").read_bytes())
         if (not isinstance(wire, dict) or
                 wire.keys() != {"command_bytes", "stdin_bytes", "stdout_bytes", "stderr_bytes"} or
                 any(type(n) is not int or n < 0 for n in wire.values())):
-            raise ValueError("invalid SSH byte counts")
+            raise BenchmarkError("invalid SSH byte counts")
         if bounded:
             if not wire["stdin_bytes"] or not wire["stdout_bytes"] or wire["stderr_bytes"]:
-                raise ValueError("expected a wrapper on stdin and a receipt on stdout")
+                raise BenchmarkError("expected a wrapper on stdin and a receipt on stdout")
         elif wire["stdin_bytes"] or any(wire[k + "_bytes"] != size for k, size in SIZES.items()):
-            raise ValueError("default SSH did not transfer both complete streams")
+            raise BenchmarkError("default SSH did not transfer both complete streams")
         request = wire["command_bytes"] + wire["stdin_bytes"]
         response = wire["stdout_bytes"] + wire["stderr_bytes"]
         # Check every trial against the raw output alone, a conservative lower
         # bound on either default run's bidirectional traffic.
         if bounded and 100 * (request + response) >= sum(SIZES.values()):
-            raise ValueError("capture must reduce traffic by more than 99% including its request")
+            raise BenchmarkError("capture must reduce traffic by more than 99% including its request")
         state_bytes = sum(p.stat().st_size for p in state.rglob("*") if p.is_file())
         counts = dict(wire, request_bytes=request, response_bytes=response, wire_bytes=request + response,
                       log_bytes=stored, state_bytes=state_bytes,
@@ -148,9 +156,11 @@ def compare(baseline, candidate):
         for name in reversed(cases) if trial % 2 else cases:
             try:
                 result = sample(*cases[name])
-            except (OSError, KeyError, TypeError, UnicodeError, json.JSONDecodeError, RecursionError) as exc:
+            except BenchmarkError as exc:
+                raise BenchmarkError(f"{name} failed ({exc})") from None
+            except Exception as exc:
                 # Paths can contain job IDs and parse errors can contain child output.
-                raise ValueError(f"{name} failed ({type(exc).__name__})") from None
+                raise BenchmarkError(f"{name} failed ({type(exc).__name__})") from None
             if trial:
                 runs[name].append(result)
     report = dict(synthetic=True, samples=SAMPLES, exit=EXIT, generated_bytes=SIZES,
@@ -167,7 +177,7 @@ def compare(baseline, candidate):
     for name in ("baseline_default", "candidate_default"):
         full = report[name]
         if full["state_bytes"] <= bounded["state_bytes"]:
-            raise ValueError(f"capture did not reduce logical storage vs {name}")
+            raise BenchmarkError(f"capture did not reduce logical storage vs {name}")
         report["vs_" + name] = dict(
             log_bytes_saved=full["log_bytes"] - bounded["log_bytes"],
             state_bytes_saved=full["state_bytes"] - bounded["state_bytes"],
@@ -176,10 +186,26 @@ def compare(baseline, candidate):
     return report
 
 
-if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+class BenchmarkParser(argparse.ArgumentParser):
+    def error(self, message):
+        self.exit(2, "Expected bounded.py BASELINE CANDIDATE\n")
+
+
+def main():
+    parser = BenchmarkParser(prog="bounded.py", description=__doc__)
     parser.add_argument("baseline")
     parser.add_argument("candidate")
     args = parser.parse_args()
     print(json.dumps(compare(os.path.abspath(args.baseline), os.path.abspath(args.candidate)),
                      separators=(",", ":")))
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except KeyboardInterrupt:
+        raise SystemExit(130) from None
+    except BenchmarkError as exc:
+        raise SystemExit(str(exc)) from None
+    except Exception:
+        raise SystemExit("bounded capture benchmark failed") from None

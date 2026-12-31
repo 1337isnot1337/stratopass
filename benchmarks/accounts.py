@@ -31,9 +31,11 @@ def measure(binary, command, env):
     start = time.monotonic_ns()
     usage = resource.getrusage(resource.RUSAGE_CHILDREN)
     result = subprocess.run([binary, *command], env=env, stdin=subprocess.DEVNULL,
-                            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, check=True, timeout=10)
+                            capture_output=True, check=True, timeout=10)
     wall = (time.monotonic_ns() - start) / 1e6
     end = resource.getrusage(resource.RUSAGE_CHILDREN)
+    if result.stderr:
+        raise ValueError("unexpected account benchmark stderr")
     cpu = (end.ru_utime - usage.ru_utime + end.ru_stime - usage.ru_stime) * 1000
     return json.loads(result.stdout), (wall, cpu)
 
@@ -57,7 +59,7 @@ def compare(binaries, root, size, fixture):
         details = dict(fixture=fixture, identities=pins)
 
     # Each build must create its own slots on warmup.
-    results = {p.resolve(strict=True): [] for p in binaries}
+    results = {p: [] for p in binaries}
     environments = {p: environment(root / str(i), rows) for i, p in enumerate(results)}
     for trial in range(4):
         for binary in list(results)[::1 if trial % 2 else -1]:
@@ -92,11 +94,14 @@ def main():
                         help="time offline inventory with distinct and shared pins instead of batch plans")
     parser.add_argument("binary", type=Path, nargs="+")
     args = parser.parse_args()
+    binaries = [p.resolve(strict=True) for p in args.binary]
+    if len(set(binaries)) != len(binaries):
+        parser.exit(2, "account benchmark requires distinct executable paths\n")
     fixtures = ("distinct", "shared") if args.pinned_fixture else ("batch",)
     for size in (11, 256):
         for fixture in fixtures:
             with tempfile.TemporaryDirectory() as directory:
-                compare(args.binary, Path(directory).resolve(), size, fixture)
+                compare(binaries, Path(directory).resolve(), size, fixture)
 
 
 if __name__ == "__main__":

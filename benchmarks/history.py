@@ -2,7 +2,8 @@
 
 Use one private history for all commands. Discard one warmup per command,
 then rotate the order over three rounds. GNU time measures CLI peak RSS.
-Wall time, CPU time and logical read bytes (rchar) include that launcher.
+Wall time, user plus system CPU time and logical read bytes (rchar) cover
+both the CLI and its GNU time launcher.
 Report null if procfs does not expose rchar. Only correctness and the
 strictly greater than 99% stdout reduction are pass/fail criteria.
 """
@@ -19,6 +20,10 @@ import time
 JOBS = 5000
 LIMIT = 10
 SAMPLES = 3
+
+
+class HistoryError(Exception):
+    """Benchmark checks whose messages are safe to display."""
 
 
 def seed(root):
@@ -64,21 +69,22 @@ def measure(args, env, expected):
         after, _ = rchar()
         reads = None if before is None or after is None else after - before - overhead
         if status or err.seek(0, os.SEEK_END):
-            raise RuntimeError(f"list failed or wrote stderr (exit {os.waitstatus_to_exitcode(status)})")
+            raise HistoryError(f"list failed or wrote stderr (exit {os.waitstatus_to_exitcode(status)})")
         size = out.seek(0, os.SEEK_END)
         out.seek(0)
         if json.load(out) != expected:
-            raise ValueError(f"list did not return the newest {len(expected)} records in order")
+            raise HistoryError(f"list did not return the newest {len(expected)} records in order")
         return wall_ms, (usage.ru_utime + usage.ru_stime) * 1000, int(metrics.read_text()), size, reads
 
 
 def summarize(samples):
     wall, cpu, rss, sizes, reads = zip(*samples)
     if len(set(sizes)) != 1:
-        raise ValueError("list output size varied across identical requests")
-    return dict(median_wall_ms=round(median(wall), 3), median_cpu_ms=round(median(cpu), 3),
+        raise HistoryError("list output size varied across identical requests")
+    return dict(median_wall_ms=round(median(wall), 3),
+                median_cli_and_launcher_cpu_ms=round(median(cpu), 3),
                 peak_rss_kib=max(rss), output_bytes=sizes[0],
-                median_cli_rchar_bytes=median(reads) if None not in reads else None)
+                median_cli_and_launcher_rchar_bytes=median(reads) if None not in reads else None)
 
 
 def compare(baseline, candidate):
@@ -107,11 +113,25 @@ def compare(baseline, candidate):
     return report
 
 
+class BenchmarkParser(argparse.ArgumentParser):
+    def error(self, message):
+        # argparse normally echoes unexpected arguments, including private paths.
+        self.exit(2, "Expected history.py BASELINE CANDIDATE\n")
+
+
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = BenchmarkParser(prog="history.py", description=__doc__)
     parser.add_argument("baseline", type=Path)
     parser.add_argument("candidate", type=Path)
     args = parser.parse_args()
-    report = compare(str(args.baseline.resolve(strict=True)), str(args.candidate.resolve(strict=True)))
-    print(json.dumps(report, separators=(",", ":")))
+    try:
+        report = compare(str(args.baseline.resolve(strict=True)), str(args.candidate.resolve(strict=True)))
+        print(json.dumps(report, separators=(",", ":")))
+    except KeyboardInterrupt:
+        raise SystemExit(130) from None
+    except HistoryError as error:
+        raise SystemExit(str(error)) from None
+    except Exception as error:
+        # Filesystem and decoding errors can contain paths or captured data.
+        raise SystemExit(f"History benchmark failed ({type(error).__name__})") from None
     raise SystemExit(0 if report["passed"] else 1)

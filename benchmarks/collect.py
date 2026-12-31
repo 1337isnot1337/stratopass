@@ -3,8 +3,11 @@
 GNU time measures CLI peak RSS and minor page faults without Python's RSS
 floor. Wall time includes the launcher and stdin transfer. Discard one warmup
 per binary and alternate order. Only correctness failures stop the comparison.
-Linux logical bytes (rchar) and read calls (syscr) cover the whole invocation,
-including GNU time and the harness's pipe reads. Missing counters report null.
+
+median_rchar_bytes measures logical bytes read and median_read_calls counts
+read calls (Linux rchar and syscr). Both include GNU time, the CLI reading
+stdin and Python reading the output pipes. These totals cannot isolate parser
+reads or measure physical disk traffic. Missing counters report null.
 """
 import argparse
 from base64 import b64encode
@@ -35,6 +38,7 @@ def read_counters():
 
 
 def receipt():
+    # Both versions accept the original per-stream digest format.
     data = dict(job=JOB, exit=0, **DROPPED)
     for name, stream in STREAMS.items():
         data[name] = b64encode(stream).decode("ascii")
@@ -58,7 +62,8 @@ def sample(binary, payload):
         start = time.perf_counter()
         result = subprocess.run(args, input=payload, env=env, capture_output=True, timeout=10)
         elapsed = (time.perf_counter() - start) * 1000
-        # Linux adds child I/O to the parent's counters on reap.
+        # Reaping GNU time adds its reads and the CLI's to the harness totals.
+        # Take the second snapshot before reading any saved files or metrics.
         after = read_counters()
         read_bytes = read_calls = None
         if before is not None and after is not None:
@@ -67,11 +72,15 @@ def sample(binary, payload):
         if result.returncode:
             raise ValueError("collection exited unsuccessfully")
         record = json.loads(result.stdout)
+        saved = json.loads(meta.read_text())
+        counts = json.loads((job / "receipt.json").read_text())
         expected = dict(initial, state="done", exit=0, manual=True, **DROPPED)
-        if (result.stderr or json.loads(meta.read_text()) != record or
-                any(record[k] != v or type(record[k]) != type(v) for k, v in expected.items()) or
-                json.loads((job / "receipt.json").read_text()) != DROPPED):
+        if result.stderr or saved != record or counts != DROPPED:
             raise ValueError("incorrect collection metadata or unexpected stderr")
+        # Python equality alone accepts false and 0.0 as a zero byte count.
+        for row, required in ((record, expected), (saved, expected), (counts, DROPPED)):
+            if any(type(row[k]) is not type(v) or row[k] != v for k, v in required.items()):
+                raise ValueError("incorrect collection field type or value")
         for name, stream in STREAMS.items():
             if (job / name).read_bytes() != stream:
                 raise ValueError(f"incorrect collected {name}")

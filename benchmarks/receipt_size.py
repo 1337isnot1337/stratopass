@@ -1,4 +1,4 @@
-"""Compare expected Codex agent receipt bytes, excluding the final print newline."""
+"""Compare legacy and compact receipt sizes for Codex agent and Claude, excluding the print newline."""
 from base64 import b64encode
 from hashlib import sha256
 import json
@@ -16,20 +16,22 @@ def size(receipt):
 
 
 def compare():
-    # Each fixture gives retained tails, omitted counts and expected JSON sizes.
+    # Each fixture gives the exit code, retained tails, omitted counts and expected JSON sizes.
+    binary = bytes(range(256))
     cases = (
-        ("hello", b"hello\n", b"", 0, 0, (271, 122)),
-        ("empty", b"", b"", 0, 0, (263, 114)),
-        ("omission", b"\xff", b"\x00", 4095, 1023, (277, 128)),
-        ("binary_512", bytes(range(256)) * 2, b"", 0, 0, (947, 798)),
+        ("hello", 0, b"hello\n", b"", 0, 0, (271, 122)),
+        ("empty", 0, b"", b"", 0, 0, (263, 114)),
+        ("omission", 0, b"\xff", b"\x00", 4095, 1023, (277, 128)),
+        ("binary_512", 0, binary * 2, b"", 0, 0, (947, 798)),
+        ("both_2300", 23, (binary * 12)[-2300:], (binary[::-1] * 10)[-2300:], 772, 260, (6404, 6255)),
     )
     report = {}
-    for name, out, err, od, ed, expected in cases:
+    for name, code, out, err, od, ed, expected in cases:
         o, e = encoded(out), encoded(err)
-        legacy = dict(job=JOB, exit=0, stdout=o, stdout_dropped=od, stdout_sha256=sha256(out).hexdigest(),
+        legacy = dict(job=JOB, exit=code, stdout=o, stdout_dropped=od, stdout_sha256=sha256(out).hexdigest(),
                       stderr=e, stderr_dropped=ed, stderr_sha256=sha256(err).hexdigest())
-        payload = "\n".join((JOB, "0", o, str(od), e, str(ed))).encode("ascii")
-        compact = dict(job=JOB, exit=0, o=o, od=od, e=e, ed=ed, h=encoded(sha256(payload).digest()))
+        payload = "\n".join((JOB, str(code), o, str(od), e, str(ed))).encode("ascii")
+        compact = dict(job=JOB, exit=code, o=o, od=od, e=e, ed=ed, h=encoded(sha256(payload).digest()))
         before, after = size(legacy), size(compact)
         if (before, after) != expected:
             raise ValueError(f"{name}: expected {expected} bytes, got {(before, after)}")

@@ -1,8 +1,11 @@
-"""Compare 16 MiB SSH pulls offline on Linux, with no performance thresholds.
+"""Compare 16 MiB SSH pulls offline on Linux against v0.3.1.
 
-Wall and CPU time include the mock sender. It samples the native CLI's VmHWM
-after its last flush, before exiting, so later CLI allocations are excluded.
+Wall and CPU time cover CLI launch through exit, including the mock SSH sender.
+After flushing the last payload bytes and before exiting, the sender samples
+the parent CLI's VmHWM. This excludes sender memory and later CLI allocations.
 Fixture generation and verification are untimed. Discard one warmup per binary.
+Fail after JSON output if the candidate's median peak RSS exceeds both
+24,576 KiB and 80% of the baseline.
 """
 import argparse
 import hashlib
@@ -130,3 +133,7 @@ if __name__ == "__main__":
     except (OSError, RuntimeError, ValueError):
         sys.exit("Pull benchmark failed")
     print(json.dumps(report, separators=(",", ":")))
+    baseline_rss = report["baseline"]["median_peak_rss_kib"]
+    candidate_rss = report["candidate"]["median_peak_rss_kib"]
+    if candidate_rss > 24576 and candidate_rss > 0.8 * baseline_rss:
+        sys.exit("Pull median peak RSS exceeds both 24576 KiB and 80% of the baseline")

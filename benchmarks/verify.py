@@ -37,6 +37,17 @@ printf 'argc=%s\n' "$#" >&2
 exit 23
 ''')
 
+BOTH_STREAMS_2300 = Case(
+    "both-streams-2300", ["--script", "-"],
+    bytes(range(256)) * 12, bytes(range(255, -1, -1)) * 10, 23,
+    stdin=b'''python3 -I - <<'PY'
+import sys
+sys.stdout.buffer.write(bytes(range(256)) * 12)
+sys.stderr.buffer.write(bytes(range(255, -1, -1)) * 10)
+PY
+exit 23
+''')
+
 
 def cases(script):
     script.write_text("""printf '%s:%s|%s\\n' "$#" "$1" "$2"\n""", encoding="utf-8")
@@ -73,6 +84,9 @@ def invoke(args, stdin=None):
 
 def run_case(command, case, iteration, account=None, provider=None, capture=None):
     row = {"case": case.name, "iteration": iteration, "state": "unknown", "usage": {}}
+    if capture is None:
+        # Receipt providers need room for both complete streams.
+        command = command + ["--tail", str(max(512, len(case.stdout), len(case.stderr)))]
     started = time.monotonic()
     try:
         result = invoke(command + case.args, case.stdin)
@@ -145,7 +159,8 @@ def main():
     parser.add_argument("-w", "--workspace")
     parser.add_argument("--extended", action="store_true", help="add 40 edge cases")
     parser.add_argument("--case", action="append", dest="names", metavar="NAME",
-                        help="run only this case, repeat for multiple names (stdin-script is opt-in)")
+                        help="run only this case, repeat for multiple names "
+                             "(stdin-script and both-streams-2300 are opt-in)")
     parser.add_argument("--capture", type=int, metavar="N",
                         help="check the last N bytes and exact dropped counts on a remote provider")
     parser.add_argument("--limit", type=int, help="maximum cases per repeat")
@@ -166,11 +181,9 @@ def main():
     else:
         target_args = ["--provider", args.provider]
     command = [args.binary, "run", "--json", *target_args, "--timeout", "120"]
-    if args.capture is None:
-        command += ["--tail", "512"]
-    elif args.provider == "local":
-        parser.error("--capture requires a remote provider")
-    else:
+    if args.capture is not None:
+        if args.provider == "local":
+            parser.error("--capture requires a remote provider")
         option = "--capture" if args.provider in ("ssh", "codex") else "--tail"
         command += [option, str(args.capture)]
     if args.workspace:
@@ -183,6 +196,7 @@ def main():
         if args.names:
             by_name = {case.name: case for case in suite}
             by_name[STDIN_SCRIPT.name] = STDIN_SCRIPT
+            by_name[BOTH_STREAMS_2300.name] = BOTH_STREAMS_2300
             unknown = set(args.names) - by_name.keys()
             if unknown:
                 parser.error("unknown case(s) in selected suite: " + ", ".join(sorted(unknown)))

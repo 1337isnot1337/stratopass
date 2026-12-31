@@ -1,7 +1,7 @@
 """Compare absolute StratoPass executable paths offline on Linux, one JSON line each.
 
-Pass the baseline first, then one or more candidates. Reports label the binaries
-baseline, candidate-1, etc. Regressions fail the command after JSON output.
+Pass the baseline first, then one or more distinct candidates. Regressions
+fail the command after JSON output. Use --single for an ungated measurement.
 Each case discards one warmup and times three whole CLI invocations, alternating
 binary order. Batches use one worker. Filesystem speed and CI load affect timing.
 Linux wait4 includes CPU from reaped descendants. Peak RSS is the largest
@@ -183,8 +183,13 @@ def version(binary):
 
 
 def compare(paths):
-    reports = [{"binary": f"candidate-{i}" if i else "baseline", "version": version(path),
-                "samples": SAMPLES} for i, path in enumerate(paths)]
+    # Reject aliases of the same executable before even the version probes.
+    files = {(st.st_dev, st.st_ino) for st in map(os.stat, paths)}
+    if len(files) != len(paths):
+        raise CheckFailed("supply distinct executables")
+    first = "single" if len(paths) == 1 else "baseline"
+    reports = [{"binary": f"candidate-{i}" if i else first, "role": "candidate" if i else first,
+                "version": version(path), "samples": SAMPLES} for i, path in enumerate(paths)]
     for name, options in COMMANDS.items():
         runs = [[] for _ in paths]
         order = range(len(paths))
@@ -210,7 +215,9 @@ def compare(paths):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__, exit_on_error=False)
+    parser = argparse.ArgumentParser(prog="resources.py", description=__doc__,
+                                     allow_abbrev=False, exit_on_error=False)
+    parser.add_argument("--single", action="store_true", help="measure one executable without comparisons")
     parser.add_argument("binaries", nargs="+", help="absolute executable paths, baseline first")
     try:
         args, extra = parser.parse_known_args()
@@ -219,6 +226,10 @@ if __name__ == "__main__":
     if extra:
         parser.error("unexpected arguments")
     paths = args.binaries
+    if args.single and len(paths) != 1:
+        parser.error("--single requires exactly one executable")
+    if not args.single and len(paths) < 2:
+        parser.error("comparison requires a baseline and at least one candidate")
     if not all(os.path.isabs(path) for path in paths):
         parser.error("supply absolute executable paths")
     try:

@@ -95,3 +95,4 @@ f314104,gemini,stdin-script,failed,23,7362.42,true
 8824041,codex-agent,stdin-script-capture-8,failed,23,39756.88,true
 8824041,gemini,stdin-script-capture-8,unknown,,172684.95,false
 4b3c0f6,gemini,ascii-capture-3,done,0,7784.02,true
+4b3c0f6,gemini,both-streams-2300,failed,23,8431.66,true
