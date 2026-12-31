@@ -176,7 +176,9 @@ std::string decode_tail(json& r, const std::string& name, size_t limit, bool com
 }
 } // namespace
 
-std::optional<std::string> find_receipt(const std::string& input, const std::string& id, bool allow_echo) {
+std::optional<std::string> find_receipt(const std::string& input, const std::string& id,
+                                        bool allow_echo, size_t* offset) {
+    if (offset) *offset = input.npos;
     if (input.size() > response_limit) return std::nullopt;
     std::string cleaned;
     const auto text = terminal_text(input, cleaned);
@@ -184,7 +186,7 @@ std::optional<std::string> find_receipt(const std::string& input, const std::str
     // A mismatched closer must never promote a nested object to top level.
     std::optional<std::string> match;
     std::string closers;
-    size_t start = 0;
+    size_t start = 0, position = input.npos;
     bool quoted = false;
     for (size_t i = 0; i < text.size(); ++i) {
         const char c = text[i];
@@ -218,11 +220,13 @@ std::optional<std::string> find_receipt(const std::string& input, const std::str
                 continue;
             }
             if (match) return std::nullopt;
+            if (offset && joined.empty() && text.data() == input.data()) position = start;
             if (joined.empty()) match.emplace(candidate);
             else match = std::move(joined);
         }
     }
     if (!closers.empty()) return std::nullopt;
+    if (offset) *offset = position;
     return match;
 }
 

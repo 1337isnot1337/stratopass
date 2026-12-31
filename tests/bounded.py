@@ -159,6 +159,16 @@ for mode in ("input-ok", "input-short", "input-extra"):
 repeated = b"x" * len(binary)
 check("codex", 32, payload=reader, data=repeated, expected=(hashlib.sha256(repeated).digest(), b""))
 
+# Zlib shrinks both mixed inputs, but only the second still saves bytes
+# after Base64. A random prefix alone cannot decide whether to compress.
+for cutoff, mode in ((896 * 1024, "input-ok"), (512 * 1024, "capture")):
+    mixed = binary[:cutoff] + repeated[cutoff:]
+    check("ssh", 32, mode=mode, payload=reader, data=mixed,
+          expected=(hashlib.sha256(mixed).digest(), b""))
+# Small inputs stay in the wrapper even when zlib cannot shrink them.
+small = binary[:64 * 1024 - 1]
+check("ssh", 32, payload=reader, data=small, expected=(hashlib.sha256(small).digest(), b""))
+
 # Two distinct 1 MiB streams, both at the capture limit and one byte over it.
 large = """
 import sys

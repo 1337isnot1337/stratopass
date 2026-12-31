@@ -18,6 +18,11 @@
 
 namespace sf {
 namespace {
+// A bare preview flag must never become a live manifest or an option value.
+bool preview_option(const std::string &arg) {
+    return arg == "--dry-run" || arg == "--check";
+}
+
 json read_manifest(const std::string &path) {
     const auto data = read_file(path, 1024 * 1024);
     auto manifest = json::parse(data, nullptr, false);
@@ -95,17 +100,19 @@ struct Workers {
     }
 };
 
-int run_rows(json::array_t &rows, const BatchRun &run, bool dry, size_t jobs);
+int run_rows(json::array_t &rows, const BatchRun &run, BatchPass mode, size_t jobs);
 } // namespace
 
 int batch(const Args &args, const BatchRun &run) {
-    if (args.empty() || args.front() == "--dry-run")
+    if (args.empty() || preview_option(args.front()))
         throw std::invalid_argument("batch requires a JSON file");
     size_t jobs = 2;
-    bool dry = false, as_json = false, have_jobs = false;
+    bool dry = false, check = false, as_json = false, have_jobs = false;
     for (size_t i = 1; i < args.size(); ++i) {
         if (args[i] == "--dry-run")
             dry = true;
+        else if (args[i] == "--check" && !check)
+            check = true;
         else if (args[i] == "--json")
             as_json = true;
         else if (args[i] == "--jobs" && !have_jobs && i + 1 < args.size()) {
@@ -119,25 +126,35 @@ int batch(const Args &args, const BatchRun &run) {
             throw std::invalid_argument("invalid batch option");
     }
 
+    if (check && (dry || as_json))
+        throw std::invalid_argument("use --check separately from --dry-run and --json");
+
     // Finish the workers and remove staged scripts before writing to a possibly closed pipe.
     auto report = read_manifest(args.front());
-    const int code = run_rows(report.get_ref<json::array_t &>(), run, dry, jobs);
+    const auto mode = check ? BatchPass::validate : dry ? BatchPass::plan : BatchPass::execute;
+    const int code = run_rows(report.get_ref<json::array_t &>(), run, mode, jobs);
+    if (check) {
+        if (!code) std::cout << "planned\t" << report.size() << '\n';
+        return code;
+    }
     std::cout << report.dump(as_json ? -1 : 2, ' ', false, json::error_handler_t::replace) << '\n';
     return code;
 }
 
 namespace {
-int run_rows(json::array_t &rows, const BatchRun &run, bool dry, size_t jobs) {
+int run_rows(json::array_t &rows, const BatchRun &run, BatchPass mode, size_t jobs) {
+    const bool dry = mode != BatchPass::execute;
+    const auto preflight = dry ? mode : BatchPass::validate;
     Scripts scripts;
     std::vector<int> codes(rows.size());
-    std::vector<std::string> revisions(rows.size());
     std::vector<Args> commands(dry ? 0 : rows.size());
+    std::vector<std::string> revisions(commands.size());
+    std::string scratch_revision;
     std::vector<Script> bodies(commands.size());
     Args scratch;
     for (size_t index = 0; index < rows.size(); ++index) {
         try {
-            // Reuse the manifest's fixed slots for the ordered report. A dry run
-            // needs only one command buffer, and live runs can discard each plan.
+            // Only --dry-run needs a plan. Keep commands and revisions only for live rows.
             auto &row = rows[index];
             if (!row.is_array() || row.empty())
                 throw std::invalid_argument("expected a nonempty array");
@@ -157,9 +174,9 @@ int run_rows(json::array_t &rows, const BatchRun &run, bool dry, size_t jobs) {
             std::string *script = nullptr;
             for (size_t i = 0; i < command.size() && command[i] != "--"; i += 2) {
                 // Staging can replace a script path before the run parser sees it.
-                if (command[i] == "--dry-run" || command[i] == "--json" ||
-                    (i + 1 < command.size() && command[i + 1] == "--dry-run"))
-                    throw std::invalid_argument("use --dry-run and --json on batch only");
+                if (preview_option(command[i]) || command[i] == "--json" ||
+                    (i + 1 < command.size() && preview_option(command[i + 1])))
+                    throw std::invalid_argument("use --check, --dry-run and --json on batch only");
                 const bool script_option = command[i] == "--script" || command[i] == "--python";
                 if (script_option && script)
                     throw std::invalid_argument("use only one --script or --python option");
@@ -174,11 +191,11 @@ int run_rows(json::array_t &rows, const BatchRun &run, bool dry, size_t jobs) {
             // changes during preflight. Dry runs never create staging files.
             Script body;
             if (script && !script->empty()) body = scripts.snapshot(*script, dry);
-            codes[index] = run(command, true, row, revisions[index], body);
+            auto &revision = dry ? scratch_revision : revisions[index];
+            codes[index] = run(command, preflight, row, revision, body);
             if (!dry) {
-                bodies[index] = std::move(body);
                 if (codes[index] != 0) throw std::invalid_argument("preflight failed");
-                row = nullptr;
+                bodies[index] = std::move(body);
             }
         } catch (const fs::filesystem_error &) {
             throw std::invalid_argument("batch entry " + std::to_string(index + 1) + ": file access failed");
@@ -194,7 +211,7 @@ int run_rows(json::array_t &rows, const BatchRun &run, bool dry, size_t jobs) {
         try {
             // Release finished commands without waiting for the slowest row.
             const auto command = std::move(commands[i]);
-            codes[i] = run(command, false, rows[i], revisions[i], std::move(bodies[i]));
+            codes[i] = run(command, BatchPass::execute, rows[i], revisions[i], std::move(bodies[i]));
         } catch (const fs::filesystem_error &) {
             codes[i] = 125;
             rows[i] = unknown("file access failed");

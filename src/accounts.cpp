@@ -57,13 +57,14 @@ json describe(const Job &job, const json &config, const json &quota,
                 info[key] = it->at(key);
     } else if (record.contains("identity"))
         info["state"] = "unavailable";
-    auto on_path = [path_tools](const std::string &name) {
-        if (!path_tools) return executable(name);
+    auto on_path = [path_tools, &provider](const std::string &name) {
+        if (!path_tools) return executable(name, provider);
         auto [it, inserted] = path_tools->try_emplace(name);
-        if (inserted) it->second = executable(name);
+        if (inserted) it->second = executable(name, provider);
         return it->second;
     };
-    const bool installed = job.bin.empty() ? on_path(provider_bin(provider)) : executable(job.bin);
+    const bool installed =
+        job.bin.empty() ? on_path(provider_bin(provider)) : executable(job.bin, provider);
     if (!installed || (provider == "claude" && !on_path("git")))
         info["state"] = "unavailable";
 #ifdef _WIN32

@@ -43,6 +43,11 @@ if fish_path:
     shells["fish"] = [fish_path, "--no-config", "-c", fish]
 with tempfile.TemporaryDirectory() as tmp:
     (Path(tmp) / "sample.bin").touch()
+    jobs = Path(tmp) / ".local/state/stratopass/jobs"
+    first, second, third = "0123456789abcdef", "0123456789abcdee", "fedcba9876543210"
+    for job in (first, second, third, "not-a-job"):
+        (jobs / job).mkdir(parents=True)
+    (jobs / "aaaaaaaaaaaaaaaa").touch()
     for shell in shells:
         for action in ("run", "submit"):
             check(shell, action + " --account edge --", {"--stdin", "--python", "--script", "--wait-slot"})
@@ -53,7 +58,33 @@ with tempfile.TemporaryDirectory() as tmp:
             check(shell, action + " --account edge --wait-slot ", (), {"--stdin", "--python", "--wait-slot"})
             check(shell, action + " --stdin ", {"-", "sample.bin"})
             check(shell, action + " --stdin - --python ", {"sample.bin"}, {"-"})
+        check(shell, "batch sample.bin --", {"--check", "--json", "--dry-run", "--jobs"})
+        check(shell, "batch sample.bin --check --", {"--jobs"}, {"--check", "--json", "--dry-run"})
+        check(shell, "batch sample.bin --json --", {"--dry-run"}, {"--check"})
+        check(shell, "batch sample.bin --jobs 1 --", {"--check"}, {"--jobs"})
         for action in ("status", "wait", "result"):
             check(shell, action + " 0123456789abcdef --", {"--brief", "--json"})
             check(shell, action + " 0123456789abcdef --brief --", (), {"--json", "--tail", "--require-complete"})
         check(shell, "logs 0123456789abcdef --", {"--tail"}, {"--brief"})
+        check(shell, f"result {first} --", {"--tail", "--require-complete"})
+        check(shell, f"wait {first} --", {"--tail"})
+        check(shell, f"status {first} --", {"--brief", "--json"}, {"--tail", "--require-complete"})
+        check(shell, f"cancel {first} --", {"--json"}, {"--brief", "--tail"})
+        for action in ("status", "wait"):
+            flags = {"--brief", "--json", "--tail", "--require-complete", "--many"}
+            check(shell, f"{action} ", {first, second, third}, {"not-a-job", "aaaaaaaaaaaaaaaa"})
+            check(shell, f"{action} {first} 0123", {second}, {first, third})
+            pair = f"{action} {first} {second}"
+            check(shell, pair + " ", {third}, {first, second})
+            check(shell, pair + " --", {"--brief"}, flags - {"--brief"})
+            check(shell, pair + " --brief ", (), {first, second, third} | flags)
+            check(shell, f"{action} {first} {first} --", (), flags)
+            check(shell, f"{action} {first} invalid --", (), flags)
+            check(shell, f"{action} invalid --", (), flags)
+            check(shell, f"{action} {first} --json ", (), {first, second, third} | flags)
+        for action in ("result", "logs", "cancel"):
+            check(shell, f"{action} {first} ", (), {first, second, third})
+        full = " ".join(f"{n:016x}" for n in range(256))
+        check(shell, f"status {full} ", (), {first, second, third})
+        check(shell, f"status {full} --", {"--brief"}, {"--json"})
+        check(shell, f"wait {full} {first} --", (), {"--brief"})

@@ -109,3 +109,31 @@ with tempfile.TemporaryDirectory(prefix="stratopass accounts ") as tmp:
     invoke("accounts", "remove", "spare")
     inventory()
     assert not list(state.rglob("meta.json"))
+
+    # SSH uses the caller's directory. Codex Cloud starts in an empty one.
+    tools = root / "tools"
+    tools.mkdir()
+    suffix = ".exe" if os.name == "nt" else ""
+    ssh, codex = tools / ("ssh" + suffix), tools / ("codex" + suffix)
+    if os.name == "nt":
+        ssh.touch()
+        codex.touch()
+    else:
+        ssh.symlink_to(sys.executable)
+        codex.symlink_to(ssh)
+    invoke("accounts", "add", "direct", "--provider", "ssh", "-w", "offline.invalid")
+    invoke("accounts", "add", "agent", "--provider", "codex-agent")
+    invoke("accounts", "add", "custom", "--provider", "codex-agent", "--bin", codex)
+    env["PATH"] = tools.name
+    inventory(direct="ready", agent="unavailable", custom="ready")
+    assert b"agent\tcodex-agent\tunavailable\t" in invoke("accounts", "--brief")
+    installed = {row["provider"]: row["installed"] for row in json.loads(invoke("doctor", "--json"))}
+    assert installed["ssh"] and not installed["codex-agent"]
+    blocked = json.loads(invoke("run", "--account", "agent", "--json", "--", "probe", code=125))
+    assert blocked["state"] == "blocked" and "started_ms" not in blocked, blocked
+    env["PATH"] += os.pathsep + str(tools)
+    inventory(direct="ready", agent="ready", custom="ready")
+    ssh.unlink()
+    if os.name == "nt":
+        codex.unlink()
+    inventory(direct="unavailable", agent="unavailable", custom="unavailable")

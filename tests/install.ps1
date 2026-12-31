@@ -118,6 +118,14 @@ try {
     & python.exe -I (Join-Path $PSScriptRoot 'fixtures/installed_smoke.py') $exe (Join-Path $PSHOME 'pwsh.exe')
     if ($LASTEXITCODE -ne 0) { throw 'Installed setup check failed' }
 
+    # Exercise the PowerShell binary input example offline with the installed executable.
+    $file = Join-Path $root 'sample data.bin'
+    [IO.File]::WriteAllBytes($file, [byte[]](0, 255, 13, 10, 26, 128))
+    $expected = (Get-FileHash -LiteralPath $file -Algorithm SHA256 -ErrorAction Stop).Hash
+    $digestCode = 'import hashlib, sys; print(hashlib.sha256(sys.stdin.buffer.read()).hexdigest())'
+    $actual = & $exe run --provider local --stdin $file -- python.exe -I -c $digestCode
+    if ($LASTEXITCODE -ne 0 -or $actual -ne $expected) { throw 'Binary input check failed' }
+
     [IO.File]::WriteAllText($exe, 'unrelated executable')
     Invoke-InstallCheck $prefix 'Refusing to replace'
     if ([IO.File]::ReadAllText($exe) -cne 'unrelated executable') { throw 'Existing file was changed' }

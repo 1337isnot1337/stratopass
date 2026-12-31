@@ -83,8 +83,9 @@ std::string make_prompt(const Job &j);
 Outcome
 import_receipt(const Job &j,
                const std::string &response); // throw on malformed, write stdout stderr only if valid
-std::optional<std::string> find_receipt(const std::string &text,
-                                        const std::string &id, bool allow_echo = false); // find candidate in decorated output
+// A successful match provides its original offset only for contiguous, undecorated input.
+std::optional<std::string> find_receipt(const std::string &text, const std::string &id,
+                                        bool allow_echo = false, size_t *offset = nullptr);
 Outcome run_dock(const Job &, const Save &);
 Outcome run_raft(const Job &, const Save &);
 Args ssh_args(const Job &);
@@ -98,7 +99,8 @@ Outcome run_local(const Job &, const Save &);
 
 namespace sf {
 Job load_profile(const std::string &name);
-using BatchRun = std::function<int(const Args&, bool, json&, std::string&, Script)>;
+enum class BatchPass { validate, plan, execute };
+using BatchRun = std::function<int(const Args&, BatchPass, json&, std::string&, Script)>;
 int batch(const Args &args, const BatchRun &run);
 using JobVisitor = std::function<void(json)>;
 using ScanJobs = void (*)(const JobVisitor &);

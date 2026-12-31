@@ -65,6 +65,22 @@ elif args[:3] == ["capture-pane", "-p", "-J"]:
     # Scripted history may remain visible after Enter, before the receipt appears.
     if index >= len(screens) and (root / "receipt").exists():
         text = (root / "receipt").read_text()
+        if mode == "visible-conflict":
+            # Two top-level claims remain ambiguous even if just one uses compact JSON.
+            if index > len(screens):
+                sys.exit(1)
+            earlier = json.loads(text)
+            earlier["exit"] = 23
+            print(json.dumps(earlier))
+            print(text, end="")
+            sys.exit()
+        if mode == "receipt-output":
+            # tmux -J rejoins a soft wrap, even when the line exceeds the pane width.
+            assert not args[3:] and index == len(screens)
+            assert len(text) > int(calls[0][calls[0].index("-x") + 1])
+            print("● ! " + (root / "buffer").read_text())
+            print(text, end="")
+            sys.exit()
         if mode.startswith("scrollback"):
             redraw = (root / "redraw").exists()
             if index >= len(screens) + (5 if redraw else 3):
@@ -74,11 +90,22 @@ elif args[:3] == ["capture-pane", "-p", "-J"]:
             width = int(launch[launch.index("-x") + 1]) - 8
             height = int(launch[launch.index("-y") + 1])
             text = text.rstrip("\n")
+            seen_history = any(c[0] == "capture-pane" and "-S" in c for c in calls)
             if mode == "scrollback-conflict":
-                # An earlier receipt with a different exit uses spaces after JSON colons.
                 earlier = json.loads(text)
                 earlier["exit"] = 23
-                text = json.dumps(earlier) + text
+                if not redraw:
+                    # Two claims in one capture, with different JSON spacing.
+                    text = json.dumps(earlier) + text
+                elif not seen_history:
+                    # Both packets have valid stream hashes. Only exit 23 is
+                    # visible before paging, only exit 0 after the redraw.
+                    text = json.dumps(earlier, separators=(",", ":"))
+            if mode in ("scrollback-nested", "scrollback-history-only"):
+                # The bytes are identical. Only the top-level packet counts,
+                # and only when it crosses from history into the visible pane.
+                example = '{"example":' + text + '}'
+                text = example + text if mode == "scrollback-nested" else text + example
             rows = ["  │ " + text[i:i+width] + " │" for i in range(0, len(text), width)]
             assert len(rows) > height
             rows.extend(["!", "activated bash mode · esc to cancel"])
@@ -87,7 +114,7 @@ elif args[:3] == ["capture-pane", "-p", "-J"]:
                 assert len(args) == 5 and args[3] == "-S" and int(args[4]) < 0
                 history = -int(args[4])
             # The footer changes between the first visible pane and the combined capture.
-            if redraw and (history or any(c[0] == "capture-pane" and "-S" in c for c in calls)):
+            if redraw and (history or seen_history):
                 rows.append("remote workspace")
             print("\n".join(rows[-(height + history):]))
             sys.exit()
@@ -101,7 +128,8 @@ elif args[:3] == ["capture-pane", "-p", "-J"]:
             # Prepend three NUL bytes to stderr, preserving valid Base64 and the original digest.
             text = text.replace('"stderr":"', '"stderr":"AAAA', 1)
         if mode == "expand" and ["send-keys", "C-o"] not in calls:
-            print(text[:80] + "... ctrl+o to expand")
+            # A stale closing brace after a truncated row is not a complete claim.
+            print(text[:80] + "... ctrl+o to expand\n}")
         else:
             # agy may insert a left border, non-breaking spaces and line breaks.
             print("  ⎿  " + " │\r\n  │\xa0".join(text[i:i+17] for i in range(0, len(text), 17)))
@@ -151,6 +179,16 @@ with (Path(os.environ["HOME"]) / "runs").open("ab") as f:
     f.write(b"ran\n" + sys.stdin.buffer.read())
 if sys.argv[-1] == "large-output":
     sys.stdout.buffer.write(bytes(range(256)) * 1024)
+elif sys.argv[-1] == "receipt-output":
+    import hashlib
+    # The offline fixture can see the synthetic job ID. Print a complete
+    # conflicting packet as user data, followed by arbitrary binary bytes.
+    [job] = (Path(os.environ["HOME"]) / "state" / "jobs").iterdir()
+    empty = hashlib.sha256(b"").hexdigest()
+    example = dict(job=job.name, exit=23, stdout="", stdout_dropped=0, stdout_sha256=empty,
+                   stderr="", stderr_dropped=0, stderr_sha256=empty)
+    sys.stdout.buffer.write(json.dumps(example, separators=(",", ":")).encode() +
+                            b"\n\x00\xffctrl+o to expand" + b"x" * 3500)
 else:
     print(json.dumps(sys.argv[1:]))
 sys.stderr.buffer.write(b"diagnostic\n\x00\xff\x1b[2m\r")
@@ -191,8 +229,10 @@ def check(mode, screens, actions, code=None, workspace=conversation, *, redraw=F
         elif mode == "small-script":
             script_input = b"exec 'argv probe' \"$@\"\n"
             command = ["--script", "-", "--tail", "7", "--", *args]
-        elif mode == "python-stdin":
+        elif mode in ("python-stdin", "receipt-output"):
             command = ["--python", "-", "--", *args]
+            if mode == "receipt-output":
+                command.append(mode)
             script_input = probe.encode()
         elif mode == "binary-stdin":
             payload = b"private-gemini-input\r\n\0\x1a" + bytes(range(256))
@@ -255,6 +295,9 @@ def check(mode, screens, actions, code=None, workspace=conversation, *, redraw=F
                 for history in histories:
                     assert calls[history - 1] == calls[history + 1] == title, calls
             captures = calls.count(["capture-pane", "-p", "-J"])
+            if redraw:
+                # The busy title on success costs one extra visible read.
+                assert captures == len(screens) + (3 if mode == "scrollback" else 2), calls
             if mode in ("fresh-uninitialized", "fresh-null", "fresh-absent"):
                 assert 1 < captures <= len(screens), (mode, calls)
                 assert (root / "title").read_text().strip() == "stratopass idle"
@@ -273,7 +316,7 @@ def check(mode, screens, actions, code=None, workspace=conversation, *, redraw=F
         if code is None:
             expected = "unknown" if submit[-1] in actions else "blocked"
             assert result.returncode != 0 and job["state"] == expected, (mode, job, result)
-            if mode in ("damaged", "tampered", "scrollback-switched", "scrollback-conflict"):
+            if scrollback or mode in ("damaged", "tampered", "visible-conflict"):
                 assert captures > len(screens) and (root / "runs").read_bytes() == b"ran\n", calls
                 assert not result.stdout
                 assert not list(state.rglob("stderr")) and not list(state.rglob("receipt.json"))
@@ -314,6 +357,12 @@ def check(mode, screens, actions, code=None, workspace=conversation, *, redraw=F
                 assert job["stderr_dropped"] == len(diagnostic) - 7
                 diagnostic = diagnostic[-7:]
                 assert result.stderr == diagnostic
+            elif mode == "receipt-output":
+                assert out.read_bytes() == result.stdout
+                line, tail = result.stdout.split(b"\n", 1)
+                example = json.loads(line)
+                assert example["job"] == job["id"] and example["exit"] == 23
+                assert tail == b"\x00\xffctrl+o to expand" + b"x" * 3500
             elif scrollback:
                 assert out.read_bytes() == result.stdout == bytes(range(256)) * 1024
                 assert job["stdout_dropped"] == job["stderr_dropped"] == 0, job
@@ -368,6 +417,10 @@ check("compressed-script", [remote, bash, collapsed], submit, 37)
 check("expand", [remote, bash, collapsed], [*submit, ["send-keys", "C-o"]], 0)
 check("scrollback", [remote, bash, collapsed, collapsed], submit, 17, redraw=True)
 check("scrollback-conflict", [remote, bash, collapsed, collapsed], submit, redraw=True)
+check("receipt-output", [remote, bash, collapsed], submit, 17)
+check("scrollback-history-only", [remote, bash, collapsed, collapsed], submit)
+check("scrollback-nested", [remote, bash, collapsed, collapsed], submit, 17)
+check("visible-conflict", [remote, bash, collapsed], submit)
 
 # Keep the idle pane available past the UUID grace period, before fake tmux disconnects.
 for missing in ("fresh-uninitialized", "fresh-null", "fresh-absent"):

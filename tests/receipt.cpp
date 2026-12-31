@@ -154,6 +154,14 @@ void test_receipts() {
     const auto nested = R"({"history":[)" + conflicting + "]}";
     const auto found = sf::find_receipt(decorated + "\n" + nested, job.id);
     check(found && json::parse(*found) == valid, "failed to isolate matching receipt");
+    size_t offset;
+    const auto example = R"({"example":)" + raw + "}";
+    check(sf::find_receipt(example + raw, job.id, false, &offset) == raw && offset == example.size(),
+          "confused a nested copy with the top-level receipt");
+    check(!sf::find_receipt(raw + raw, job.id, false, &offset) && offset == std::string::npos,
+          "returned a position for an ambiguous reply");
+    check(sf::find_receipt(decorated, job.id, false, &offset) && offset == std::string::npos,
+          "returned a source position after stripping terminal controls");
     const auto success = sf::import_receipt(job, *found);
     check(success.state == "done" && success.code == 0, "wrong success outcome");
     auto read = [&](const char* name) { return sf::read_file(job.dir / name, 1024); };

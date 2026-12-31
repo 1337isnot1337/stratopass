@@ -232,9 +232,10 @@ Outcome run_claude(const Job& j, const Save& save) {
         p.args = {"git", "add", "--force", "--", "stratopass_job.py"};
         if (const auto stage = execute(p); stage.code != 0)
             return stage.cancelled ? cancelled : Outcome{"blocked", {}, "Cannot stage the Claude job wrapper."};
-        // A disposable, single-commit repository does not need Git's maintenance subprocess.
+        // Skip reflogs and automatic maintenance in this disposable single-commit repository.
         p.args = {"git", "-c", "user.name=StratoPass", "-c", "user.email=job@localhost",
-                  "-c", "maintenance.auto=false", "commit", "-q", "-m", "Run StratoPass job"};
+                  "-c", "maintenance.auto=false", "-c", "core.logAllRefUpdates=false",
+                  "commit", "-q", "-m", "Run StratoPass job"};
         if (const auto commit = execute(p); commit.code != 0)
             return commit.cancelled ? cancelled : Outcome{"blocked", {}, "Cannot create the isolated Claude workspace commit."};
 

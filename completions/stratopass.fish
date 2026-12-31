@@ -14,7 +14,22 @@ function __stratopass_job_ids
         set state "$base/stratopass"
     end
     set -l jobs "$state"/jobs/"$prefix"*/
-    string replace -rf '^.*/([0-9a-f]{16})/$' '$1' -- $jobs
+    set -l selected (commandline -opc)[3..-1]
+    for id in (string replace -rf '^.*/([0-9a-f]{16})/$' '$1' -- $jobs)
+        contains -- "$id" $selected; or echo "$id"
+    end
+end
+
+function __stratopass_group
+    set -l ids (commandline -opc)[3..-1]
+    test (count $ids) -ge $argv[1]; and test (count $ids) -le $argv[2]; or return 1
+    set -l selected
+    for id in $ids
+        string match -qr '^[0-9a-f]{16}$' -- "$id"; or return 1
+        contains -- "$id" $selected; and return 1
+        set -a selected "$id"
+    end
+    return 0
 end
 
 complete -c stratopass -f
@@ -187,15 +202,20 @@ complete -c stratopass -n '__stratopass_command prune; and not contains -- --app
 complete -c stratopass -n '__stratopass_command batch; and test (count (commandline -opc)) -eq 2' -F
 set -l batch '__stratopass_command batch; and test (count (commandline -opc)) -ge 3'
 complete -c stratopass -n "$batch; and not contains -- --jobs (commandline -opc)[4..-2]" -l jobs -x -a '1 2 3 4 5 6 7 8 9 10' -d 'Maximum concurrent jobs'
-complete -c stratopass -n "$batch" -l json -d 'Print JSON'
-complete -c stratopass -n "$batch" -l dry-run -d 'Validate without running'
+set -l batch_output "$batch; and not contains -- --check (commandline -opc)[4..-1]"
+complete -c stratopass -n "$batch_output" -l json -d 'Print JSON'
+complete -c stratopass -n "$batch_output" -l dry-run -d 'Validate without running'
+complete -c stratopass -n "$batch_output; and not contains -- --dry-run (commandline -opc)[4..-1]; and not contains -- --json (commandline -opc)[4..-1]" -l check -d 'Validate offline and print the planned count'
 
 set -l job '__stratopass_command wait status result logs cancel collect'
 complete -c stratopass -n "$job; and test (count (commandline -opc)) -eq 2" -a '(__stratopass_job_ids)' -d 'Job ID'
+set -l group '__stratopass_command status wait; and __stratopass_group'
+complete -c stratopass -n "$group 1 255" -a '(__stratopass_job_ids)' -d 'Job ID'
+complete -c stratopass -n "$group 2 256" -l brief -d 'Print job states and exit codes in order'
 complete -c stratopass -n '__stratopass_command collect; and test (count (commandline -opc)) -eq 3' -F -a '-' -d 'Read receipt from standard input'
 complete -c stratopass -n '__stratopass_command collect; and test (count (commandline -opc)) -eq 4' -l json -d 'Print JSON'
-complete -c stratopass -n '__stratopass_command status cancel; and test (count (commandline -opc)) -eq 3' -l json -d 'Print JSON'
 set -l after_id "test (count (commandline -opc)) -eq 3; and string match -qr '^[0-9a-f]{16}\$' -- (commandline -opc)[3]"
+complete -c stratopass -n "__stratopass_command status cancel; and $after_id" -l json -d 'Print JSON'
 complete -c stratopass -n "__stratopass_command status wait result; and $after_id" -l brief -d 'Print job state and exit code without logs'
 set -l logs "__stratopass_command logs wait result; and $after_id"
 complete -c stratopass -n "$logs" -l json -d 'Print JSON'

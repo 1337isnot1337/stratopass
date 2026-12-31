@@ -56,6 +56,7 @@ constexpr auto usage = R"(StratoPass 0.3.7  |  Run programs on cloud workspaces 
   stratopass run     [options] -- PROGRAM [ARG ...]
   stratopass submit  [options] -- PROGRAM [ARG ...]
   stratopass batch   FILE [--jobs N] [--dry-run] [--json]
+  stratopass batch   FILE [--jobs N] --check
   stratopass run|submit [options] (--script|--python) FILE [-- ARG ...]
   stratopass status|cancel ID [--json]
   stratopass status|wait ID [ID ...] --brief   1 to 256 distinct jobs
@@ -94,6 +95,7 @@ constexpr auto usage = R"(StratoPass 0.3.7  |  Run programs on cloud workspaces 
   --timeout SEC       program deadline, 1..86400 (default 900)
   --tail BYTES        per-stream receipt limit, 0..1048576
   --dry-run           check the request offline without creating a job
+  --check             validate a batch offline and print only the planned count
   --json              print metadata, use logs ID for raw output
 
   stratopass run -w my-codex --dry-run -- make test
@@ -118,7 +120,7 @@ std::string provider_bin(const std::string &name) {
     return providers.at(name).executable;
 }
 
-bool executable(const std::string &name) {
+bool executable(const std::string &name, std::string_view provider) {
     if (name.empty()) return false;
 #ifdef _WIN32
     auto check = [](fs::path path) {
@@ -129,21 +131,27 @@ bool executable(const std::string &name) {
         return fs::is_regular_file(path, ec);
     };
     if (fs::path(name).has_parent_path()) return check(name);
-    std::istringstream dirs(env("PATH"));
-    for (std::string dir; std::getline(dirs, dir, ';');) {
-        unquote_windows_path_entry(dir);
-        if (!dir.empty() && check(fs::path(dir) / name)) return true;
-    }
+    constexpr char separator = ';';
 #else
     auto check = [](const fs::path &path) {
         std::error_code ec;
         return ::access(path.c_str(), X_OK) == 0 && fs::is_regular_file(path, ec);
     };
     if (name.find('/') != name.npos) return check(name);
-    std::istringstream dirs(env("PATH"));
-    for (std::string dir; std::getline(dirs, dir, ':');)
-        if (!dir.empty() && check(fs::path(dir) / name)) return true;
+    constexpr char separator = ':';
 #endif
+    // These clients and their helpers start in a private directory. A tool
+    // found relative to the caller cannot establish that it is available there.
+    const bool isolated = provider == "codex-agent" || provider == "claude" || provider == "gemini";
+    std::istringstream dirs(env("PATH"));
+    for (std::string dir; std::getline(dirs, dir, separator);) {
+#ifdef _WIN32
+        unquote_windows_path_entry(dir);
+#endif
+        if (dir.empty()) continue;
+        const fs::path base(dir);
+        if ((!isolated || base.is_absolute()) && check(base / name)) return true;
+    }
     return false;
 }
 
@@ -151,13 +159,13 @@ namespace {
 void doctor(bool machine) {
     json report = json::array();
     for (const auto &[name, p] : providers) {
-        bool ready = name == "local" || executable(p.executable);
+        bool ready = name == "local" || executable(p.executable, name);
 #ifdef _WIN32
         if (name == "gemini") ready = false;
 #else
-        if (name == "gemini") ready &= executable("tmux") && executable("python3");
+        if (name == "gemini") ready &= executable("tmux", name) && executable("python3", name);
 #endif
-        if (name == "claude") ready &= executable("git");
+        if (name == "claude") ready &= executable("git", name);
         report.push_back({{"provider", name},
                           {"mode", p.mode},
                           {"installed", ready},
@@ -239,10 +247,9 @@ Request parse(const Args &args, json *preflight = nullptr, Script body = {},
               BatchCache *cache = nullptr) {
     Request r;
     std::map<std::string, std::string> options;
-    const std::set<std::string> allowed{"--account",  "--env",       "--capture", "--profile",
-                                        "--provider", "--workspace", "--timeout", "--tail",
-                                        "--script",   "--python",    "--cwd",     "--stdin",
-                                        "--wait-slot"};
+    static const std::set<std::string> allowed{
+        "--account",  "--env",       "--capture", "--profile", "--provider", "--workspace",
+        "--timeout",  "--tail",      "--script",  "--python",  "--cwd",      "--stdin", "--wait-slot"};
     auto it = args.begin();
     for (; it != args.end() && *it != "--"; ++it) {
         auto key = *it == "-w" ? "--workspace" : *it;
@@ -257,7 +264,7 @@ Request parse(const Args &args, json *preflight = nullptr, Script body = {},
         if (!allowed.contains(key)) throw Error("unknown option or missing -- before program");
         // A missing value must never turn a dry run into a live dispatch.
         if (++it == args.end() || it->empty() || *it == "--" || *it == "--dry-run" ||
-            options.contains(key))
+            *it == "--check" || options.contains(key))
             throw Error("missing or duplicate option value");
         options[key] = *it;
     }
@@ -810,7 +817,7 @@ void work(Job &j, json &m) {
             o = {"blocked", {}, "account slot busy"};
         else if (!j.account.empty() && !slot)
             o = {"blocked", {}, "account unavailable or changed; check stratopass accounts --brief"};
-        else if (j.provider != "local" && !executable(j.bin))
+        else if (j.provider != "local" && !executable(j.bin, j.provider))
             o = {"blocked", {}, "provider executable is missing; run stratopass doctor"};
         else {
             m["started_ms"] = now();
@@ -939,7 +946,7 @@ int start(Request r, bool submit, json *result = nullptr) {
     if (j.python_script) m["python_script"] = true;
     if (r.dry) {
         if (result)
-            *result = m;
+            *result = std::move(m);
         else
             std::cout << m.dump(r.machine ? -1 : 2) << '\n';
         return 0;
@@ -962,8 +969,8 @@ int start(Request r, bool submit, json *result = nullptr) {
     persist(j.dir, m);
     auto deliver = [&] {
         if (!result) return report(j.dir, m, r.machine);
-        *result = m;
-        return job_exit(m);
+        *result = std::move(m);
+        return job_exit(*result);
     };
     // A remote runner can consume the validated bytes directly. POSIX submit
     // inherits them at fork. A separate Windows worker needs a private file,
@@ -1055,8 +1062,9 @@ int command(const std::string &action, Args args) {
         // Workers still reload, compare revisions and recheck quota under lock.
         json registry;
         BatchCache cache;
-        return batch(args, [&registry, &cache](const Args &row, bool dry, json &output,
-                                       std::string &revision, Script body) {
+        return batch(args, [&registry, &cache](const Args &row, BatchPass pass, json &output,
+                                               std::string &revision, Script body) {
+            const bool dry = pass != BatchPass::execute;
             Request req;
             try {
                 req = parse(row, dry ? &registry : nullptr, std::move(body), &cache);
@@ -1068,9 +1076,12 @@ int command(const std::string &action, Args args) {
                           {"message", "batch entry no longer passes preflight"}};
                 return 125;
             }
-            if (dry)
-                revision = req.job.account_revision;
-            else if (revision != req.job.account_revision) {
+            if (pass == BatchPass::validate) {
+                // Parsing checked the entire row. Live workers still need the original binding.
+                revision = std::move(req.job.account_revision);
+                return 0;
+            }
+            if (!dry && revision != req.job.account_revision) {
                 output = {{"state", "blocked"},
                           {"exit", nullptr},
                           {"message", "account changed after batch preflight"}};

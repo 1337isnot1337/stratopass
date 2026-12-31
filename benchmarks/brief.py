@@ -76,7 +76,7 @@ def fixtures():
     )
 
 
-def compare(candidate, encoding=None):
+def compare(candidate, encoding=None, batch_check=False):
     cases = {}
     base64_streams = {}
     with tempfile.TemporaryDirectory(prefix="stratopass brief ") as tmp:
@@ -103,6 +103,22 @@ def compare(candidate, encoding=None):
                 if binary:
                     base64_streams[label] = binary
                 return sizes
+
+        if batch_check:
+            # Same manifest and validation. Count only visible stdout and stderr.
+            count = 256
+            manifest = root / "batch.json"
+            row = ["--provider", "local", "--", "never-run"]
+            manifest.write_text(json.dumps([row] * count), encoding="ascii")
+            plan = dict(provider="local", mode="local", workspace="", timeout=900, tail=4096,
+                        script=False, argc=1, state="planned", exit=None)
+            wire = json.dumps([plan] * count, sort_keys=True, separators=(",", ":")).encode("ascii") + b"\n"
+            full = checked("batch plans", ["batch", manifest, "--dry-run", "--json"], 0, wire)
+            small = checked("batch check", ["batch", manifest, "--check"], 0, b"planned\t256\n")
+            if state.exists():
+                raise Mismatch("batch preflight created job state")
+            batch = dict(rows=count, dry_run_json=full, check=small,
+                         saved={unit: full[unit] - small[unit] for unit in full})
 
         # Let the CLI set private permissions on the state and jobs directories.
         checked("empty history", ["list", "--json"], 0, b"[]\n")
@@ -152,6 +168,8 @@ def compare(candidate, encoding=None):
         counts = [case[action] for case in cases.values()]
         totals[action] = {key: sum(row[key] for row in counts) for key in counts[0]}
     report = dict(cases=cases, totals=totals)
+    if batch_check:
+        report["batch_check"] = batch
     if encoding is not None:
         report.update(encoding=encoding.name, base64_streams=base64_streams,
                       token_input="Separate UTF-8 streams with Base64 for the listed binary streams")
@@ -160,16 +178,18 @@ def compare(candidate, encoding=None):
 
 class Parser(argparse.ArgumentParser):
     def error(self, message):
-        self.exit(2, "Expected brief.py CANDIDATE [--tokens]\n")
+        self.exit(2, "Expected brief.py CANDIDATE [--tokens] [--batch-check]\n")
 
 
 if __name__ == "__main__":
     parser = Parser(prog="brief.py", description=__doc__, allow_abbrev=False)
     parser.add_argument("candidate", type=Path, help="path to the StratoPass executable")
     parser.add_argument("--tokens", action="store_true", help="count tokens using cached o200k_base offline")
+    parser.add_argument("--batch-check", action="store_true", help="also compare 256 dry-run plans with --check")
     args = parser.parse_args()
     try:
-        report = compare(args.candidate.resolve(strict=True), offline_encoding() if args.tokens else None)
+        report = compare(args.candidate.resolve(strict=True), offline_encoding() if args.tokens else None,
+                         batch_check=args.batch_check)
         print(json.dumps(report, separators=(",", ":")))
     except KeyboardInterrupt:
         raise SystemExit(130) from None

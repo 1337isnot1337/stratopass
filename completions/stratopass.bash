@@ -158,11 +158,13 @@ _stratopass() {
                 elif (( COMP_CWORD > 3 )) && [[ $prev == --jobs ]]; then
                     words='1 2 3 4 5 6 7 8 9 10'
                 else
-                    words='--jobs --json --dry-run'
+                    words='--jobs --json --dry-run --check'
                     for ((i = 3; i < COMP_CWORD; ++i)); do
-                        if [[ ${COMP_WORDS[i]} == --jobs ]]; then
-                            words='--json --dry-run'
-                        fi
+                        case ${COMP_WORDS[i]} in
+                            --jobs) words=${words/--jobs/} ;;
+                            --check) words=${words%%--json*} ;;
+                            --dry-run|--json) words=${words/--check/} ;;
+                        esac
                     done
                 fi
                 ;;
@@ -190,12 +192,34 @@ _stratopass() {
                 words='--json'
                 ;;
             wait|status|result|logs|cancel|collect)
-                if (( COMP_CWORD == 2 )); then
-                    [[ $cur =~ ^[0-9a-f]{0,16}$ ]] || return 0
+                if (( COMP_CWORD == 2 )) || [[ $cmd == status || $cmd == wait ]]; then
+                    local -A selected=()
+                    local count=$((COMP_CWORD - 2))
+                    (( count <= 256 )) || return 0
+                    if [[ $cmd == status || $cmd == wait ]]; then
+                        (( ${#COMP_WORDS[@]} <= COMP_CWORD + 1 )) || return 0
+                    fi
+                    for ((i = 2; i < COMP_CWORD; ++i)); do
+                        id=${COMP_WORDS[i]}
+                        [[ $id =~ ^[0-9a-f]{16}$ ]] || return 0
+                        [[ -z ${selected[$id]+x} ]] || return 0
+                        selected[$id]=1
+                    done
+                    if (( count )); then
+                        words='--brief'
+                        if (( count == 1 )); then
+                            words+=' --json'
+                            [[ $cmd != wait ]] || words+=' --tail'
+                        fi
+                        mapfile -t COMPREPLY < <(compgen -W "$words" -- "$cur")
+                    fi
+                    (( count < 256 )) && [[ $cur =~ ^[0-9a-f]{0,16}$ ]] || return 0
                     state=${STRATO_STATE:-${XDG_STATE_HOME:-$HOME/.local/state}/stratopass}
                     while IFS= read -r dir; do
                         id=${dir##*/}
-                        [[ $id =~ ^[0-9a-f]{16}$ ]] && COMPREPLY+=("$id")
+                        [[ $id =~ ^[0-9a-f]{16}$ ]] || continue
+                        [[ -z ${selected[$id]+x} ]] || continue
+                        COMPREPLY+=("$id")
                     done < <(compgen -d -- "$state/jobs/$cur")
                     return 0
                 elif [[ ${COMP_WORDS[1]} == collect && COMP_CWORD -eq 3 ]]; then
@@ -210,11 +234,10 @@ _stratopass() {
                 fi
                 words='--json'
                 case $cmd in
-                    status|logs|wait|result)
+                    logs|result)
                         [[ $prev =~ ^[0-9a-f]{16}$ && ${#COMP_WORDS[@]} -le 4 ]] || return 0
-                        [[ $cmd == logs ]] || words+=' --brief'
-                        [[ $cmd == status ]] || words+=' --tail'
-                        [[ $cmd != result ]] || words+=' --require-complete'
+                        words+=' --tail'
+                        [[ $cmd != result ]] || words+=' --brief --require-complete'
                         ;;
                 esac
                 ;;

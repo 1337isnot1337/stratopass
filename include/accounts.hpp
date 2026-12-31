@@ -35,7 +35,7 @@ struct Lock {
 
 #endif
 
-bool executable(const std::string &name);
+bool executable(const std::string &name, std::string_view provider = {});
 std::string provider_bin(const std::string &provider);
 int accounts(const Args &args);
 Job load_account(const std::string &name, json *preflight);

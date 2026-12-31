@@ -7,9 +7,13 @@ namespace {
 // Encode only data, never the supervisor. Keep the plain representation for
 // tiny or high-entropy inputs where an extra Python import would cost more.
 std::string decoded_bytes(const std::string& input, std::string_view* raw = nullptr) {
+    const bool can_stream = raw && input.size() >= 64 * 1024;
     if (input.size() >= 192 && input.size() <= 4 * 1024 * 1024) {
         const auto size = static_cast<uLong>(input.size());
-        uLongf len = compressBound(size);
+        // Base64 takes four bytes per three compressed bytes. Allow 128 extra
+        // bytes (~170 encoded) for the longer SSH command that reads raw stdin.
+        // If zlib fills the buffer, send the original bytes without a second try.
+        uLongf len = can_stream ? 3 * (size / 4) + 128 : compressBound(size);
         std::string compressed(len, '\0');
         if (compress2(reinterpret_cast<Bytef*>(compressed.data()), &len,
                       reinterpret_cast<const Bytef*>(input.data()), size, Z_BEST_SPEED) == Z_OK &&
@@ -19,7 +23,7 @@ std::string decoded_bytes(const std::string& input, std::string_view* raw = null
         }
     }
     // SSH capture can send large uncompressed inputs after the wrapper.
-    if (raw && input.size() >= 64 * 1024) {
+    if (can_stream) {
         *raw = input;
         return "payload";
     }

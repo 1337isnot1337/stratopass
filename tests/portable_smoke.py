@@ -38,7 +38,7 @@ with tempfile.TemporaryDirectory(prefix="stratopass smoke ") as tmp:
     out, err = invoke("run", "--provider", "local", "--", code=125)
     assert not out and err, (out, err)
 
-    # Only a bare --dry-run can accidentally turn a preview into a live job.
+    # Escape bare batch preview flags when using them as filenames.
     program = ["--", sys.executable, "-I", "-c", "pass", "--dry-run", "--json"]
     row = ["--provider", "local", *program]
     for name in ("./--dry-run", "--json", "--jobs"):

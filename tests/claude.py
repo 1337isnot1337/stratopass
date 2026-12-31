@@ -50,6 +50,8 @@ assert all("private-python-source" not in arg for arg in sys.argv)
 assert "CLAUDE_CODE_REMOTE" not in os.environ and "ANTHROPIC_API_KEY" not in os.environ
 assert Path(git("rev-parse", "--show-toplevel")).samefile(Path.cwd())
 assert git("rev-list", "--count", "--all") == "1"
+assert not Path(".git/logs/HEAD").exists()
+assert not Path(".git/logs/refs/heads/main").exists()
 assert git("ls-tree", "-r", "--name-only", "HEAD") == "stratopass_job.py"
 assert not git("remote") and not git("status", "--porcelain")
 assert {p.name for p in Path.cwd().iterdir()} == {".git", "stratopass_job.py"}

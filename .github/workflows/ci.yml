@@ -40,14 +40,21 @@ jobs:
           apt=(sudo apt-get -o Dir::Etc::sourcelist="$sources" -o Dir::Etc::sourceparts=-
                -o Acquire::Retries=2 -o Acquire::Languages=none
                -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15)
-          packages=(time cmake libssl-dev zlib1g-dev nlohmann-json3-dev git openssh-client tmux python3)
+          packages=(time libssl-dev zlib1g-dev nlohmann-json3-dev git openssh-client tmux python3)
+          command -v cmake >/dev/null || packages+=(cmake)
           if [[ "${{ matrix.target }}" == sanitizers ]]; then
             packages+=(clang libclang-rt-dev fish)
           else
-            packages+=(g++-12 libdigest-sha-perl)
+            packages+=(g++-12)
+            command -v shasum >/dev/null || packages+=(libdigest-sha-perl)
           fi
-          "${apt[@]}" update
-          "${apt[@]}" install -y --no-install-recommends --no-upgrade "${packages[@]}"
+          # Most hosted images already have usable Ubuntu package indexes.
+          # Refresh once if the image lacks a package or a mirror dropped a version.
+          install=("${apt[@]}" install -y --no-install-recommends --no-upgrade "${packages[@]}")
+          if ! "${install[@]}"; then
+            "${apt[@]}" update
+            "${install[@]}"
+          fi
       - name: macOS dependencies
         if: runner.os == 'macOS'
         env:
@@ -208,21 +215,28 @@ jobs:
           python3 benchmarks/batch_scripts.py "$RUNNER_TEMP/previous/bin/stratopass" "$PWD/stage/bin/stratopass" --agent
           python3 benchmarks/idle.py "$RUNNER_TEMP/previous/bin/stratopass" "$PWD/stage/bin/stratopass"
           python3 benchmarks/batch_stdin.py "$PWD/stage/bin/stratopass"
-          python3 benchmarks/brief.py "$PWD/stage/bin/stratopass"
+          python3 benchmarks/brief.py "$PWD/stage/bin/stratopass" --batch-check
           python3 benchmarks/receipt_size.py
-      - name: Check release upgrade and account inventory against v0.3.5
+      - name: Check capture, terminal and inventory costs against v0.3.5
         run: |
           curl --proto '=https' --proto-redir '=https' -fsSL --retry 2 https://github.com/1337isnot1337/stratopass/releases/download/v0.3.5/stratopass-linux-x86_64.tar.gz -o "$RUNNER_TEMP/last.tar.gz"
           echo "bd4911f9b6ddd0849e2f743caf4b13e88c572a65e1546073fedaba2a27ce6f17  $RUNNER_TEMP/last.tar.gz" | sha256sum -c -
           mkdir -p "$RUNNER_TEMP/last"
           tar -xzf "$RUNNER_TEMP/last.tar.gz" -C "$RUNNER_TEMP/last" bin/stratopass
           python3 benchmarks/bounded.py "$RUNNER_TEMP/last/bin/stratopass" "$PWD/stage/bin/stratopass" --compare-captures
-          python3 benchmarks/transfer.py "$RUNNER_TEMP/last/bin/stratopass" "$PWD/stage/bin/stratopass" --framed-baseline
           python3 benchmarks/terminal_cost.py "$RUNNER_TEMP/last/bin/stratopass" "$PWD/stage/bin/stratopass"
-          python3 benchmarks/many.py "$RUNNER_TEMP/last/bin/stratopass" "$PWD/stage/bin/stratopass"
           python3 benchmarks/accounts.py --pinned-fixture "$RUNNER_TEMP/last/bin/stratopass" "$PWD/stage/bin/stratopass"
-          bash scripts/install.sh --from "$PWD/dist" --prefix "$RUNNER_TEMP/last"
-          cmp "$RUNNER_TEMP/last/bin/stratopass" "$PWD/stage/bin/stratopass"
+      - name: Check binary input, grouped status and upgrade from v0.3.6
+        run: |
+          curl --proto '=https' --proto-redir '=https' -fsSL --retry 2 https://github.com/1337isnot1337/stratopass/releases/download/v0.3.6/stratopass-linux-x86_64.tar.gz -o "$RUNNER_TEMP/v036.tar.gz"
+          echo "55de116b9eeb444d1f4bc4507f12d2ad6b9578a940edcdccb67362aa253d2793  $RUNNER_TEMP/v036.tar.gz" | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/v036"
+          tar -xzf "$RUNNER_TEMP/v036.tar.gz" -C "$RUNNER_TEMP/v036" bin/stratopass
+          python3 benchmarks/transfer.py "$RUNNER_TEMP/v036/bin/stratopass" "$PWD/stage/bin/stratopass" --framed-baseline
+          python3 benchmarks/many.py "$RUNNER_TEMP/v036/bin/stratopass" "$PWD/stage/bin/stratopass"
+          python3 benchmarks/input_transfer_cost.py "$RUNNER_TEMP/v036/bin/stratopass" "$PWD/stage/bin/stratopass"
+          bash scripts/install.sh --from "$PWD/dist" --prefix "$RUNNER_TEMP/v036"
+          cmp "$RUNNER_TEMP/v036/bin/stratopass" "$PWD/stage/bin/stratopass"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: verified-release

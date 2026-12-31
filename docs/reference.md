@@ -51,6 +51,8 @@ The tests use local fixtures for provider CLIs. Run `stratopass doctor --json` t
 
 In a Codex cloud task with SSH enabled, select **Set up SSH** in the desktop app. Choose a profile name, create the profile, and verify the connection and host key with the command the app provides. Use the profile name as the workspace. See [OpenAI’s setup instructions](https://learn.chatgpt.com/docs/environments/cloud-environments#preview-an-app-or-connect-over-ssh).
 
+The `sh` examples use a POSIX shell. In PowerShell 7, use `$LASTEXITCODE` to read the program's exit code.
+
 ```sh
 stratopass run -w my-codex -- pwd
 stratopass run -w my-codex -- /bin/sh -c 'printf "hello\n"; exit 7'
@@ -223,13 +225,25 @@ The target needs the selected interpreter. Unix jobs use `/bin/sh` or `python3`,
 
 Python receives your arguments in `sys.argv[1:]`. The script name in `sys.argv[0]` is synthetic, and `__file__` may be missing or temporary. Pass paths to files already on the target as arguments.
 
-StratoPass reads the source even on dry runs. Scripts cannot contain NUL bytes. With `-`, stdin must contain a nonempty script. Programs receive EOF by default. On Windows, use a file to preserve bytes if your shell re-encodes pipelines.
+StratoPass reads the source even on dry runs. Scripts cannot contain NUL bytes. With `-`, stdin must contain a nonempty script. Programs receive EOF by default. For Unix shell scripts saved on Windows, use UTF-8 without a BOM and LF line endings.
 
 Use `--stdin FILE` to send binary data separately from the command or script. Use `--stdin -` for a pipe. Only one option can read from the pipe. StratoPass snapshots up to 1 MiB of input before dispatch. Batch rows require files and share up to 4 MiB across distinct input paths. A dry run reads the files without sending them.
 
 ```sh
 stratopass run -w my-codex --stdin sample.bin -- sha256sum
 stratopass run --account build --python analyze.py --stdin records.csv
+```
+
+In PowerShell 7, pass the file path directly. Piping `Get-Content` to `--stdin -` can change binary data because it reads text by default. This example checks the bytes received by Python 3 on your Codex SSH workspace against the local file.
+
+```powershell
+$exe = "$env:LOCALAPPDATA\StratoPass\bin\stratopass.exe"
+$file = '.\sample data.bin'
+$expected = (Get-FileHash -LiteralPath $file -Algorithm SHA256 -ErrorAction Stop).Hash
+$digestCode = 'import hashlib, sys; print(hashlib.sha256(sys.stdin.buffer.read()).hexdigest())'
+$actual = & $exe run -w my-codex --stdin $file -- python3 -I -c $digestCode
+if ($LASTEXITCODE -ne 0 -or $actual -ne $expected) { throw 'Binary input check failed' }
+$actual
 ```
 
 The selected provider receives the input. On `codex-agent` it becomes part of the prompt and counts toward the context limit. Prefer direct SSH for large inputs. Direct SSH with `--stdin` needs Python 3 on the host.
@@ -291,8 +305,11 @@ Use `stratopass run --profile ci -- make test`. For a batch, save a JSON array o
 ```
 
 ```sh
+stratopass batch batch.json --check
 stratopass batch batch.json --dry-run
 stratopass batch batch.json --jobs 2 --json
 ```
+
+Use `--check` when you only need to validate a manifest. It runs the same offline checks as `--dry-run` and prints `planned`, a tab and the row count on success. A bad row returns 125 with its one-based index on stderr and no partial output. It creates no jobs and checks no live quota. Use `--dry-run --json` instead to inspect the selected targets. In batches, spell a path named `--check` as `./--check`.
 
 The CLI checks all rows offline before starting any. Repeated script paths share a snapshot during execution. StratoPass caches up to 4 MiB of script contents per batch and stores overflow in private temporary files. Dry runs never stage files. Reports stay in input order. The default is two concurrent jobs, with a limit of ten. A batch of agent jobs sends a separate request for each row. To use one model turn for several checks, put them in one script.
