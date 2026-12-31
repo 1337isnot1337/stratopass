@@ -275,7 +275,16 @@ Outcome run_codex(const Job& j, const Save& save) {
         }
         if (reported_decline(message))
             return {"unknown", {}, "Codex reported it declined execution; verify the original session"};
-        return {"unknown", {}, "No unique verified Codex receipt"};
+        // Explain only facts about the final answer. An escape can hide a matching ID.
+        std::string reason = "No unique verified Codex receipt";
+        const auto open = message.find('{');
+        if (open == message.npos)
+            reason += " (no JSON object)";
+        else if (message.find('}', open) == message.npos)
+            reason += " (missing closing brace)";
+        else if (message.find(j.id) == message.npos && message.find_first_of("\\\x1b") == message.npos)
+            reason += " (expected job ID absent)";
+        return {"unknown", {}, std::move(reason)};
     } catch (const std::exception&) {
         // Parser and transport exceptions can contain prompt or event data.
         if (!submitted) return {"blocked", {}, "Could not prepare Codex submission"};

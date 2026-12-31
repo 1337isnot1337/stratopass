@@ -82,6 +82,10 @@ elif mode == "ambiguous":
     text += json.dumps(dict(legacy_receipt(), exit=98))
 if mode == "no-receipt":
     text = "private-event"
+elif mode == "partial":
+    text = receipt.rstrip()[:-1]
+elif mode == "wrong-job":
+    text = json.dumps(dict(json.loads(receipt), job="d00df00dcafef00d"))
 elif mode in ("declined", "declined-first", "declined-last"):
     text = json.dumps(dict(error="private-reason", executed=False))
     if mode == "declined-first":
@@ -108,7 +112,7 @@ elif mode == "tampered-exit":
 elif mode == "legacy-receipt":
     text = json.dumps(legacy_receipt())
 item = dict(type="agent_message", text=text)
-if mode != "legacy":
+if mode not in ("legacy", "wrong-job"):
     item["phase"] = "commentary" if mode == "commentary-only" else "final_answer"
 event("item.completed", item=item)
 if mode == "backfill":
@@ -171,6 +175,8 @@ def check(mode, args, state, code, *, script=None, stdin_script=None, stdout=b""
             options.extend(["--tail", str(tail)])
             od, ed = max(0, len(stdout) - tail), max(0, len(stderr) - tail)
             stdout, stderr = stdout[od:], stderr[ed:]
+        if mode == "wrong-job":
+            options.append("--json")
         if mode == "timeout":
             options.extend(["--timeout","1"])
         if mode == "environment":
@@ -229,6 +235,21 @@ def check(mode, args, state, code, *, script=None, stdin_script=None, stdout=b""
             assert secret not in visible and secret not in saved, (mode, secret)
         if state == "unknown":
             assert result.returncode == 125 and job["exit"] is None, (mode, result, job)
+            details = {"no-receipt": "no JSON object", "partial": "missing closing brace",
+                       "wrong-job": "expected job ID absent"}
+            if mode in details:
+                base = "No unique verified Codex receipt"
+                message = f"{base} ({details[mode]})"
+                assert job["message"] == message
+                if mode == "wrong-job":
+                    assert not result.stderr and json.loads(result.stdout) == job
+                else:
+                    assert not result.stdout and result.stderr == f"{job['id']} unknown {message}\n".encode()
+                for token in ("unverified", "d00df00dcafef00d", expected["o"], expected["h"]):
+                    assert token.encode() not in visible + saved, mode
+                if mode == "wrong-job":
+                    health = json.loads(run("health", "--json").stdout)
+                    assert health["reason_counts"]["receipt_unconfirmed"] == 1
             if mode in ("declined", "declined-fenced"):
                 message = "Codex reported it declined execution; verify the original session"
                 assert job["message"] == message and message.encode() in result.stderr, mode
@@ -249,7 +270,8 @@ def check(mode, args, state, code, *, script=None, stdin_script=None, stdout=b""
         }
 
 
-for mode in ("ambiguous", "no-ack", "no-thread", "commentary-only", "no-receipt", "corrupt",
+for mode in ("partial", "wrong-job", "ambiguous", "no-ack",
+             "no-thread", "commentary-only", "no-receipt", "corrupt",
              "tampered-exit", "failed-turn", "incomplete", "transport-error", "malformed",
              "declined", "declined-first", "declined-last", "declined-escape", "two-answers",
              "declined-fenced", "declined-fenced-trailing",

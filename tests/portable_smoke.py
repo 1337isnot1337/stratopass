@@ -38,6 +38,29 @@ with tempfile.TemporaryDirectory(prefix="stratopass smoke ") as tmp:
     out, err = invoke("run", "--provider", "local", "--", code=125)
     assert not out and err, (out, err)
 
+    # Even an existing filename must not consume an intended preview or JSON switch.
+    program = ["--", sys.executable, "-I", "-c", "pass", "--dry-run", "--json"]
+    row = ["--provider", "local", *program]
+    for flag in ("--dry-run", "--json"):
+        (root / flag).write_text(json.dumps([row]), encoding="utf-8")
+        for action in ("run", "submit"):
+            out, err = invoke(action, "--provider", "local", "--stdin", flag, *program, code=125)
+            assert not out and err, (out, err)
+            plan = metadata(action, "--dry-run", "--json", "--provider", "local",
+                            "--stdin", "./" + flag, *program)
+            assert plan["state"] == "planned" and plan["argc"] == len(program) - 1, plan
+        out, err = invoke("batch", flag, code=125)
+        assert not out and err, (out, err)
+        [plan] = metadata("batch", "./" + flag, "--dry-run", "--json")
+        assert plan["state"] == "planned" and plan["argc"] == len(program) - 1, plan
+        (root / flag).write_text(json.dumps([["--cwd", flag, *row]]), encoding="utf-8")
+        out, err = invoke("batch", "./" + flag, "--dry-run", code=125)
+        assert not out and b"batch entry 1" in err, (out, err)
+    (root / "--jobs").write_text(json.dumps([row]), encoding="utf-8")
+    out, err = invoke("batch", "--jobs", code=125)
+    assert not out and err, (out, err)
+    assert metadata("list", "--json") == []
+
     script = ["--provider", "local", "--dry-run", "--json", "--script"]
     plan = metadata("run", *script, "-", "--", "two words", stdin=b'printf "%s" "$1" | cat\n')
     assert plan["script"] is True and (plan["state"], plan["argc"]) == ("planned", 1), plan

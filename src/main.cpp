@@ -253,7 +253,9 @@ Request parse(const Args &args, json *preflight = nullptr, Script body = {},
             continue;
         }
         if (!allowed.contains(key)) throw Error("unknown option or missing -- before program");
-        if (++it == args.end() || it->empty() || *it == "--" || options.contains(key))
+        // A missing value must never turn a dry run into a live dispatch.
+        if (++it == args.end() || it->empty() || *it == "--" || *it == "--dry-run" ||
+            *it == "--json" || options.contains(key))
             throw Error("missing or duplicate option value");
         options[key] = *it;
     }

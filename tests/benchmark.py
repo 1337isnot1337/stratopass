@@ -1,12 +1,13 @@
 """Exercise benchmark JSON accounting without invoking a CLI or a provider."""
 from contextlib import redirect_stdout
 from hashlib import sha256
-from io import StringIO
+from io import BytesIO, StringIO
 import json
 from pathlib import Path
 import runpy
 from subprocess import CompletedProcess
 import tempfile
+from types import SimpleNamespace
 from unittest import TestCase
 from unittest.mock import patch
 
@@ -163,6 +164,54 @@ for wrong in (True, None, 0, 2):
         job("g", stdout_dropped=3, stderr_dropped=wrong), logs(b"\n", b"\0"),
     ], names=("binary",), capture=1)
     assert bad["results"][0]["mismatches"] == ["stderr"]
+
+
+# Run the generated probe in memory. A flipped first byte is outside both
+# retained suffixes, so only the probe's exit can expose the corruption.
+def check_binary_stdin(limit, *, corrupt=False, wrong_count=None):
+    payload = bytes(range(256)) + b"\r\n\0"
+    literal = ["-c", "", "two words", "it's $HOME", r"\*", "--stdin", "-"]
+    out, err = BytesIO(), BytesIO()
+
+    def fake(args, **kwargs):
+        if args[1] == "logs":
+            assert args == ["fake", "logs", "bin"]
+            return logs(out.getvalue()[-limit:], err.getvalue()[-limit:]) if limit else logs()
+        assert args[:2] == ["fake", "run"] and args[args.index("--tail") + 1] == str(limit)
+        index = args.index("--python") + 1
+        script, *options = args[index:]
+        assert options == ["--stdin", "-", "--", *literal]
+        assert kwargs["input"] == payload and "stdin" not in kwargs
+        data = b"\x01" + payload[1:] if corrupt else payload
+        with patch.multiple("sys", argv=[script, *literal], stdin=SimpleNamespace(buffer=BytesIO(data)),
+                            stdout=SimpleNamespace(buffer=out), stderr=SimpleNamespace(buffer=err)), \
+                TestCase().assertRaises(SystemExit) as stopped:
+            runpy.run_path(script)
+        assert stopped.exception.code == (99 if corrupt else 37)
+        assert out.getvalue() == data and err.getvalue() == b"\0".join(arg.encode() for arg in literal)
+        counts = dict(stdout_dropped=259 - limit, stderr_dropped=37 - limit)
+        if wrong_count:
+            counts[wrong_count + "_dropped"] += 1
+        return job("bin", stopped.exception.code, **counts)
+
+    argv = ["verify.py", "fake", "--provider", "codex-agent", "--case", "binary-stdin", "--capture", str(limit)]
+    output = StringIO()
+    with patch("sys.argv", argv), patch("subprocess.run", side_effect=fake) as cli, redirect_stdout(output):
+        status = main()
+    assert [call.args[0][1] for call in cli.call_args_list] == ["run", "logs"]
+    result = json.loads(output.getvalue())
+    [row] = result["results"]
+    expected = ["status"] if corrupt else [wrong_count] if wrong_count else []
+    assert row["case"] == "binary-stdin" and row["mismatches"] == expected, row
+    assert result["planned"] == result["attempted"] == 1 and result["capture_bytes_per_stream"] == limit
+    assert status == (1 if expected else 0)
+
+
+for limit in (0, 8):
+    check_binary_stdin(limit)
+    for stream in ("stdout", "stderr"):
+        check_binary_stdin(limit, wrong_count=stream)
+check_binary_stdin(0, corrupt=True)
 
 
 def check_both_streams(streams, counts, mismatches, *, cli_exit=23, saved_exit=23):

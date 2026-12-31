@@ -34,7 +34,11 @@ std::string provider_name(const json &value) {
 bool unconfirmed_receipt(const std::string &provider, const json &message) {
     const auto *text = message.get_ptr<const std::string *>();
     if (!text) return false;
-    if (provider == "codex-agent") return *text == "No unique verified Codex receipt";
+    if (provider == "codex-agent")
+        return *text == "No unique verified Codex receipt" ||
+               *text == "No unique verified Codex receipt (no JSON object)" ||
+               *text == "No unique verified Codex receipt (missing closing brace)" ||
+               *text == "No unique verified Codex receipt (expected job ID absent)";
     if (provider == "gemini")
         return *text == "Gemini disconnected without a verified receipt. "
                         "Check the remote session before retrying" ||

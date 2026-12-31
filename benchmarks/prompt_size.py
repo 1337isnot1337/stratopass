@@ -3,7 +3,8 @@
 First use can download the tokenizer vocabulary. The default sample measures
 the hello request and expected receipt. Use --extended to compare repetitive
 and deterministic random ASCII arguments at four per-stream output limits.
-When supported, it also compares --python FILE, --python - and python3 -c.
+When supported, it also measures a short JSON --stdin job and compares
+--python FILE, --python - and python3 -c.
 Use --python-only to skip the output matrix. Counts exclude server instructions,
 reasoning and tool traffic and cannot establish billed usage.
 """
@@ -25,7 +26,7 @@ COMPACT_STREAMS = (("o", "od"), ("e", "ed"))
 
 
 def sample(binary, argv=("/bin/sh", "-c", r"printf 'hello\n'"), stdout=b"hello\n", stderr=b"", tail=512,
-           *, python_stdin=None, python_file=None):
+           *, python_stdin=None, python_file=None, stdin_data=None):
     with tempfile.TemporaryDirectory() as tmp:
         directory = Path(tmp)
         # Intercept the request with a local executable. No provider, login,
@@ -43,6 +44,10 @@ def sample(binary, argv=("/bin/sh", "-c", r"printf 'hello\n'"), stdout=b"hello\n
             script = directory / "hello.py"
             script.write_bytes(python_file)
             options = ["--python", script]
+        if stdin_data is not None:
+            data_file = directory / "input"
+            data_file.write_bytes(stdin_data)
+            options.extend(["--stdin", data_file])
         result = subprocess.run(
             [binary, "run", "--provider", "codex-agent", "--json", "--timeout", "120",
              "--tail", str(tail), *options, "--", *argv],
@@ -55,7 +60,7 @@ def sample(binary, argv=("/bin/sh", "-c", r"printf 'hello\n'"), stdout=b"hello\n
             raise RuntimeError("Unexpected Codex capture result")
         if job["tail"] != tail or job["argc"] != len(argv):
             raise RuntimeError("Captured job metadata does not match the sample")
-        if options and not job.get("python_script"):
+        if (python_file is not None or python_stdin is not None) and not job.get("python_script"):
             raise RuntimeError("Expected a Python script job")
         request = (directory / "prompt").read_text()
     # Normalize only the quoted job ID, leaving encoded input untouched.
@@ -117,6 +122,9 @@ def extended(binary, *, python_only=False):
     report = {} if python_only else {"cases": output_cases(binary)}
     # Keep the original eight cases usable with releases predating --python.
     usage = subprocess.check_output([binary, "--help"], env={}, stdin=subprocess.DEVNULL, timeout=10)
+    if not python_only and b"--stdin" in usage.split():
+        data = b'{"job":"build","target":"linux","flags":["-O2","-g"],"jobs":4}\n'
+        report["stdin_json"] = count(*sample(binary, ("/bin/cat",), stdout=data, stdin_data=data))
     if b"--python" in usage.split():
         source = b"print('hello')"
         file_sample = sample(binary, (), python_file=source)
@@ -136,7 +144,7 @@ if __name__ == "__main__":
     parser.add_argument("binary", type=Path)
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--extended", action="store_true",
-                      help="compare output limits and Python input methods when supported")
+                      help="measure output limits, JSON stdin and Python input methods when supported")
     mode.add_argument("--python-only", action="store_true",
                       help="compare Python input methods without running the output matrix")
     args = parser.parse_args()

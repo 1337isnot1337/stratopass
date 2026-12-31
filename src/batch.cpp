@@ -95,11 +95,14 @@ struct Workers {
     }
 };
 
+bool batch_switch(const std::string &arg) { return arg == "--dry-run" || arg == "--json"; }
+
 int run_rows(json::array_t &rows, const BatchRun &run, bool dry, size_t jobs);
 } // namespace
 
 int batch(const Args &args, const BatchRun &run) {
-    if (args.empty()) throw std::invalid_argument("batch requires a JSON file");
+    if (args.empty() || batch_switch(args.front()) || args.front() == "--jobs")
+        throw std::invalid_argument("batch requires a JSON file");
     size_t jobs = 2;
     bool dry = false, as_json = false, have_jobs = false;
     for (size_t i = 1; i < args.size(); ++i) {
@@ -155,7 +158,8 @@ int run_rows(json::array_t &rows, const BatchRun &run, bool dry, size_t jobs) {
             // provider and numeric checks to the same parser as a direct run.
             std::string *script = nullptr;
             for (size_t i = 0; i < command.size() && command[i] != "--"; i += 2) {
-                if (command[i] == "--dry-run" || command[i] == "--json")
+                if (batch_switch(command[i]) ||
+                    (i + 1 < command.size() && batch_switch(command[i + 1])))
                     throw std::invalid_argument("use --dry-run and --json on batch only");
                 const bool script_option = command[i] == "--script" || command[i] == "--python";
                 if (script_option && script)

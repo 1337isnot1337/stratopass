@@ -51,6 +51,8 @@ echo "$?"
 
 The second program prints `hello` and exits with status 7. StratoPass passes each argument literally. Use a shell explicitly for pipelines and redirects.
 
+For `run` and `submit`, `--dry-run` and `--json` are switches before the program separator (`--`). After the separator they pass through as program arguments. For batches, put these switches after the manifest filename. Prefix filenames that match switches with `./`, as in `./--dry-run`.
+
 ## Choose where a program runs
 
 | Provider | Workspace passed with `-w` | How results arrive |
@@ -94,7 +96,7 @@ The registry defaults to `accounts.json` beside the profile configuration. Set `
 
 ### Optional quota checks
 
-Without an adapter, `accounts --brief` reports local availability and labels quota unchecked. Verify capacity and access separately. A dry run checks configuration offline.
+Without an adapter, `accounts --brief` reports local availability and labels quota unchecked. Verify capacity and access separately. A dry run checks configuration offline. A `planned` job skips the quota adapter and reserves no slot. Check `stratopass accounts --brief` before dispatch.
 
 `stratopass accounts quota /absolute/path/to/adapter` enables a trusted executable for the entire registry. Listing accounts and dispatching real jobs run it with the single argument `accounts`. It has five seconds to return a JSON object on stdout. Limit output to 1 MiB. Example response for one alias
 
@@ -175,7 +177,7 @@ The limited list keeps only the newest requested records in memory. It still che
 
 ## Output, files and privacy
 
-SSH and local jobs spool full output by default. With SSH or Codex SSH, add `--capture N` to retain the last 0 to 1,048,576 bytes of each stream on the VM before transfer. Earlier bytes are discarded. This option uses Python 3 on the VM and cannot be combined with `--tail`. Other remote adapters already use a Python 3 wrapper. Codex agent requests require UTF-8 arguments and scripts and show them as quoted text for inspection. Repetitive inputs may cost more tokens. Other Python adapters use zlib for long arguments and scripts when it saves space. Use `status JOB_ID --json` to check `stdout_dropped` and `stderr_dropped` before relying on complete logs. The default per-stream tail is 512 bytes for agent requests and 4,096 for other receipts. `--tail 0` keeps the status and byte counts.
+SSH and local jobs spool full output by default, even when `run` or `submit` includes `--tail`. With SSH or Codex SSH, add `--capture N` to retain the last 0 to 1,048,576 bytes of each stream on the VM before transfer. Earlier bytes are discarded. This option uses Python 3 on the VM and cannot be combined with `--tail`. Other remote adapters already use a Python 3 wrapper. Codex agent requests require UTF-8 arguments and scripts and show them as quoted text for inspection. Repetitive inputs may cost more tokens. Other Python adapters use zlib for long arguments and scripts when it saves space. Use `status JOB_ID --json` to check `stdout_dropped` and `stderr_dropped` before relying on complete logs. The default per-stream tail is 512 bytes for agent requests and 4,096 for other receipts. `--tail 0` keeps the status and byte counts.
 
 Receipts carry the job ID, exit status, Base64 output and dropped-byte counts. Codex agent and Claude jobs use one SHA-256 digest for all six values, including the exit status and counts. The fields `job`, `exit`, `o`, `od`, `e` and `ed` represent the ID, exit, stdout, bytes dropped from stdout, stderr and bytes dropped from stderr. The digest in `h` is standard padded Base64 of SHA-256 over those ASCII values in that order, separated by LF with no final separator. Numbers use decimal notation. Older receipts with a separate SHA-256 for each retained stream remain valid. Other providers use that original format.
 
@@ -217,6 +219,21 @@ The selected provider receives the input. On `codex-agent` it becomes part of th
 Direct SSH scripts also need `/bin/sh` and `/bin/cat` on the host. An incomplete transfer reports `unknown` with no exit code. A verified script that returns 125 reports `failed` with exit 125.
 
 Both script options accept up to 1 MiB before transport-specific limits. Dock accepts up to 96 KiB and needs an encoded request under 112 KiB. Gemini and Raft need a shell command under 128 KiB after encoding. The encoded limits include input data.
+
+### Compile and run a single file
+
+Send a self-contained source file from Bash. The remote workspace needs Python 3, a C++ compiler and permission to create and run a temporary executable. The compiler reads the source from stdin. A build failure returns the compiler’s exit code. Otherwise the program receives the arguments after `--` and sets the exit code.
+
+```bash
+stratopass run --account NAME --stdin main.cpp --python - -- 'two words' <<'PY'
+import subprocess as sp, sys, tempfile
+with tempfile.TemporaryDirectory(dir=".") as d:
+    rc = sp.call(["c++", "-std=c++17", "-x", "c++", "-", "-o", "app"], cwd=d)
+    if rc == 0:
+        rc = sp.call(["./app", *sys.argv[1:]], cwd=d, stdin=sp.DEVNULL)
+sys.exit(rc if rc >= 0 else 128 - rc)
+PY
+```
 
 ### SSH file transfers
 

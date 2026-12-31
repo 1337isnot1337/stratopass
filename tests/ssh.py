@@ -90,15 +90,31 @@ def ssh_env(root, disconnect=None):
 
 def check(argv, *, host="build", script=None, cwd=None, code=0, disconnect=None, profile=False,
           stdin=None, truncate=False, stdout=b"", stderr=b"", python=False, capture=None,
-          payload=None):
+          payload=None, storage=None):
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
         store = root / "state"
         env = ssh_env(root, disconnect)
         args = [cli, "run", "--provider", "ssh", "-w", host]
         option = "--python" if python else "--script"
-        if python or payload is not None:
-            (root / "remote" / "python3").symlink_to(sys.executable)
+        interpreter = root / "remote" / "python3"
+        if storage:
+            # Exercise the real isolated staging command. A non-directory rules
+            # out all temporary paths, including /tmp and cwd, even as root.
+            env.update(REAL_PYTHON=sys.executable, STORAGE=storage)
+            interpreter.write_text("""#!/bin/sh
+exec "$REAL_PYTHON" -I -S -c 'import os, sys, tempfile
+sys.argv = sys.argv[sys.argv.index("-c", 1):]
+mode = os.environ["STORAGE"]
+tempfile.tempdir = os.environ["HOME"] if mode == "file" else os.devnull
+if mode != "memory":
+    def denied(*args): raise PermissionError("memfd disabled")
+    os.memfd_create = denied
+exec(sys.argv.pop(1))' "$@"
+""")
+            interpreter.chmod(0o700)
+        elif python or payload is not None:
+            interpreter.symlink_to(sys.executable)
         if payload is not None:
             (root / "binary input").write_bytes(payload)
             args.extend(["--stdin", "binary input"])
@@ -140,9 +156,10 @@ def check(argv, *, host="build", script=None, cwd=None, code=0, disconnect=None,
         listing = subprocess.run([cli, "list", "--json"], cwd=root, env=env,
                                  capture_output=True, check=True, timeout=5)
         [job] = json.loads(listing.stdout)
-        state = "unknown" if disconnect or truncate else "failed" if code else "done"
+        unknown = disconnect or truncate or storage == "blocked"
+        state = "unknown" if unknown else "failed" if code else "done"
         assert job["state"] == state, job
-        assert job["exit"] == (None if disconnect or truncate else code), job
+        assert job["exit"] == (None if unknown else code), job
         if python:
             assert job["python_script"] is True and job["script"] is True, job
             assert b"private-python-source" not in listing.stdout + result.stdout + result.stderr
@@ -156,7 +173,12 @@ def check(argv, *, host="build", script=None, cwd=None, code=0, disconnect=None,
             assert (result.stdout, result.stderr) == (stdout, stderr), result
         [out] = store.rglob("stdout")
         assert out.read_bytes() == stdout, result
-        assert out.with_name("stderr").read_bytes() == stderr, result
+        diagnostic = out.with_name("stderr").read_bytes()
+        if storage == "blocked":
+            # The temporary-file error varies with the platform.
+            assert b"private-stdin-bytes" not in diagnostic + result.stdout + result.stderr, result
+        else:
+            assert diagnostic == stderr, result
 
 
 def check_batch():
@@ -227,6 +249,53 @@ raise SystemExit(255)
         assert (tail.returncode, tail.stdout, tail.stderr) == (255, out[-512:], err[-512:]), tail
 
 
+def check_one_file():
+    # Run the reference guide's exact wrapper through direct SSH and the receipt packet.
+    guide = (Path(__file__).resolve().parents[1] / "docs" / "reference.md").read_text(encoding="utf-8")
+    _, start, rest = guide.partition("--stdin main.cpp --python - -- 'two words' <<'PY'\n")
+    runner, end, _ = rest.partition("\nPY\n")
+    assert start and end
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        env = ssh_env(root)
+        remote = root / "remote"
+        (remote / "python3").symlink_to(sys.executable)
+        source = root / "main ' $(touch injected).cpp"
+        source.write_bytes(br"""#include <cstdio>
+int main(int argc, char **argv) {
+    if (std::getchar() != EOF) return 91;
+    for (int i = 1; i < argc; ++i) std::printf("%s%c", argv[i], 0);
+    return 23;
+}
+""")
+        args = ["two words", "", "a'b", "$(touch injected)", "$HOME", "--"]
+        expected = b"".join(arg.encode() + b"\0" for arg in args)
+
+        def run(options, code, output):
+            before = set(remote.iterdir())
+            cmd = [cli, "run", "--provider", "ssh", "-w", "build", "--json", *options,
+                   "--stdin", source.name, "--python", "-", "--", *args]
+            result = subprocess.run(cmd, input=(runner + "\n").encode(), cwd=root, env=env,
+                                    capture_output=True, timeout=15)
+            assert result.returncode == code and not result.stderr, result
+            job = json.loads(result.stdout)
+            assert (job["state"], job["exit"]) == ("failed", code), job
+            folder = root / "state" / "jobs" / job["id"]
+            assert (folder / "stdout").read_bytes() == output
+            assert set(remote.iterdir()) == before and not list(root.rglob("injected"))
+
+        if shutil.which("c++", path="/usr/bin:/bin"):
+            run([], 23, expected)
+            run(["--capture", "512"], 23, expected)
+        # A compiler error must not turn into Python's generic exception status.
+        compiler = remote / "c++"
+        compiler.write_text("#!/bin/sh\nexit 37\n")
+        compiler.chmod(0o700)
+        run([], 37, b"")
+        run(["--capture", "512"], 37, b"")
+
+
+check_one_file()
 check_batch()
 check_large_status()
 check(["true"], host="-oProxyCommand=touch injected")
@@ -276,6 +345,21 @@ binary = b"touch injected\n# private-stdin-bytes\n" + bytes(range(256)) * 600 + 
 check(["/bin/cat"], payload=binary, stdout=binary)
 check(["/bin/cat"], payload=b"")
 check(["/bin/sh", "-c", "exit 125"], payload=binary, code=125)
+# Close stdin without reading. Preserve both binary logs and the high exit.
+close_stdin = ["/bin/sh", "-c", r"exec 0<&-; printf 'out\000'; printf 'err\000' >&2; exit 255"]
+for limit in (None, 3):
+    check(close_stdin, payload=binary, capture=limit, code=255, stdout=b"out\0", stderr=b"err\0")
+
+check(["/bin/cat"], payload=binary, storage="file", stdout=binary)
+check(["/bin/sh", "-c", "touch injected"], payload=binary, storage="blocked", code=125)
+if sys.platform.startswith("linux"):
+    try:
+        os.close(os.memfd_create("probe"))
+    except (AttributeError, OSError):
+        pass  # The interpreter or sandbox cannot create memory-backed files.
+    else:
+        check(["/bin/cat"], payload=binary, storage="memory", stdout=binary)
+
 check(args, script=r'''printf '%s\0' "$0" "$@"
 cat
 printf 'err\000stratopass-status=255' >&2
@@ -296,7 +380,8 @@ check([], script="cat", payload=binary, capture=17, stdout=binary)
 
 # Reject incomplete stdin, surplus bytes for empty stdin, and incomplete source
 # even when the first line alone would be a valid, side-effecting program.
-for data in (b"first\nsecond", b""):
+# Drop exactly the last binary byte after a complete 64 KiB staging read.
+for data in (b"first\nsecond", b"x" * 65535 + b"\n\0", b""):
     check(["/bin/sh", "-c", "touch injected"], payload=data, truncate=True, code=125)
 check([], script="touch injected\nexit 0", payload=b"\0abc", truncate=True, code=125)
 check([], python=True, stdin=b'open("injected","w").close()\npass', payload=b"",

@@ -198,6 +198,16 @@ int main() try {
     check_size(64, 1115);
     check_size(512, 1116);
 
+    // Match the --stdin JSON sample in benchmarks/prompt_size.py.
+    auto cat = hello;
+    cat.tail = 512;
+    cat.argv = {"/bin/cat"};
+    cat.stdin_body = std::make_shared<const std::string>(
+        R"json({"job":"build","target":"linux","flags":["-O2","-g"],"jobs":4})json" "\n");
+    const auto cat_prompt = sf::make_prompt(cat);
+    if (cat_prompt.size() > 1305 || cat_prompt.find(sf::b64_encode(*cat.stdin_body)) == std::string::npos)
+        throw std::runtime_error("Codex stdin prompt grew or lost its Base64 input");
+
     TempDir temp;
     sf::Job j;
     j.dir = temp.path;
@@ -351,6 +361,17 @@ sys.stderr.buffer.write(down[:211])
         "import hashlib\nprint(hashlib.sha256(sys.stdin.buffer.read()).hexdigest())\n");
     check(python, 0, out + sf::sha256(*python.stdin_body) + "\n", err);
 
+    // Both outputs exceed pipe capacity before the child reads to EOF. The
+    // repeating byte pattern compresses, so the cutoff must use decoded size.
+    auto duplex = python;
+    for (int n : {0, 1, 511, 512, 513}) {
+        duplex.id = "stdin-" + std::to_string(n);
+        duplex.stdin_body = std::make_shared<const std::string>(out.substr(0, n));
+        const auto multiplex = sf::python_source(duplex).find("select.PIPE_BUF") != std::string::npos;
+        if (multiplex != (n > 512)) throw std::runtime_error(duplex.id + " used the wrong pipe loop");
+        check(duplex, 0, out + sf::sha256(*duplex.stdin_body) + "\n", err);
+    }
+
     auto input = j;
     input.script.clear();
     input.provider = "gemini";
@@ -358,6 +379,13 @@ sys.stderr.buffer.write(down[:211])
     input.id = "stdin-early-close";
     input.argv = {"/bin/sh", "-c", "exec 0<&-; printf closed; exit 23"};
     check(input, 23, "closed", "");
+
+    auto small_pipe = input;
+    small_pipe.id = "stdin-small-close";
+    small_pipe.provider = "codex-agent";
+    small_pipe.stdin_body = std::make_shared<const std::string>(out.substr(0, 512));
+    small_pipe.tail = 0;
+    check(small_pipe, 23, "closed", "");
 
     // The child can need more input even after closing both output pipes.
     input.id = "stdin-only";
@@ -408,6 +436,10 @@ os.write(1, b'orphan')
 time.sleep(6)
 )py"};
     check(j, 124, "orphan", "", true);
+    small_pipe.id = "stdin-small-timeout";
+    small_pipe.timeout = 1;
+    small_pipe.argv = j.argv;
+    check(small_pipe, 124, "orphan", "", true);
     return 0;
 } catch (const std::exception& e) {
     std::cerr << "packet test failed: " << e.what() << '\n';

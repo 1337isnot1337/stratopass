@@ -134,7 +134,12 @@ del body
         }
     }
     const bool feed = j.stdin_body && !j.stdin_body->empty();
-    if (feed) source += "data=memoryview(" + decoded_bytes(*j.stdin_body) + ")\n";
+    // A fresh blocking pipe can accept the POSIX minimum PIPE_BUF before
+    // either output is drained. Use the original size, even for zlib data.
+    const bool small_stdin = readable && feed && j.stdin_body->size() <= 512;
+    const bool multiplex = feed && !small_stdin;
+    if (small_stdin) source += "data=" + decoded_bytes(*j.stdin_body) + "\n";
+    else if (multiplex) source += "data=memoryview(" + decoded_bytes(*j.stdin_body) + ")\n";
     source += "end=now()+" + std::to_string(j.timeout) + "\n";
     const auto cwd = j.cwd.empty() ? std::string{} : ",cwd=b.b64decode('" + b64_encode(j.cwd) + "')";
     // Don't reap the leader while a descendant can still hold either pipe.
@@ -173,11 +178,21 @@ else:
  q={p.stdout:0,p.stderr:1}
  try:
 )py";
-    source += feed ? "  w=[p.stdin]\n  while q or (w and p.poll() is None):\n" : "  while q:\n";
+    if (small_stdin) {
+        // Close stdin before draining. A child may close its end before
+        // either the buffered write or the implicit flush on close.
+        source += R"py(  try:
+   with p.stdin as f:
+    if now()>=end: raise TimeoutError
+    f.write(data)
+  except BrokenPipeError: pass
+)py";
+    }
+    source += multiplex ? "  w=[p.stdin]\n  while q or (w and p.poll() is None):\n" : "  while q:\n";
     source += R"py(   t=end-now()
    if t<=0: raise TimeoutError
 )py";
-    if (feed) {
+    if (multiplex) {
         // One PIPE_BUF write per readiness notification cannot block pipe drains.
         // After both outputs close, a descendant may still hold stdin open.
         source += R"py(   reads,writes,_=select.select(q,w,[],t if q else min(t,.1))

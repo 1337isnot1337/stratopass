@@ -1,5 +1,6 @@
 """Offline local CLI checks for explicit binary process stdin on Windows, macOS and Linux."""
 
+from base64 import b64encode
 import json
 import os
 from pathlib import Path
@@ -40,7 +41,9 @@ with tempfile.TemporaryDirectory(prefix="stratopass stdin ") as tmp:
     binary.write_bytes(short)
     (root / "-").write_bytes(b"literal dash")
     (root / "empty").touch()
-    (root / "too big").write_bytes(full + b"x")
+    canary = b"private-body"
+    payload = canary + full[len(canary):]
+    (root / "private-oversize").write_bytes(payload + b"\0")
     source = root / "copy's source.py"
     shell = root / "copy data.sh"
     shell.write_bytes(b"cat\n")
@@ -53,15 +56,37 @@ with tempfile.TemporaryDirectory(prefix="stratopass stdin ") as tmp:
         for kind in ("--script", "--python"):
             invoke(action, *local, kind, "-", "--stdin", "-", data=b"# source\n", code=125)
         invoke(action, *local, "--stdin", "-", *copy, data=full + b"x", code=125)
-        invoke(action, *local, "--stdin", "too big", *copy, code=125)
+        err = invoke(action, *local, "--stdin", "private-oversize", *copy, code=125)
+        assert b"1 MiB" in err and b"private-" not in err
     invoke("run", *local, "--stdin", "empty", "--stdin", binary.name, *copy, code=125)
 
-    # No row may run if a later row is invalid. A literal "-" file must not mask a pipe request.
-    for name in ("missing", "too big", "-"):
-        manifest.write_text(json.dumps([touch, [*local, "--stdin", name, *copy]]), encoding="utf-8")
+    def reader(name):
+        return [*local, "--stdin", name, *copy]
+
+    def input_manifest(names):
+        rows = [touch, *map(reader, names)]
+        manifest.write_text(json.dumps(rows), encoding="utf-8")
+        return len(rows)
+
+    # Four distinct path strings consume 4 MiB, even when they alias two files.
+    # An exact repeat and a new empty file still fit. A single NUL does not.
+    for name in ("private-a", "private-b"):
+        (root / name).write_bytes(payload)
+    (root / "private-extra").write_bytes(b"\0")
+    at_limit = ["private-a", "private-b", "./private-a", "./private-b", "private-a", "empty"]
+    count = input_manifest(at_limit)
+    plan = invoke("batch", manifest, "--json", "--dry-run")
+    assert b"private-" not in plan and b64encode(canary) not in plan
+    assert [row["state"] for row in json.loads(plan)] == ["planned"] * count
+
+    # A literal "-" file must not mask a pipe request. Reject before any dispatch.
+    for names, reason in [(["private-missing"], b"--stdin"), (["private-oversize"], b"1 MiB"),
+                          (["-"], b"batch requires a file"), ([*at_limit, "private-extra"], b"4 MiB")]:
+        entry = input_manifest(names)
         for options in ((), ("--dry-run",)):
             err = invoke("batch", manifest, "--json", *options, data=short, code=125)
-            assert b"batch entry 2" in err, err
+            assert f"batch entry {entry}:".encode() in err and reason in err
+            assert b"private-" not in err and b64encode(canary) not in err
     assert not marker.exists() and not any(state.rglob("meta.json"))
 
     # A read through EOF must return exactly the selected bytes, including NUL and Ctrl-Z.
@@ -142,12 +167,13 @@ while not pathlib.Path(sys.argv[1]).exists():
         release.touch()
     assert invoke("wait", queued["id"]) == full
 
-    # Row one changes a later input after preflight. Execution must use the captured bytes.
-    mutate = [*local, *python, "from pathlib import Path; Path('-').write_bytes(b'changed')"]
-    rows = [mutate, [*local, "--stdin", "./-", *copy],
-            [*local, "--python", source.name, "--stdin", binary.name]]
+    # Repeats, aliases and empty snapshots must survive an earlier row's rewrite.
+    mutate = [*local, *python,
+              "from pathlib import Path\nfor p in ('-', 'empty'): Path(p).write_bytes(b'changed')"]
+    rows = [mutate, reader("./-"), [*local, "--python", source.name, "--stdin", binary.name],
+            reader("./-"), reader("other cwd/../-"), reader("empty")]
     manifest.write_text(json.dumps(rows), encoding="utf-8")
-    _, first, second = json.loads(invoke("batch", manifest, "--json", "--jobs", "1"))
-    assert (root / "-").read_bytes() == b"changed"
-    assert invoke("result", first["id"]) == b"literal dash"
-    assert invoke("result", second["id"]) == short
+    _, *readers = json.loads(invoke("batch", manifest, "--json", "--jobs", "1"))
+    assert (root / "-").read_bytes() == (root / "empty").read_bytes() == b"changed"
+    expected = [b"literal dash", short, b"literal dash", b"literal dash", b""]
+    assert [invoke("result", row["id"]) for row in readers] == expected
