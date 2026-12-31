@@ -2,15 +2,24 @@
 
 On pushes, CI compares the packaged Linux x86-64 candidate with checksum-verified v0.2.0 and v0.3.1 releases on the same runner. The scripts use temporary local state and contact no providers.
 
-To reproduce the comparison, use a quiet Linux host with Python 3 and GNU time at `/usr/bin/time`. From the repository root, set `baseline` and `candidate` to the absolute paths of the two trusted executables, then run the scripts in order.
+Use a quiet Linux host with procfs, Python 3 and GNU time at `/usr/bin/time`. In a POSIX shell, set `baseline`, `previous` and `candidate` to the absolute paths of the verified v0.2.0, v0.3.1 and current binaries, respectively. Run from the repository root.
 
 ```sh
 (
-    set -e
-    for suite in resources workloads bounded history
+    set -eu
+    python3 benchmarks/resources.py "$baseline" "$candidate"
+    python3 benchmarks/accounts.py "$candidate"
+    for suite in workloads bounded history
     do
-        python3 "$PWD/benchmarks/$suite.py" "$baseline" "$candidate"
+        python3 "benchmarks/$suite.py" "$baseline" "$candidate"
     done
+    for suite in collect scripts transfer pull batch_scripts log_tail
+    do
+        python3 "benchmarks/$suite.py" "$previous" "$candidate"
+    done
+    python3 benchmarks/transfer.py "$previous" "$candidate" --account
+    python3 benchmarks/receipt_size.py
+    python3 benchmarks/accounts.py --pinned-fixture "$candidate"
 )
 ```
 
@@ -20,17 +29,23 @@ To reproduce the comparison, use a quiet Linux host with Python 3 and GNU time a
 
 `workloads.py` sums times for 24 serial shell commands and measures their status queries separately. It checks binary output, `logs` and `result` replay, and scripts of 1 KiB and 256 KiB. The detached `submit` and `wait` pair measures only end-to-end wall time because neither CLI accounts for the worker's CPU or memory. Only correctness failures stop this suite.
 
-`bounded.py` uses a local SSH stand-in to relay 8 MiB of stdout and 2 MiB of stderr. Both binaries save full streams by default. On the candidate, `--capture 512` opts into a Python 3 wrapper that returns each stream's last 512 bytes and dropped-byte count. `--tail` alone leaves SSH output intact and cannot be combined with `--capture`. CI verifies the saved bytes and exit status. Capture must use less state storage than both defaults and transfer under 1% of the raw output size, including the request.
+`bounded.py` simulates SSH with 8 MiB of stdout and 2 MiB of stderr. It checks full output on both binaries and two capture limits on the candidate. `--capture 512` keeps the last 512 bytes per stream and must reduce stored state. `--capture 0` saves no log bytes. Both must return exit 23 and exact dropped-byte counts with request and response together under 1% of the raw output size.
+
+`collect.py` verifies legacy receipts on both binaries and a compact Claude receipt on the candidate alone. `receipt_size.py` compares encoded receipt sizes. `log_tail.py` checks saved binary logs against caller-side tails and uses empty logs to isolate extra reads for `--tail 512` and `--tail 0`.
 
 `history.py` verifies newest-first JSON output against 5,000 synthetic jobs. The candidate's `list --limit 10 --json` must return the ten newest records in under 1% of the baseline's full output bytes. It still scans the history.
 
-`accounts.py` checks 256 offline plans against synthetic registries of 11 and 256 accounts. It verifies ordering and absence of job state, with no calls to SSH or a quota adapter. Pass two account-capable binaries to compare them side by side. Version 0.2.0 predates accounts.
+`accounts.py` checks 256 offline plans against synthetic registries of 11 and 256 accounts. It verifies ordering and absence of job state, with no calls to SSH or a quota adapter. `--pinned-fixture` measures inventory with shared and distinct identities. Version 0.2.0 predates accounts.
 
 ## Reading the JSON
 
 The timing suites discard a warmup and use three measured rounds. Script staging and log replay check byte counts in a single run. Times are medians in milliseconds from CLI launch through exit. Linux `wait4` includes user and system CPU from reaped descendants. The `stats` cases include the GNU time launcher in wall time and report CPU in 10 ms increments. Runner load and filesystem speed affect timings.
 
 `peak_rss_kib` is the highest individual process reading across samples. Inherited launcher memory can mask differences near the `/bin/true` control. Do not subtract the control or infer total process tree memory.
+
+Transfer CPU time includes the mock SSH process. Both directions sample CLI peak RSS before the mock exits, so later allocations can be missed. `transfer.py` samples CLI reads before push acknowledgment. `pull.py` counts reads and writes through exit, including the mock sender and local file publication.
+
+Linux `rchar` and `wchar` count logical bytes, including cached reads and pipe traffic. A payload can count more than once. `syscr` counts read calls. Read counters for `history.py` and `collect.py` include GNU time. Collection also includes Python's pipe reads. Unavailable counters report `null`.
 
 State bytes count file contents, excluding fixtures and filesystem overhead. SSH timings include the local workload and relay. Wire bytes count the command, stdin and both output streams before SSH framing, encryption or compression. The simulation measures no network latency.
 
@@ -53,16 +68,7 @@ The [v0.3.3 verification](https://github.com/1337isnot1337/stratopass/actions/ru
 
 Batch planning reuses a snapshot of the script. Actual job execution and VM startup are outside that measurement. Log replay with a tail reads the end of each stream and preserves both full files on disk. The SSH fixtures measure local processing only.
 
-To reproduce, set `baseline` to v0.3.1 and `candidate` to v0.3.3 at `4b3c0f6`.
-
-```sh
-for suite in collect scripts transfer batch_scripts log_tail
-do
-    python3 "benchmarks/$suite.py" "$baseline" "$candidate" || exit 1
-done
-```
-
-Additional checks on newer builds include `transfer.py --account` for a saved alias, `accounts.py --pinned-fixture` for shared and distinct identities and `receipt_size.py` for deterministic response sizes. The transfer test uses a local receiver. It samples the CLI high-water mark before acknowledgement and misses later allocations.
+To reproduce this table, use the scripts from `4b3c0f6` with v0.3.1 and v0.3.3. Run only `collect`, `scripts`, `transfer`, `batch_scripts` and `log_tail`.
 
 ### Earlier releases
 

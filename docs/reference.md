@@ -121,17 +121,23 @@ stratopass stats --json
 
 For long builds, `stratopass wait JOB_ID --tail 512` waits for completion, prints the last 512 bytes of each saved stream and returns the program exit code. Use `result JOB_ID --tail 512` to replay a finished job or `logs JOB_ID --tail 512` for a snapshot without waiting. This leaves the files intact. Choose 0 to 1,048,576 bytes. A cut can split a UTF-8 character. Use `--json` separately for metadata. To reduce network traffic, choose `--capture` when starting an SSH job.
 
-For a parser that needs both complete streams, use `stratopass result JOB_ID --require-complete`. It checks both saved files before replay. It returns 125 if the job did not finish in `done` or `failed`, or if output was dropped, pruned or missing. A complete result keeps the original program exit code, even a nonzero one. This check cannot detect edits made outside StratoPass. Use it without `--tail` or `--json`.
+Redirect replay to a separate file. If stdout or stderr points to either saved log, even through a hard link, StratoPass refuses replay with status 125. The shell can truncate a log with `>` before StratoPass starts.
+
+`stratopass result JOB_ID --require-complete` requires a job in `done` or `failed`, both saved logs and no recorded drops. It returns 125 if these checks fail, including after pruning. Use it without `--tail` or `--json`.
+
+When the check passes, `result` returns the recorded exit code. A timed-out job can pass and return 124 with only the output saved before the timeout. A program can also return 124 itself. The check cannot detect edits made outside StratoPass.
 
 `run --json` prints metadata and still returns the program status. A nonzero program exit is `failed`. A deadline normally returns 124. The Codex agent adapter allows up to 120 extra seconds for VM startup and receipt delivery. Status 125 can also indicate a CLI problem. Check the JSON state to distinguish a program that exited 125 from an unconfirmed run. A `blocked` run stopped before dispatch. An `unknown` run may have executed. Check the original workspace before retrying. When Codex explicitly reports a decline, health shows `reason=provider_declined`. The `health --json` field `reason_counts.provider_declined` includes all such jobs in the reporting window, even those outside the ten most recent failures. The job stays `unknown` without a verified result. Honor refusals and do not retry automatically. For Gemini, `reason_counts.remote_precondition_failed` counts remote terminal precondition failures. These jobs also stay `unknown`. Check the original session before deciding what to do next.
 
 ### Claude results
 
-Install Git and the Claude CLI. Sign in with a Claude account and enable cloud repository uploads. An API key alone is insufficient. StratoPass submits a temporary Git repository containing only the generated Python runner and its inputs. Claude’s submission reply identifies the session. It does not include the program’s output.
+Install Git and the Claude CLI. Sign in with a Claude account and enable cloud repository uploads. An API key alone is insufficient. StratoPass submits a temporary Git repository containing only the generated Python runner and its inputs. Claude’s submission reply can identify the session. The program’s output comes from the session receipt.
 
 On Linux and macOS, install tmux to enable automatic capture. When the Claude CLI advertises session attachment, StratoPass opens the existing session in a private terminal and reads its output. It sends no keystrokes or follow-up prompt. It checks the job ID, exit status, retained byte limits and digests before accepting a receipt. Account restrictions can still prevent attachment.
 
-If attachment is disabled, the CLI needs interaction, or a verified receipt is unavailable, the job can return `awaiting_receipt` with status 125. Native Windows uses this manual path. Open the original session URL, save the final JSON and use the **local** job ID to collect it. If the state is `unknown` and there is no URL, check existing cloud sessions for a receipt with the same job ID. Do not resubmit the command.
+If attachment is disabled, the CLI needs interaction, or a verified receipt is unavailable, the job can return `awaiting_receipt` with status 125. Native Windows uses this manual path.
+
+For `awaiting_receipt` or `unknown`, check `stratopass status JOB_ID` for the session link. If the Claude CLI reports one unambiguous session ID and exits nonzero, StratoPass can save the link while keeping the job `unknown`. Open that session or search existing sessions for the matching job ID if no link appears. Save the final JSON and collect it using the **local** job ID. Do not resubmit the command.
 
 ```sh
 stratopass run --provider claude --tail 128 -- python3 -c 'print(6*7)'
@@ -186,12 +192,20 @@ SH
 
 StratoPass reads the script before submission, including for dry runs. Stdin must contain a nonempty script with no NUL bytes. Commands in the script receive EOF unless redirected. Direct SSH reports an incomplete script transfer as `unknown` with no exit code. A verified script that returns 125 reports `failed` with exit 125. Direct SSH scripts use `/bin/sh` and `/bin/cat` on the host. Use a file for batch jobs and `./-` for a file named `-`. On Windows, a file preserves the original bytes across shells that re-encode text pipelines.
 
-Scripts can be up to 1 MiB before transport-specific limits. Dock accepts up to 96 KiB and needs an encoded request under 112 KiB. Gemini needs a shell command under 128 KiB after encoding. The script runs with `/bin/sh`. Ordinary program arguments refer to files already on the target. To move one regular file up to 16 MiB on an SSH workspace, use a new destination name. Transfers require Python 3 and hard-link support, verify the SHA-256 digest, and refuse to overwrite a destination.
+Scripts can be up to 1 MiB before transport-specific limits. Dock accepts up to 96 KiB and needs an encoded request under 112 KiB. Gemini needs a shell command under 128 KiB after encoding. The script runs with `/bin/sh`. Ordinary program arguments refer to files already on the target.
+
+### SSH file transfers
+
+`push` and `pull` transfer one regular file up to 16 MiB. The remote host needs Python 3. Choose a new destination name. The receiver verifies the SHA-256 digest before publishing the file and refuses to replace an existing destination, even if it appeared during the transfer.
 
 ```sh
 stratopass push -w my-codex inputs.csv inputs.csv
 stratopass pull -w my-codex results.csv results.csv
 ```
+
+For uploads up to 128 KiB, the client sends a snapshot. For larger uploads, it hashes 128 KiB chunks and rechecks each chunk as it sends it. For downloads, the remote host buffers the file and the client streams it into a temporary file.
+
+Pushes and Unix pulls keep using the original destination directory even if it moves. They require hard-link support there. Windows pulls rename the open temporary file without replacing the destination.
 
 For a saved `ssh` or `codex` account, replace `-w my-codex` with `--account NAME`. Transfers use its SSH binary, host, quota checks and exclusive slot. They print the verified digest and create no job record. If a push is unconfirmed, check the destination on that same host before retrying.
 

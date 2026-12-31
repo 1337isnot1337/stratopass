@@ -12,7 +12,7 @@ To check truncated results on a remote target, add `--capture 8 --case stdin-scr
 
 ### Measurements on 2026-12-31
 
-[Individual results](https://github.com/1337isnot1337/stratopass/blob/main/benchmarks/results.csv) include attempts across revisions. A match requires the expected exit status and byte-for-byte stdout and stderr. A test that expects a nonzero exit can pass with a job state of `failed`.
+In the [results CSV](https://github.com/1337isnot1337/stratopass/blob/main/benchmarks/results.csv), a job marked `failed` can match if the test expects a nonzero exit. A mismatch means the job finished and the harness found a wrong exit status, different bytes, incorrect counts or unreadable logs. An unconfirmed attempt means the harness couldn't tell whether the program finished. Check the original session before retrying.
 
 * On a separate Linux host over OpenSSH 10.6p2, all 50 cases matched (median 454 ms, commit `750d9ac`). The test included the CLI's own exit code. This exercised the SSH transport used by the default adapter. The host was outside Codex Cloud.
 * On Codex Cloud through `codex-agent` with Codex CLI 0.180.0, all three probes matched (median 40.8 s, commit `c0e1438`). This earlier run checked the exit code in the result and both streams. The harness now also checks the CLI exit code. Three probes give limited evidence about reliability.
@@ -24,11 +24,13 @@ The [Linux x64 build](https://github.com/1337isnot1337/stratopass/actions/runs/5
 
 With plaintext programs at [`36f5570`](https://github.com/1337isnot1337/stratopass/actions/runs/53041105212), both Codex checks passed again. The argument test took 40.93 s and the shell script took 41.81 s. The launch film shows a separate Gemini run. A C++20 program round-tripped 4,096 integers through hexadecimal text. It wrote `4,096 checks passed` to stdout, wrote nothing to stderr and exited 0. The film shortens the wait.
 
-The [unpublished v0.3.2 candidate](https://github.com/1337isnot1337/stratopass/actions/runs/53046184486) passed four live checks. Both providers preserved all four literal arguments of a piped script, including the empty string and `$HOME`. The script saw EOF on stdin, wrote the expected bytes to each stream and exited 23. It took 47.77 seconds on Codex and 7.36 seconds on Gemini. Codex also passed the argument test and Gemini passed the binary test. Use `--case stdin-script` to repeat just the piped script.
+The [build tagged v0.3.2](https://github.com/1337isnot1337/stratopass/actions/runs/53046184486) passed four live checks. That version never shipped. Both providers preserved all four literal arguments of a piped script, including the empty string and `$HOME`. The script saw EOF on stdin, wrote the expected bytes to each stream and exited 23. It took 47.77 seconds on Codex and 7.36 seconds on Gemini. Codex also passed the argument test and Gemini passed the binary test. Use `--case stdin-script` to repeat just the piped script.
 
 On [the compact Codex build](https://github.com/1337isnot1337/stratopass/actions/runs/53048188050), all three Codex probes matched. They covered binary data, a script piped over stdin, and the same script with an eight-byte output limit. The last run kept the final eight bytes of stdout, reported 20 omitted bytes, preserved stderr and returned exit 23.
 
 The first bounded Gemini probe ended unconfirmed after 172.68 seconds. The terminal reported a failed precondition and produced no receipt. We left that attempt in the results. The [v0.3.3 build](https://github.com/1337isnot1337/stratopass/actions/runs/53049057999) recognized that error in a simulated terminal. A separate live Gemini probe on this build returned the exact three-byte suffix and omitted-byte count in 7.78 seconds.
+
+On `4b3c0f6`, Gemini matched `both-streams-2300` in 8.43 seconds. It kept the last 2,300 bytes of each stream, reported 772 bytes omitted from stdout and 260 from stderr, and returned exit 23.
 
 The median covers `run` through completion, excluding subsequent log reads. These targets and suites differ. To reproduce a run, select the appropriate command below. Each sends real jobs.
 
@@ -36,6 +38,7 @@ The median covers `run` through completion, excluding subsequent log reads. Thes
 python3 benchmarks/verify.py build/stratopass --provider ssh -w my-host --extended
 python3 benchmarks/verify.py build/stratopass --provider codex-agent --case ascii --case binary --case nonzero
 python3 benchmarks/verify.py build/stratopass --provider gemini -w SESSION_UUID --case ascii --case binary --case nonzero
+python3 benchmarks/verify.py build/stratopass --provider gemini -w SESSION_UUID --case both-streams-2300 --capture 2300
 ```
 
 ### Version 0.2.0 checks
@@ -83,9 +86,9 @@ Use `python3 benchmarks/codex_usage.py --cli codex THREAD_UUID` for provider-rep
 
 Summarizing 5,000 synthetic jobs used 6,384 KiB peak RSS on v0.2.0 and 10,832 KiB on v0.1.0. The launcher limited memory measurements on the smaller workloads. See the [measurement method](https://github.com/1337isnot1337/stratopass/blob/main/benchmarks/RESOURCES.md).
 
-### Reproduce the compressed probe
+### Historical compressed probe (v0.2.0)
 
-This optional check makes one real Codex agent request. It intentionally exits 23. Run in an empty directory with StratoPass on PATH and an authorized cloud account.
+This optional check makes one real Codex agent request. It intentionally exits 23. Run in an empty directory with StratoPass v0.2.0 on PATH and an authorized cloud account.
 
 ```sh
 python3 - <<'PY'
