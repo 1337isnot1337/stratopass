@@ -243,9 +243,11 @@ void test_compact_receipts() {
     reject(compact("AP8KAB==", "+/8=").dump(), "noncanonical compact stdout padding");
     reject(compact("AP8KAA==", "+/8").dump(), "unpadded compact stderr");
     reject(compact("AA==", "+/8=").dump(), "short compact tail with dropped bytes");
-    job.provider = "codex";
-    reject(raw, "compact receipt for Codex SSH");
-    job.provider = "codex-agent";
+    for (const auto* provider :
+         {"codex", "ssh", "local", "gemini", "colab", "colab-ssh", "dock", "raft"}) {
+        job.provider = provider;
+        reject(raw, "compact receipt for "s + provider);
+    }
 
     job.id = "job-3";
     const auto stale = compact("AP8KAA==", "+/8=").dump();
@@ -254,12 +256,22 @@ void test_compact_receipts() {
           "stale compact receipt masked the current job");
     check(!sf::find_receipt(raw + "\n" + raw, job.id), "accepted ambiguous compact answers");
     check(sf::find_receipt("result\n" + raw, job.id) == raw, "missed compact receipt");
-    const auto result = sf::import_receipt(job, raw);
-    check(result.state == "failed" && result.code == 17, "wrong compact exit");
-    check(sf::read_file(job.dir / "stdout", 4) == "\0\xff\n\0"s &&
-          sf::read_file(job.dir / "stderr", 4) == "\xfb\xff"s, "compact stream bytes changed");
-    check(json::parse(sf::read_file(job.dir / "receipt.json", 1024)) ==
-              json{{"stdout_dropped", dropped}, {"stderr_dropped", 0}}, "wrong compact counts");
+
+    // The tail is full, so only the digest distinguishes these two valid counts.
+    changed = valid;
+    changed["od"] = dropped - 1;
+    for (const auto* provider : {"codex-agent", "claude"}) {
+        job.provider = provider;
+        job.dir = temp.path / provider;
+        fs::create_directory(job.dir);
+        reject(changed.dump(), "altered compact count for "s + provider);
+        const auto result = sf::import_receipt(job, raw);
+        check(result.state == "failed" && result.code == 17, "wrong compact exit");
+        check(sf::read_file(job.dir / "stdout", 4) == "\0\xff\n\0"s &&
+              sf::read_file(job.dir / "stderr", 4) == "\xfb\xff"s, "compact stream bytes changed");
+        check(json::parse(sf::read_file(job.dir / "receipt.json", 1024)) ==
+                  json{{"stdout_dropped", dropped}, {"stderr_dropped", 0}}, "wrong compact counts");
+    }
 }
 } // namespace
 

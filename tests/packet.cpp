@@ -96,9 +96,69 @@ void check(const sf::Job& j, int code, const std::string& out, const std::string
                                      "\nreceived " + result.out);
     }
 }
+
+void check_claude_packet() {
+    TempDir temp;
+    sf::Job j;
+    j.dir = temp.path;
+    j.id = "1234567890abcdef";
+    j.provider = "claude";
+    j.timeout = 5;
+    j.tail = 4;
+    j.script = (j.dir / "private.sh").string();
+    sf::atomic_write(j.script, R"sh(printf 'private-script' >> ran
+printf 'skip\000\377ok'
+printf 'longererr\n' >&2
+exit 37
+)sh");
+
+    // Only the generated wrapper reaches the VM. Keep the payload out of the prompt.
+    const auto prompt = sf::make_prompt(j);
+    const auto source = sf::python_source(j);
+    if (prompt.find("python3 -I -B stratopass_job.py") == std::string::npos)
+        throw std::runtime_error("Claude prompt omitted the wrapper command");
+    if (prompt.find("private-script") != std::string::npos ||
+        source.find("private-script") != std::string::npos)
+        throw std::runtime_error("Claude prompt or wrapper exposed the literal script");
+    sf::atomic_write(j.dir / "stratopass_job.py", source);
+    fs::remove(j.script);
+
+    sf::Proc p;
+    p.cwd = j.dir;
+    p.args = {"python3", "-I", "-B", "stratopass_job.py"};
+    p.timeout = 10;
+    const auto denied = [&] {
+        const auto result = sf::execute(p);
+        if (result.code != 125 || !result.out.empty() || !result.err.empty() || fs::exists(j.dir / "ran"))
+            throw std::runtime_error("Claude packet failed its remote execution guard");
+    };
+    p.unset = {"CLAUDE_CODE_REMOTE"};
+    denied();
+    p.unset.clear();
+    p.environment["CLAUDE_CODE_REMOTE"] = "false";
+    denied();
+    p.environment["CLAUDE_CODE_REMOTE"] = "true";
+    const auto result = sf::execute(p);
+    if (result.code != 0 || result.timed_out || result.cancelled || result.truncated || !result.err.empty() ||
+        sf::read_file(j.dir / "ran", 64) != "private-script")
+        throw std::runtime_error("Claude packet did not run the script exactly once");
+
+    const auto receipt = sf::json::parse(result.out);
+    if (receipt.size() != 7 || !receipt.contains("h"))
+        throw std::runtime_error("Claude packet did not emit a compact receipt");
+    const auto outcome = sf::import_receipt(j, result.out);
+    const auto counts = sf::json::parse(sf::read_file(j.dir / "receipt.json", 128));
+    if (outcome.state != "failed" || outcome.code != 37 ||
+        sf::read_file(j.dir / "stdout", 4) != std::string("\0\xffok", 4) ||
+        sf::read_file(j.dir / "stderr", 4) != "err\n" ||
+        counts != sf::json{{"stdout_dropped", 4}, {"stderr_dropped", 6}})
+        throw std::runtime_error("Claude compact receipt changed the result");
+}
 } // namespace
 
 int main() try {
+    check_claude_packet();
+
     // Match the fixed shell-hello workload in benchmarks/prompt_size.py.
     sf::Job hello;
     hello.id = "0123456789abcdef";

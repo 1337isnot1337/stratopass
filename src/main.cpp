@@ -503,6 +503,8 @@ struct LogStream {
 #endif
 int report(const fs::path &dir, const json &m, bool machine, bool logs = false, bool previous = false,
            int tail = -1, bool strict = false) {
+    if (strict && (!m.at("exit").is_number() || (m.at("state") != "done" && m.at("state") != "failed")))
+        throw Error("complete job output unavailable");
     if (machine)
         std::cout << m.dump() << '\n';
     else {

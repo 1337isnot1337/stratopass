@@ -18,7 +18,7 @@ with tempfile.TemporaryDirectory() as tmp:
                               stdin=subprocess.DEVNULL, capture_output=True, text=True)
         assert proc.returncode == code, proc
         assert "canary" not in proc.stdout + proc.stderr, proc
-        if code == 0 and "--brief" in args:
+        if code == 0:
             assert not proc.stderr, proc
         return proc.stdout
 
@@ -43,7 +43,7 @@ with tempfile.TemporaryDirectory() as tmp:
     empty = json.loads(health("--json"))
     assert set(empty) == {"since_seconds", "overall", "providers", "accounts", "reason_counts",
                           "recent_failures", "recent_failures_truncated", "hint"}, empty
-    assert empty["reason_counts"] == {"provider_declined": 0}, empty
+    assert empty["reason_counts"] == {"provider_declined": 0, "remote_precondition_failed": 0}, empty
     assert empty["since_seconds"] == 86400 and empty["overall"]["jobs"] == 0, empty
     assert empty["providers"] == empty["accounts"] == {} and empty["recent_failures"] == [], empty
     check_brief(empty, "--brief")
@@ -180,7 +180,7 @@ with tempfile.TemporaryDirectory() as tmp:
     record(10, "failed", 10, provider="codex-agent", message=declined, exit=None)
     raw = health("--json")
     recovery = json.loads(raw)
-    assert recovery["reason_counts"] == {"provider_declined": 1}, recovery
+    assert recovery["reason_counts"] == {"provider_declined": 1, "remote_precondition_failed": 0}, recovery
     reasons = [row for row in recovery["recent_failures"] if "reason" in row]
     assert len(reasons) == 1 and reasons[0]["id"] == f"{6:016x}"
     assert reasons[0]["kind"] == "unknown" and reasons[0]["reason"] == "provider_declined"
@@ -227,20 +227,34 @@ with tempfile.TemporaryDirectory() as tmp:
                    check=True, capture_output=True, timeout=10)
     assert (unowned / "claude-work").is_dir()
 
-    # Count declines across the reporting window, even beyond the ten most recent failures.
-    store = Path(tmp) / "declines"
+    # Count exact reasons across the reporting window, beyond the ten most recent failures.
+    store = Path(tmp) / "reasons"
     env["STRATO_STATE"] = str(store)
     health("--json")
+    precondition = ("Gemini remote terminal failed a precondition. Check the original session "
+                    "and workspace before retrying")
+    diagnostic = "sending command to remote terminal: failed_precondition: canary"
     record(1, "unknown", 1, provider="codex-agent", message=declined, exit=None)
     record(2, "failed", 2, provider="codex-agent", exit=125)
-    for i in range(3, 11):
-        record(i, "failed", i, exit=1)
+    record(3, "unknown", 3, provider="gemini", message=precondition, exit=None,
+           remote_id="canary-session", app="canary-app", diagnostic=diagnostic)
+    record(4, "unknown", 4, provider="gemini", message=precondition + " canary")
+    record(5, "unknown", 5, provider="ssh", message=precondition)
+    record(6, "blocked", 6, provider="gemini", message=precondition)
+    record(7, "failed", 7, provider="gemini", message=precondition, exit=None)
+    record(8, "unknown", 8, provider="gemini", message=diagnostic)
+    record(9, "unknown", 9, provider="gemini", message=precondition[:-1])
+    record(10, "failed", 10, exit=1)
     record(11, "unknown", 3600, provider="codex-agent", message=declined)
     record(12, "unknown", 90000, provider="codex-agent", message=declined)
-    raw = health("--json")
-    assert declined not in raw
+    record(13, "unknown", 3601, provider="gemini", message=precondition)
+    record(14, "unknown", 3602, provider="gemini", message=precondition + " canary")
+    record(15, "unknown", 90000, provider="gemini", message=precondition)
+    raw, text = health("--json"), health()
+    assert all(detail not in raw + text for detail in (declined, "Gemini remote terminal", "failed_precondition"))
     history = json.loads(raw)
-    assert history["reason_counts"] == {"provider_declined": 2}, history
+    assert history["reason_counts"] == {"provider_declined": 2, "remote_precondition_failed": 2}, history
+    check_brief(history, "--brief")
     agent = history["providers"]["codex-agent"]
     assert agent["jobs"] == 3 and agent["unknown"] == 2 and agent["program_failed"] == 1
     assert history["recent_failures_truncated"]
@@ -248,4 +262,8 @@ with tempfile.TemporaryDirectory() as tmp:
     assert [row["id"] for row in recent] == [f"{i:016x}" for i in range(1, 11)]
     assert recent[0]["kind"] == "unknown" and recent[0]["exit"] is None
     assert recent[1]["kind"] == "program_failed" and recent[1]["exit"] == 125
-    assert [row.get("reason") for row in recent] == ["provider_declined"] + [None] * 9
+    assert recent[2]["kind"] == "unknown" and recent[2]["has_remote_id"] is True
+    assert [row.get("reason") for row in recent] == [
+        "provider_declined", None, "remote_precondition_failed"] + [None] * 7
+    matches = [line for line in text.splitlines() if "reason=remote_precondition_failed" in line.split()]
+    assert len(matches) == 1 and matches[0].startswith(f"{3:016x} gemini "), text

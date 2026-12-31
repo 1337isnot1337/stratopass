@@ -64,7 +64,7 @@ std::string b64_encode(const std::string &s);
 std::string b64_decode(const std::string &s);
 std::string remote_command(const Job &j);
 std::string python_source(const Job &j);
-// Agent receipts use the compact Codex or legacy two-digest schema.
+// Agent receipts use the compact or legacy two-digest schema.
 std::string make_prompt(const Job &j);
 Outcome
 import_receipt(const Job &j,

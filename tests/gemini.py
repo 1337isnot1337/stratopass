@@ -59,12 +59,15 @@ if args[0] == "new-session":
     assert b"private" not in title
     (root / "title").write_bytes(title)
 elif args == ["capture-pane", "-p", "-J"]:
-    if (root / "receipt").exists():
+    screens = json.loads((root / "screens").read_text())
+    index = calls.count(args)
+    # Scripted history may remain visible after Enter, before the receipt appears.
+    if index >= len(screens) and (root / "receipt").exists():
         print("previous reply has an unclosed brace {")
         # Emulate a terminal wrapping the receipt across indented lines.
         text = (root / "receipt").read_text()
         if mode == "damaged":
-            if calls.count(args) > len(json.loads((root / "screens").read_text())):
+            if index > len(screens):
                 sys.exit(1)
             text = text.replace('"stdout":"', '"stdout":"\u200b')
         if mode == "expand" and ["send-keys", "C-o"] not in calls:
@@ -73,8 +76,6 @@ elif args == ["capture-pane", "-p", "-J"]:
             # agy may insert a left border, non-breaking spaces and line breaks.
             print("  ⎿  " + " │\r\n  │\xa0".join(text[i:i+17] for i in range(0, len(text), 17)))
     else:
-        screens = json.loads((root / "screens").read_text())
-        index = calls.count(args)
         if index >= len(screens):
             sys.exit(1)  # Stop a rejected handshake on the next poll.
         screen = screens[index]
@@ -89,6 +90,12 @@ elif args == ["display-message", "-p", "#{pane_title}"]:
     if mode == "fresh-switched" and ["paste-buffer", "-p", "-d"] in calls:
         # A different full UUID with the same prefix appears just before Enter.
         title = title.replace(fresh_id, fresh_id[:-1] + "2")
+    enter = ["send-keys", "Enter"]
+    if enter in calls:
+        if mode == "precondition-wrong-id":
+            title = title[:-1] + "2"
+        if mode == "precondition-busy" and args not in calls[calls.index(enter) + 1:]:
+            title = title.replace(" idle ", " busy ")
     print("agy idle · remote" if mode == "local" else title)
 elif args == ["load-buffer", "-"]:
     data = sys.stdin.buffer.read()
@@ -96,7 +103,7 @@ elif args == ["load-buffer", "-"]:
     (root / "buffer").write_bytes(data)
 elif args == ["send-keys", "Enter"]:
     import shlex, subprocess
-    if mode in ("disconnect", "precondition"):
+    if mode == "disconnect" or mode.startswith("precondition"):
         sys.exit(1 if mode == "disconnect" else 0)
     command = (root / "buffer").read_text()
     assert shlex.split(command)[:3] == ["python3", "-I", "-c"]
@@ -188,12 +195,18 @@ def check(mode, screens, actions, code=None, workspace=conversation):
                 end = calls.index(submit[-1]) if mode == "fresh-ready" else len(calls)
                 assert title in calls[calls.index(paste[-1]) + 1:end], calls
         if code is None:
-            expected = "unknown" if mode in ("disconnect", "damaged", "precondition") else "blocked"
+            expected = "unknown" if submit[-1] in actions else "blocked"
             assert result.returncode != 0 and job["state"] == expected, (mode, job, result)
             assert (root / "runs").exists() == (mode == "damaged")
             assert not list(state.rglob("stdout"))
-            if mode == "precondition":
-                assert "failed a precondition" in job["message"] and captures == len(screens), job
+            if mode.startswith("precondition"):
+                after_enter = calls[calls.index(submit[-1]) + 1:]
+                assert ["display-message", "-p", "#{pane_title}"] in after_enter, calls
+                if mode == "precondition-wrong-id":
+                    # The unrelated error is ignored until the next capture disconnects.
+                    assert "failed a precondition" not in job["message"] and captures == len(screens) + 1, job
+                else:
+                    assert "failed a precondition" in job["message"] and captures == len(screens), job
                 assert "canary" not in job["message"] and not result.stdout, result
         else:
             assert result.returncode == code, result
@@ -233,8 +246,12 @@ check("not-bash", [remote, bash, "❯ [Pasted text #1 $N chars]"], paste)
 check("disconnect", [remote, bash, collapsed], submit)
 check("damaged", [remote, bash, collapsed], submit)
 error = "\n  ⎿  sending command to remote terminal: failed_precondition: canary"
-check("precondition", [remote, bash, collapsed, "● ! older command" + error,
-                       "● ! $COMMAND" + error], submit)
+rejected = "● ! $COMMAND" + error
+check("precondition", [remote, bash, collapsed, "● ! older command" + error, rejected], submit)
+check("precondition-wrong-id", [remote, bash, collapsed, rejected], submit)
+# The pane stays unchanged while the conversation title goes from busy to idle.
+check("precondition-busy", [remote, bash, collapsed, rejected, rejected], submit)
+check("stale-before-receipt", [remote, bash, collapsed, "● ! $COMMAND old" + error + "\n● ! $COMMAND"], submit, 0)
 check("success", ["Loading conversation", remote, bash, bash, collapsed], submit, 0)
 check("failure", [remote, bash, "! $COMMAND\n" + bash], submit, 23, workspace=conversation.upper())
 check("compressed-script", [remote, bash, collapsed], submit, 37)

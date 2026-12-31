@@ -1,4 +1,6 @@
 """Offline Claude checks using a fake CLI and the actual guarded job wrapper."""
+from base64 import b64decode, b64encode
+from hashlib import sha256
 import json
 import os
 from pathlib import Path
@@ -11,7 +13,7 @@ binary = Path(sys.argv[1]).resolve()
 git_path = shutil.which("git")
 assert git_path, "The offline Claude fixture needs Git"
 fake = r'''#!/usr/bin/env python3
-import base64, json, os, subprocess, sys
+import json, os, subprocess, sys
 from pathlib import Path
 
 def git(*args):
@@ -59,11 +61,16 @@ if os.environ.get("VERIFY_GUARD"):
         denied = subprocess.run(cmd, env=env, capture_output=True, timeout=4)
         assert denied.returncode == 125 and not denied.stdout
     cloud = dict(os.environ, CLAUDE_CODE_REMOTE="true")
-    receipt = json.loads(subprocess.check_output(cmd, env=cloud, timeout=4))
-    assert receipt["exit"] == 0 and base64.b64decode(receipt["stdout"]) == b"a $b\n"
-    Path(os.environ["CALLS"]).with_name("receipt").write_text(json.dumps(receipt))
+    receipt = subprocess.check_output(cmd, env=cloud, timeout=4)
+    Path(os.environ["CALLS"]).with_name("receipt").write_bytes(receipt)
 print(os.environ["ACK"])
 '''
+
+
+def receipt_digest(row):
+    fields = ("job", "exit", "o", "od", "e", "ed")
+    payload = "\n".join(str(row[key]) for key in fields).encode("ascii")
+    return b64encode(sha256(payload).digest()).decode("ascii")
 
 
 def check(ack, state, session=None, *, missing_git=False, method="claude.ai", logged_in=True,
@@ -131,9 +138,17 @@ def check(ack, state, session=None, *, missing_git=False, method="claude.ai", lo
             assert job["url"] == "https://claude.ai/code/" + session
             assert job["url"] in result.stderr and job["id"] in result.stderr
             receipt = (root / "receipt").read_text()
+            row = json.loads(receipt)
+            assert set(row) == {"job", "exit", "o", "od", "e", "ed", "h"}
+            assert (row["job"], row["exit"], row["od"], row["ed"]) == (job["id"], 0, 0, 0)
+            assert b64decode(row["o"], validate=True) == b"a $b\n"
+            assert b64decode(row["e"], validate=True) == b""
+            assert row["h"] == receipt_digest(row)
             if ambiguous:
-                conflict = json.dumps(dict(json.loads(receipt), exit=23))
-                refused = cli("collect", job["id"], "-", data=receipt + "\n" + conflict)
+                # Both receipts must be independently valid for the ambiguity check.
+                conflict = dict(row, exit=23)
+                conflict["h"] = receipt_digest(conflict)
+                refused = cli("collect", job["id"], "-", data=receipt + "\n" + json.dumps(conflict))
                 assert refused.returncode == 125 and not refused.stdout, refused
                 assert json.loads(cli("status", job["id"], "--json").stdout) == job
             collected = cli("collect", job["id"], "-", data=receipt)

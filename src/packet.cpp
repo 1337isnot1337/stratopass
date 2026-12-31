@@ -134,7 +134,7 @@ r=dict(job=)py" + json(j.id).dump() + R"py(,exit=rc if rc>=0 else 128-rc)
 )py";
     // Compact receipts bind both streams, counts, job and exit together.
     // Dict insertion order here is also the digest order in receipt.cpp.
-    if (readable) {
+    if (readable || j.provider == "claude") {
         source += R"py(B=lambda x:b.b64encode(x).decode()
 for k,x,n in zip('oe',buf,s):r[k],r[k+'d']=B(x),n-len(x)
 r['h']=B(hashlib.sha256('\n'.join(map(str,r.values())).encode()).digest())

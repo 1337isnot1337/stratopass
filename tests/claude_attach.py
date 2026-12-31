@@ -10,8 +10,14 @@ import tempfile
 binary = Path(sys.argv[1]).resolve()
 session = "session_01ABCDEFGHIJKLMNOPQRSTUV"
 fake = r'''
+from base64 import b64decode, b64encode
+from hashlib import sha256
 import json, os, subprocess, sys
 from pathlib import Path
+
+def receipt_digest(row):
+    payload = "\n".join(str(row[key]) for key in ("job", "exit", "o", "od", "e", "ed"))
+    return b64encode(sha256(payload.encode("ascii")).digest()).decode("ascii")
 
 root = Path(__file__).parent.parent
 mode = (root / "mode").read_text()
@@ -47,7 +53,9 @@ if tool == "claude":
         assert {p.name for p in Path.cwd().iterdir()} == {".git", "stratopass_job.py"}
         data = subprocess.check_output([sys.executable, "-I", "-B", "stratopass_job.py"],
                                        env=dict(os.environ, CLAUDE_CODE_REMOTE="true"), timeout=4)
-        assert json.loads(data)["exit"] == 23
+        row = json.loads(data)
+        assert set(row) == {"job", "exit", "o", "od", "e", "ed", "h"}
+        assert row["exit"] == 23 and row["h"] == receipt_digest(row)
         receipt.write_bytes(data)
         print("Session ID:", session)
     sys.exit()
@@ -73,8 +81,16 @@ elif action == ["capture-pane", "-p", "-J"]:
         data = json.loads(receipt.read_bytes())
         if mode == "wrong-id":
             data["job"] = ("1" if data["job"][0] == "0" else "0") + data["job"][1:]
+            data["h"] = receipt_digest(data)
         elif mode == "bad-digest":
-            data["stderr_sha256"] = "0" * 64
+            data["h"] = ("B" if data["h"][0] == "A" else "A") + data["h"][1:]
+        elif mode == "legacy-receipt":
+            old = dict(job=data["job"], exit=data["exit"])
+            for key, name in (("o", "stdout"), ("e", "stderr")):
+                old[name] = data[key]
+                old[name + "_dropped"] = data[key + "d"]
+                old[name + "_sha256"] = sha256(b64decode(data[key], validate=True)).hexdigest()
+            data = old
         line = json.dumps(data, separators=(",", ":"))
         if mode == "wrapped-id":
             split = line.index(data["job"]) + 7
@@ -86,7 +102,9 @@ elif action == ["capture-pane", "-p", "-J"]:
         if mode == "echo":
             print(line)
         elif mode == "conflict":
-            print(json.dumps(dict(data, exit=0), separators=(",", ":")))
+            data["exit"] = 0
+            data["h"] = receipt_digest(data)
+            print(json.dumps(data, separators=(",", ":")))
         elif mode == "truncated-echo":
             print(line[:-1])
 elif action != ["kill-server"]:
@@ -120,7 +138,7 @@ def check(mode):
                      sys.executable, "-I", "-c", program)
         [job] = json.loads(cli("list", "--json").stdout)
         assert job["remote_id"] == session and job["url"] == "https://claude.ai/code/" + session, job
-        manual = mode not in ("valid", "echo", "wrapped-help", "wrapped-id", "escaped-id")
+        manual = mode not in ("valid", "echo", "wrapped-help", "wrapped-id", "escaped-id", "legacy-receipt")
         if manual:
             assert job["state"] == "awaiting_receipt" and job["exit"] is None, (mode, job)
             assert result.returncode == 125 and not result.stdout, (mode, result)
@@ -156,6 +174,7 @@ def check(mode):
         assert 1 <= len(captures) <= 2 and all(c == ["capture-pane", "-p", "-J"] for c in captures), actions
 
 
-for case in ("valid", "wrapped-id", "escaped-id", "wrapped-help", "echo", "conflict", "truncated-echo", "legacy-help", "unsupported",
-             "wrong-id", "bad-digest", "disconnected", "login", "unrelated-help", "no-tmux"):
+for case in ("valid", "wrapped-id", "escaped-id", "wrapped-help", "echo", "legacy-receipt", "conflict",
+             "truncated-echo", "legacy-help", "unsupported", "wrong-id", "bad-digest", "disconnected",
+             "login", "unrelated-help", "no-tmux"):
     check(case)

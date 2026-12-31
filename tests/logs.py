@@ -1,4 +1,4 @@
-"""Replay binary log tails from a private job history without running a provider."""
+"""Replay binary log tails and complete results without running a provider."""
 import json
 import os
 from pathlib import Path
@@ -70,6 +70,38 @@ with tempfile.TemporaryDirectory(prefix="stratopass logs ") as tmp:
         rejected = cli("logs", *args, expected=125)
         assert not rejected.stdout and rejected.stderr, args
     assert snapshot() == before
+
+    def strict_result(record, expected):
+        (job / "meta.json").write_text(json.dumps(record))
+        saved = snapshot()
+        result = cli("result", job_id, "--require-complete", expected=expected)
+        if expected == 125:
+            assert not result.stdout and result.stderr and err not in result.stderr, record
+        else:
+            assert (result.stdout, result.stderr) == (out, err), record
+        assert snapshot() == saved
+
+    strict_result(dict(meta, state="cancelled", exit=130), 125)
+    strict_result(dict(meta, state="failed", exit=130), 130)
+    strict_result(dict(meta, provider="claude", state="cancelled", exit=None), 125)
+    assert not cli("result", job_id, expected=130).stdout
+    # Older plain SSH jobs saved full streams without either dropped-byte count.
+    strict_result(dict(meta, provider="ssh"), 23)
+
+    # Bounded SSH and receipt-based providers need two explicit integer zeros.
+    for target in (dict(provider="ssh", capture=True), dict(provider="codex", capture=True),
+                   dict(provider="codex-agent", mode="agent")):
+        captured = dict(meta, tail=len(out), **target)
+        strict_result(dict(captured, stdout_dropped=0, stderr_dropped=0), 23)
+        for counts in (dict(stdout_dropped=0), dict(stderr_dropped=0),
+                       dict(stdout_dropped=0.0, stderr_dropped=0),
+                       dict(stdout_dropped=0, stderr_dropped=False)):
+            strict_result(dict(captured, **counts), 125)
+
+        # Ordinary result still returns the saved bytes when capture omitted output.
+        strict_result(dict(captured, stdout_dropped=1, stderr_dropped=0), 125)
+        full = cli("result", job_id, expected=23)
+        assert (full.stdout, full.stderr) == (out, err), target
 
     # An interrupted prune can leave both streams on disk. Even a zero tail must fail.
     meta.update(state="done", exit=0, logs_pruned=True)

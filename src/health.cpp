@@ -130,7 +130,7 @@ int health(ScanJobs scan, const Args &args) {
     using Key = std::pair<std::uint64_t, std::string>;
     std::map<Key, json, std::greater<>> recent;
     std::set<std::string> collectible;
-    size_t declined_count = 0;
+    size_t declined_count = 0, precondition_count = 0;
     bool limited = false, possible_launch_error = false;
     scan([&](const json &job) {
         const auto &created = field(job, "created_ms");
@@ -161,7 +161,13 @@ int health(ScanJobs scan, const Args &args) {
         const bool declined = provider == "codex-agent" && state == "unknown" &&
                               field(job, "message") ==
                                   "Codex reported it declined execution; verify the original session";
+        const bool precondition_failed =
+            provider == "gemini" && state == "unknown" &&
+            field(job, "message") ==
+                "Gemini remote terminal failed a precondition. Check the original session "
+                "and workspace before retrying";
         if (declined) ++declined_count;
+        if (precondition_failed) ++precondition_count;
 
         // scan_history verifies the job ID. Never copy arbitrary fields or free-form provider messages.
         const auto &id = job.at("id").get_ref<const std::string &>();
@@ -179,6 +185,7 @@ int health(ScanJobs scan, const Args &args) {
                         {"exit", code ? json(*code) : json(nullptr)}};
         if (!account.empty()) failure["account"] = account;
         if (declined) failure["reason"] = "provider_declined";
+        if (precondition_failed) failure["reason"] = "remote_precondition_failed";
         if (kind == Unknown || kind == AwaitingReceipt) {
             const auto &remote = field(job, "remote_id");
             failure["has_remote_id"] =
@@ -212,7 +219,8 @@ int health(ScanJobs scan, const Args &args) {
     if (machine) {
         json report = {{"since_seconds", seconds},
                        {"overall", overall.report()},
-                       {"reason_counts", {{"provider_declined", declined_count}}},
+                       {"reason_counts", {{"provider_declined", declined_count},
+                                          {"remote_precondition_failed", precondition_count}}},
                        {"providers", json::object()},
                        {"accounts", json::object()},
                        {"recent_failures", json::array()},
