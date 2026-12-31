@@ -253,6 +253,7 @@ with tempfile.TemporaryDirectory() as tmp:
     raw, text = health("--json"), health()
     assert all(detail not in raw + text for detail in (declined, "Gemini remote terminal", "failed_precondition"))
     history = json.loads(raw)
+    assert "Honor Codex refusals" in history["hint"] and "original Gemini session" in history["hint"]
     assert history["reason_counts"] == {"provider_declined": 2, "remote_precondition_failed": 2}, history
     check_brief(history, "--brief")
     agent = history["providers"]["codex-agent"]

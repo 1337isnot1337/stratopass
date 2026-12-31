@@ -66,10 +66,13 @@ elif args == ["capture-pane", "-p", "-J"]:
         print("previous reply has an unclosed brace {")
         # Emulate a terminal wrapping the receipt across indented lines.
         text = (root / "receipt").read_text()
+        if mode in ("damaged", "tampered") and index > len(screens):
+            sys.exit(1)
         if mode == "damaged":
-            if index > len(screens):
-                sys.exit(1)
             text = text.replace('"stdout":"', '"stdout":"\u200b')
+        elif mode == "tampered":
+            # Prepend three NUL bytes to stderr, preserving valid Base64 and the original digest.
+            text = text.replace('"stderr":"', '"stderr":"AAAA', 1)
         if mode == "expand" and ["send-keys", "C-o"] not in calls:
             print(text[:80] + "... ctrl+o to expand")
         else:
@@ -197,7 +200,12 @@ def check(mode, screens, actions, code=None, workspace=conversation):
         if code is None:
             expected = "unknown" if submit[-1] in actions else "blocked"
             assert result.returncode != 0 and job["state"] == expected, (mode, job, result)
-            assert (root / "runs").exists() == (mode == "damaged")
+            if mode in ("damaged", "tampered"):
+                assert captures > len(screens) and (root / "runs").read_bytes() == b"ran\n", calls
+                assert not result.stdout
+                assert not list(state.rglob("stderr")) and not list(state.rglob("receipt.json"))
+            else:
+                assert not (root / "runs").exists()
             assert not list(state.rglob("stdout"))
             if mode.startswith("precondition"):
                 after_enter = calls[calls.index(submit[-1]) + 1:]
@@ -245,6 +253,7 @@ check("wrong-length", [remote, bash, "! [Pasted text #1 42 chars]\n" + bash], pa
 check("not-bash", [remote, bash, "❯ [Pasted text #1 $N chars]"], paste)
 check("disconnect", [remote, bash, collapsed], submit)
 check("damaged", [remote, bash, collapsed], submit)
+check("tampered", [remote, bash, collapsed], submit)
 error = "\n  ⎿  sending command to remote terminal: failed_precondition: canary"
 rejected = "● ! $COMMAND" + error
 check("precondition", [remote, bash, collapsed, "● ! older command" + error, rejected], submit)

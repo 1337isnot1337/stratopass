@@ -230,10 +230,21 @@ void test_compact_receipts() {
     reject(duplicate, "duplicate compact stdout");
     check(!sf::find_receipt(duplicate, job.id), "found a compact receipt with duplicate keys");
     check(!sf::find_receipt(duplicate + "\n" + raw, job.id), "ignored duplicate compact key");
+    auto invalid_number = [&](const char* field, const json& value) {
+        auto copy = valid;
+        copy[field] = value;
+        const auto input = copy.dump();
+        const auto label = "compact "s + field + " " + value.dump();
+        reject(input, label);
+        check(!sf::find_receipt(input, job.id), "found " + label);
+    };
+    invalid_number("od", std::to_string(dropped));
+    // Wrapping or truncating these values would reproduce the original digest inputs.
+    invalid_number("od", -1);
+    invalid_number("ed", 0.5);
+    invalid_number("exit", (1ULL << 32) + 17);
+
     auto changed = valid;
-    changed["od"] = std::to_string(dropped);
-    reject(changed.dump(), "compact dropped count as a string");
-    changed = valid;
     changed["h"] = sf::sha256_base64("wrong");
     reject(changed.dump(), "bad compact digest");
     changed = valid;

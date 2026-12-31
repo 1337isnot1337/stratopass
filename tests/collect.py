@@ -66,7 +66,7 @@ def check(provider, state, code, *, stdin, compact=False):
                          e=b64encode(err).decode("ascii"), ed=2**63 + 7)
             checksum_input = "\n".join(map(str, valid.values())).encode("ascii")
             valid["h"] = b64encode(sha256(checksum_input).digest()).decode("ascii")
-            if provider != "codex-agent":
+            if provider not in ("codex-agent", "claude"):
                 reject(valid)
                 return
             # Both tails are full, so only the checksum rules out these counts.
@@ -106,3 +106,5 @@ check("codex-agent", "unknown", 17, stdin=True)
 check("codex-agent", "unknown", 0, stdin=False, compact=True)
 check("codex-agent", "unknown", 17, stdin=True, compact=True)
 check("claude", "unknown", 0, stdin=False, compact=True)
+check("claude", "awaiting_receipt", 23, stdin=True, compact=True)
+check("gemini", "unknown", 0, stdin=False, compact=True)

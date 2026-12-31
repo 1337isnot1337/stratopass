@@ -203,6 +203,8 @@ int health(ScanJobs scan, const Args &args) {
     if (overall.counts[Unknown] || overall.counts[AwaitingReceipt])
         hint = "Unverified jobs may have run. Check stratopass status ID and the original workspace "
                "before retrying.";
+    if (declined_count) hint += " Honor Codex refusals and do not retry automatically.";
+    if (precondition_count) hint += " Check terminal readiness in the original Gemini session.";
     if (!collectible.empty()) {
         hint += " For matching receipts from ";
         for (const auto &name : collectible) {

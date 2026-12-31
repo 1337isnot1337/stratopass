@@ -232,7 +232,8 @@ size_t expansion_count(std::string_view pane) {
 } // namespace
 
 Outcome run_gemini(const Job &job, const Save &save) {
-    bool submitted = false;
+    // Once Enter is attempted, report only the stage. Exceptions may contain private data.
+    const char *unconfirmed = nullptr;
     auto cancelled = [&] { return fs::exists(job.dir / "cancel"); };
     const Outcome stopped{"cancelled", 130, "Cancelled before Gemini submission"};
     try {
@@ -338,10 +339,11 @@ Outcome run_gemini(const Job &job, const Save &save) {
             throw std::runtime_error("Could not verify the complete Gemini Bash paste");
         save({{"state", "submitting"}, {"remote_id", id}});
         if (cancelled()) return stopped;
-        submitted = true;
+        unconfirmed = "Gemini submission unconfirmed";
         terminal.call({"send-keys", "Enter"});
         save({{"state", "running"}});
 
+        unconfirmed = "Could not capture Gemini terminal output";
         const auto until = Clock::now() + std::chrono::seconds(job.timeout) + 45s;
         auto delay = 125ms;
         bool expanded = false, can_expand = false, partial = false, rejected = false;
@@ -353,8 +355,10 @@ Outcome run_gemini(const Job &job, const Save &save) {
                 const auto view = unwrap(previous);
                 const auto pos = view.find(marker);
                 if (pos != view.npos) {
-                    if (auto receipt = find_receipt(view.substr(pos), job.id))
+                    if (auto receipt = find_receipt(view.substr(pos), job.id)) {
+                        unconfirmed = "Could not verify or save Gemini receipt";
                         return import_receipt(job, *receipt);
+                    }
                     if (!partial) delay = 125ms;
                     partial = true;
                 }
@@ -385,10 +389,8 @@ Outcome run_gemini(const Job &job, const Save &save) {
             {},
             "Gemini disconnected without a verified receipt. Check the remote session before retrying"};
     } catch (const std::exception &e) {
-        if (submitted)
-            return {"unknown",
-                    {},
-                    "Gemini submission unconfirmed. Check the remote session before retrying"};
+        if (unconfirmed)
+            return {"unknown", {}, std::string(unconfirmed) + ". Check the remote session before retrying"};
         std::error_code ec;
         if (fs::exists(job.dir / "cancel", ec)) return stopped;
         return {"blocked", {}, e.what()};

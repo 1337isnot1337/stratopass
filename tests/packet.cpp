@@ -153,6 +153,18 @@ exit 37
         sf::read_file(j.dir / "stderr", 4) != "err\n" ||
         counts != sf::json{{"stdout_dropped", 4}, {"stderr_dropped", 6}})
         throw std::runtime_error("Claude compact receipt changed the result");
+
+    // Only the wrapper gets input. Empty stdout must stay distinct from truncated stderr.
+    j.id = "0123456789abcdef";
+    j.script.clear();
+    j.argv = {"/bin/sh", "-c", "if IFS= read -r line; then exit 92; fi; printf 'skipTAIL' >&2"};
+    sf::atomic_write(j.dir / "stratopass_job.py", sf::python_source(j));
+    p.input = "wrapper input\n";
+    const auto single = sf::execute(p);
+    const auto r = sf::json::parse(single.out);
+    if (single.code != 0 || !single.err.empty() || sf::import_receipt(j, single.out).code != 0 ||
+        r.at("o") != "" || r.at("od") != 0 || r.at("e") != sf::b64_encode("TAIL") || r.at("ed") != 4)
+        throw std::runtime_error("Claude packet leaked stdin or mishandled a single output stream");
 }
 } // namespace
 

@@ -49,11 +49,38 @@ void test_claude_echo() {
     check(sf::find_receipt(screen, id, true) == raw, "lost a styled echo among unrelated jobs");
     check(!sf::find_receipt(screen, id), "default extraction accepted a styled duplicate");
 }
+
+void test_wrapped_compact_receipt() {
+    const std::string id = "0123456789abcdef";
+    std::string bytes(64 * 1024, '\0');
+    for (size_t i = 0; i < bytes.size(); i += 1024) bytes[i] = static_cast<char>(i / 1024);
+    const auto out = sf::b64_encode(bytes);
+    const auto err = sf::b64_encode(std::string(bytes.rbegin(), bytes.rend()));
+    // Keep the digest in wire order, but put the ID after the long stderr
+    // tail in a reply whose keys are neither sorted nor in wire order.
+    const auto digest = sf::sha256_base64(id + "\n17\n" + out + "\n7\n" + err + "\n13");
+    const nlohmann::ordered_json receipt = {{"ed", 13}, {"e", err}, {"job", id}, {"exit", 17},
+                                            {"h", digest}, {"od", 7}, {"o", out}};
+    const auto raw = receipt.dump();
+    std::string screen = R"({"job":"0123456789abcdee","exit":0})" "\r\n\x1b[32mTool output\x1b[0m\r\n";
+    auto wrap = [&](std::string_view text) {
+        constexpr size_t width = 4096 - 4; // Leave room for the pane borders and padding.
+        for (size_t i = 0; i < text.size(); i += width)
+            screen.append("│ ").append(text.substr(i, width)).append(" │\r\n");
+    };
+    const auto split = raw.find(id) + id.size() / 2;
+    wrap(std::string_view(raw).substr(0, split));
+    wrap(std::string_view(raw).substr(split));
+    screen += "\x1b[2mSession complete\x1b[0m\r\n";
+    check(screen.find(id) == std::string::npos, "fixture did not split the job ID");
+    check(sf::find_receipt(screen, id, true) == raw, "lost or altered a wrapped compact receipt");
+}
 } // namespace
 
 int main() {
     try {
         test_claude_echo();
+        test_wrapped_compact_receipt();
     } catch (const std::exception &e) {
         std::cerr << "Claude receipt test failed: " << e.what() << '\n';
         return 1;

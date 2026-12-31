@@ -97,6 +97,8 @@ elif action == ["capture-pane", "-p", "-J"]:
             line = "│ " + line[:split] + " │\n│ " + line[split:] + " │"
         elif mode == "escaped-id":
             line = line.replace(data["job"], "\\u%04x" % ord(data["job"][0]) + data["job"][1:], 1)
+        if mode in ("legacy-receipt", "bad-digest"):
+            (root / "captured").write_text(line)
         print(line)
         # The same pane may contain both the tool output and Claude's final reply.
         if mode == "echo":
@@ -133,15 +135,20 @@ def check(mode):
                                   capture_output=True, timeout=8)
 
         out, err = b"out\0\xff\n", b"\xfeerr\0"
-        program = f"import os; os.write(1, {out!r}); os.write(2, {err!r}); raise SystemExit(23)"
+        program = ("import os\n"
+                   "with open(os.path.join(os.environ['HOME'], 'runs'), 'ab') as runs: runs.write(b'x')\n"
+                   f"os.write(1, {out!r}); os.write(2, {err!r}); raise SystemExit(23)")
         result = cli("run", "--provider", "claude", "--timeout", "5", "--",
                      sys.executable, "-I", "-c", program)
         [job] = json.loads(cli("list", "--json").stdout)
         assert job["remote_id"] == session and job["url"] == "https://claude.ai/code/" + session, job
+        if mode == "legacy-receipt":
+            shown = json.loads((root / "captured").read_bytes())
+            assert "h" not in shown and {"stdout_sha256", "stderr_sha256"} <= shown.keys()
         manual = mode not in ("valid", "echo", "wrapped-help", "wrapped-id", "escaped-id", "legacy-receipt")
         if manual:
             assert job["state"] == "awaiting_receipt" and job["exit"] is None, (mode, job)
-            assert result.returncode == 125 and not result.stdout, (mode, result)
+            assert result.returncode == 125 and not result.stdout and err not in result.stderr, (mode, result)
             recovery = f"collect {job['id']} -"
             assert recovery in job["message"] and recovery.encode() in result.stderr, (mode, job)
             assert job["url"].encode() in result.stderr, (mode, result)
@@ -150,6 +157,16 @@ def check(mode):
                     "disconnected": "tmux"}.get(mode)
             if hint:
                 assert hint in job["message"].lower(), (mode, job)
+            if mode == "bad-digest":
+                # Prove the pane delivered a compact receipt with only its digest changed.
+                original = json.loads((root / "receipt").read_bytes())
+                shown = json.loads((root / "captured").read_bytes())
+                assert shown.pop("h") != original.pop("h") and shown == original
+                directory = root / "state" / "jobs" / job["id"]
+                for name in ("stdout", "stderr", "receipt.json"):
+                    assert not (directory / name).exists(), name
+                pending = cli("result", job["id"], "--require-complete")
+                assert pending.returncode == 125 and not pending.stdout and err not in pending.stderr, pending
             result = cli("collect", job["id"], root / "receipt")
             job = json.loads(cli("status", job["id"], "--json").stdout)
         assert job["state"] == "failed" and job["exit"] == 23, (mode, job)
@@ -157,6 +174,10 @@ def check(mode):
         assert (result.returncode, result.stdout, result.stderr) == (23, out, err), (mode, result)
         logs = cli("logs", job["id"])
         assert (logs.returncode, logs.stdout, logs.stderr) == (0, out, err), (mode, logs)
+        if mode in ("legacy-receipt", "bad-digest"):
+            replay = cli("result", job["id"], "--require-complete")
+            assert (replay.returncode, replay.stdout, replay.stderr) == (23, out, err), (mode, replay)
+        assert (root / "runs").read_bytes() == b"x", mode
 
         calls = [json.loads(line) for line in (root / "trace").read_text().splitlines()]
         claude = [c[1:] for c in calls if c[0] == "claude"]
