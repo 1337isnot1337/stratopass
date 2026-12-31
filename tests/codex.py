@@ -66,6 +66,15 @@ elif mode in ("declined", "declined-first", "declined-last"):
         text += "\n" + receipt
     elif mode == "declined-last":
         text = receipt + "\n" + text
+elif mode == "declined-escape":
+    text = r'{"\u0065xecuted":false,"error":"private-reason"}' + "\n" + receipt
+elif mode == "declined-extra":
+    text = json.dumps(dict(error="private-reason", executed=False, other=[1]))
+elif mode == "declined-duplicate":
+    text = '{"executed":true,"error":"private-reason","executed":false}'
+elif mode == "two-answers":
+    event("item.completed", item=dict(type="agent_message", phase="final_answer",
+                                      text=json.dumps(dict(error="private-reason", executed=False))))
 elif mode == "corrupt":
     text = json.dumps(dict(json.loads(receipt), stdout_sha256="0" * 64))
 item = dict(type="agent_message", text=text)
@@ -173,6 +182,8 @@ def check(mode, args, state, code, *, script=None, stdout=b"", stderr=b""):
             assert secret not in visible and secret not in saved, (mode, secret)
         if state == "unknown":
             assert result.returncode == 125 and job["exit"] is None, (mode, result, job)
+            if mode != "declined":
+                assert "declined execution" not in job.get("message", "")
             if mode == "declined":
                 message = "Codex reported it declined execution; verify the original session"
                 assert job["message"] == message and message.encode() in result.stderr, mode
@@ -190,7 +201,8 @@ def check(mode, args, state, code, *, script=None, stdout=b"", stderr=b""):
 
 for mode in ("ambiguous", "no-ack", "no-thread", "commentary-only", "no-receipt", "corrupt",
              "failed-turn", "incomplete", "transport-error", "malformed",
-             "declined", "declined-first", "declined-last"):
+             "declined", "declined-first", "declined-last", "declined-escape", "two-answers",
+             "declined-extra", "declined-duplicate"):
     check(mode, ["/bin/echo", "unverified"], "unknown", 0, stdout=b"unverified\n")
 
 check("timeout", ["/bin/sleep", "5"], "failed", 124)

@@ -334,6 +334,21 @@ void finish(const fs::path &dir, json &m, const Outcome &o) {
         m.erase("message");
     std::error_code ignored;
     fs::remove(dir / "script", ignored);
+    if (m.at("provider") == "claude") {
+        // A killed worker misses the workspace destructor. Only remove a
+        // workspace we created exclusively, under this job's worker lock.
+        const auto marker = dir / "claude.owner";
+        if (fs::is_regular_file(fs::symlink_status(marker, ignored))) {
+            try {
+                if (read_file(marker, 64) == dir.filename().string()) {
+                    fs::remove_all(dir / "claude-work", ignored);
+                    if (!ignored) fs::remove(marker, ignored);
+                }
+            } catch (const std::exception &) {
+                // Never lose the outcome because cleanup failed.
+            }
+        }
+    }
 #ifdef _WIN32
     fs::remove(dir / "request", ignored);
 #endif
@@ -487,7 +502,7 @@ void work(Job &j, json &m) {
         persist(j.dir, m);
     };
     Outcome o;
-    std::unique_ptr<Lock> slot;
+    std::unique_ptr<AccountSlot> slot;
     if (!j.account.empty()) {
         try {
             slot = claim_account(j);
@@ -698,7 +713,17 @@ int command(const std::string &action, Args args) {
         // Workers still reload, compare revisions and recheck quota under lock.
         json registry;
         return batch(args, [&registry](const Args &row, bool dry, json &output, std::string &revision) {
-            auto req = parse(row, dry ? &registry : nullptr);
+            Request req;
+            try {
+                req = parse(row, dry ? &registry : nullptr);
+            } catch (const std::exception &) {
+                if (dry) throw;
+                // A removed or disabled alias can fail before the revision
+                // comparison. No worker has started for this row.
+                output = {{"state", "blocked"}, {"exit", nullptr},
+                          {"message", "batch entry no longer passes preflight"}};
+                return 125;
+            }
             if (dry)
                 revision = req.job.account_revision;
             else if (revision != req.job.account_revision) {

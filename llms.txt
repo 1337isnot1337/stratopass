@@ -35,7 +35,9 @@ After review, run `bash install.sh` or `pwsh -NoProfile -File .\install.ps1`. Bo
 
 Use an authorized SSH alias or substitute `--profile NAME` for `-w ALIAS` with a direct profile. Neither requires account registration. Verify provider, workspace and executable. Keep configuration private. Skip anything writable by untrusted users.
 
-Without an authorized target, run only the first command with the placeholder. Report “installed, remote access unverified” and why. Otherwise confirm the plan before running the second command.
+For an existing, authorized account, check its quota adapter as described below. Substitute `--account NAME` for `-w ALIAS` in both commands. Model-backed accounts require authorization for the model call.
+
+Without an authorized target, run only the first command with the placeholder. Report “installed, remote access unverified” and why. Otherwise verify the dry run yourself before the live test.
 
 ```sh
 stratopass run -w ALIAS --dry-run --json -- printf stratopass-ok

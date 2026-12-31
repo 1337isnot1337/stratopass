@@ -47,26 +47,52 @@ with tempfile.TemporaryDirectory(dir="/tmp") as tmp, socket.socket(socket.AF_UNI
         assert result.returncode == code, result
         return result.stdout
 
-    def account_state():
-        return json.loads(invoke("accounts", "--json"))["edge"]["state"]
+    def check_state(expected):
+        account = json.loads(invoke("accounts", "--json"))["edge"]
+        assert account["state"] == expected and account["busy"] == (expected == "busy"), account
+
+    def set_locks(directory):
+        directory.mkdir(mode=0o700)
+        invoke("accounts", "quota", adapter, "--lock-dir", directory)
+        config = json.loads(Path(env["STRATO_ACCOUNTS"]).read_text())
+        assert directory.samefile(config["quota_lock_dir"])
+
+    def check_worker(new_locks=None):
+        calls = root / "calls"
+        calls.write_bytes(b"")
+        command = ["--account", "edge", "--", "probe"]
+        job = json.loads(invoke("submit", "--json", *command))
+        # The submitter has exited and the transport has started. Only the worker
+        # can still hold the account lock. Release it even if an assertion fails.
+        worker, _ = gate.accept()
+        with worker:
+            try:
+                check_state("busy")
+                if new_locks is not None:
+                    set_locks(new_locks)
+                    check_state("busy")
+                blocked = json.loads(invoke("run", "--json", *command, code=125))
+                assert blocked["state"] == "blocked" and blocked["exit"] is None, blocked
+                assert calls.read_bytes() == b"x"
+                check_state("busy")
+            finally:
+                worker.sendall(b"x")
+                output = invoke("wait", job["id"])
+        assert output == b"finished\n", output
+        check_state("ready")
+        output = invoke("run", *command)
+        assert output == b"finished\n", output
+        assert calls.read_bytes() == b"xx"
 
     invoke("accounts", "add", "edge", "--provider", "ssh", "--bin", ssh, "-w", "my-host")
-    command = ["--account", "edge", "--", "probe"]
-    job = json.loads(invoke("submit", "--json", *command))
-    # The submitter has exited and the transport has started. Only the worker
-    # can still hold the account lock. Release it even if an assertion fails.
-    worker, _ = gate.accept()
-    with worker:
-        try:
-            assert account_state() == "busy"
-            invoke("run", *command, code=125)
-            assert (root / "calls").read_bytes() == b"x"
-            assert account_state() == "busy"
-        finally:
-            worker.sendall(b"x")
-            output = invoke("wait", job["id"])
-    assert output == b"finished\n", output
-    assert account_state() == "ready"
-    output = invoke("run", *command)
-    assert output == b"finished\n", output
-    assert (root / "calls").read_bytes() == b"xx"
+    check_worker()
+
+    # The adapter always reports spare capacity. Moving its shared lock must
+    # leave the same alias busy until the original worker finishes.
+    adapter = root / "quota"
+    adapter.write_text("""#!/bin/sh
+echo '{"edge":{"state":"ready","busy":false,"age_s":1,"remaining_pct":{"weekly":50}}}'
+""")
+    adapter.chmod(0o700)
+    set_locks(root / "old locks")
+    check_worker(root / "new locks")

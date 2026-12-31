@@ -156,3 +156,43 @@ with tempfile.TemporaryDirectory() as tmp:
     assert reasons[0]["kind"] == "unknown" and reasons[0]["reason"] == "provider_declined"
     text = health()
     assert text.count("reason=provider_declined") == 1 and declined not in raw + text
+
+    # A dead Claude worker leaves its lock file, staged script and private Git workspace.
+    job = record(11, "running", 11, provider="claude", script=True, remote_id="session-test")
+    (job / "worker.lock").touch()  # No process holds the lock.
+    (job / "claude.owner").write_text(job.name, encoding="ascii")
+    script = job / "script"
+    script.write_bytes(b"echo canary\n")
+    work = job / "claude-work"
+    work.mkdir(mode=0o777 if os.name == "nt" else 0o700)
+    (work / ".git").mkdir()
+    (work / ".git" / "index").write_bytes(b"canary")
+    (work / "stratopass_job.py").write_bytes(b"canary")
+    outside = Path(tmp) / "outside"
+    outside.mkdir()
+    (outside / "keep").write_bytes(b"untouched")
+    link = work / "link"
+    if os.name == "nt":
+        import _winapi
+        _winapi.CreateJunction(str(outside), str(link))
+    else:
+        link.symlink_to(outside, target_is_directory=True)
+    assert (link / "keep").read_bytes() == b"untouched"
+
+    proc = subprocess.run([binary, "status", job.name, "--json"], cwd=tmp, env=env, timeout=10,
+                          stdin=subprocess.DEVNULL, capture_output=True, text=True)
+    assert proc.returncode == 0, proc
+    status = json.loads(proc.stdout)
+    assert status["state"] == "unknown" and status["exit"] is None, status
+    assert status["remote_id"] == "session-test"
+    assert json.loads((job / "meta.json").read_text(encoding="utf-8")) == status
+    assert not os.path.lexists(work) and not os.path.lexists(script)
+    assert (outside / "keep").read_bytes() == b"untouched"
+    assert not (job / "claude.owner").exists()
+
+    unowned = record(12, "running", 12, provider="claude")
+    (unowned / "worker.lock").touch()
+    (unowned / "claude-work").mkdir()
+    subprocess.run([binary, "status", unowned.name], cwd=tmp, env=env,
+                   check=True, capture_output=True, timeout=10)
+    assert (unowned / "claude-work").is_dir()

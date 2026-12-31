@@ -32,16 +32,21 @@ bool thread_uuid(std::string_view id) {
 
 bool reported_decline(const std::string& message) {
     if (message.size() > 65536 || message.find('\0') != std::string::npos) return false;
-    // Count keys before the parser can overwrite a conflicting claim.
+    struct Invalid {};
     size_t keys = 0;
-    auto count_keys = [&](int depth, json::parse_event_t event, json&) {
-        if (depth == 1 && event == json::parse_event_t::key) ++keys;
+    using Event = json::parse_event_t;
+    auto flat = [&](int depth, Event event, json&) {
+        if (event == Event::array_start || (event == Event::object_start && depth) ||
+            (event == Event::key && ++keys > 2)) throw Invalid{};
         return true;
     };
-    const auto answer = json::parse(message, count_keys, false);
-    if (!answer.is_object() || answer.size() != keys || answer.contains("job") ||
-        answer.contains("exit") || answer.contains("stdout") || answer.contains("stderr"))
+    json answer;
+    try {
+        answer = json::parse(message, flat, false);
+    } catch (const Invalid&) {
         return false;
+    }
+    if (!answer.is_object() || answer.size() != 2) return false;
     const auto error = answer.find("error");
     const auto executed = answer.find("executed");
     return error != answer.end() && error->is_string() &&
@@ -203,6 +208,8 @@ Outcome run_codex(const Job& j, const Save& save) {
                 // answer is still an intermediate message, even after backfill.
                 const auto phase = item.find("phase");
                 if (phase != item.end() && !phase->is_null() && *phase != "final_answer") continue;
+                if (!message.empty())
+                    return {"unknown", {}, "Multiple Codex answers; verify the original session"};
                 message = std::move(item.at("text").get_ref<std::string&>());
             } else if (type == "turn.completed") {
                 complete = true;
@@ -229,8 +236,11 @@ Outcome run_codex(const Job& j, const Save& save) {
         // Only the completed final answer is eligible. A provider may add
         // Markdown fences, but conflicting receipts must still fail closed.
         if (auto receipt = find_receipt(message, j.id)) {
-            // An execution claim alongside a receipt can contradict it.
-            if (message.find("\"executed\"") == std::string::npos)
+            // Reject any other object, including a conflicting decline
+            // whose JSON keys have been escaped.
+            const auto start = message.find('{');
+            if (start != message.npos && message.compare(start, receipt->size(), *receipt) == 0 &&
+                message.rfind('}') == start + receipt->size() - 1)
                 return import_receipt(j, *receipt);
             return {"unknown", {}, "Conflicting Codex response; verify the original session"};
         }

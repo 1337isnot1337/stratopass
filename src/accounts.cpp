@@ -17,12 +17,9 @@ void check_directory(const fs::path &dir) {
 #endif
 }
 
-fs::path slot_path(const json &config, const std::string &name) {
+fs::path slot_path(const std::string &name) {
     auto root = accounts_path().parent_path() / ".slots";
-    if (config.contains("quota_lock_dir"))
-        root = config.at("quota_lock_dir").get<std::string>();
-    else
-        fs::create_directory(root);
+    fs::create_directory(root);
     check_directory(root);
     return root / (name + ".lock");
 }
@@ -70,8 +67,8 @@ void inventory(const json &config, bool machine, bool brief) {
         auto row = describe(job, config, quota);
         bool busy = row.at("state") == "busy";
         try {
-            Lock slot(slot_path(config, name));
-            busy |= !slot.held;
+            AccountSlot slot(config, name);
+            busy |= !slot.held();
         } catch (const std::exception &) {
             row["state"] = "unavailable";
         }
@@ -161,11 +158,20 @@ Job load_account(const std::string &name, json *preflight) {
     return j;
 }
 
-std::unique_ptr<Lock> claim_account(const Job &job) {
+// Changing the external quota directory must not release an active alias.
+AccountSlot::AccountSlot(const json &config, const std::string &name) : local(slot_path(name)) {
+    if (!local.held || !config.contains("quota_lock_dir")) return;
+    const fs::path root = config.at("quota_lock_dir").get<std::string>();
+    check_directory(root);
+    if (!fs::equivalent(root, accounts_path().parent_path() / ".slots"))
+        shared.emplace(root / (name + ".lock"));
+}
+
+std::unique_ptr<AccountSlot> claim_account(const Job &job) {
     const auto config = read_accounts(accounts_path());
     if (revision(config, job.account) != job.account_revision) throw Error("account changed");
-    auto slot = std::make_unique<Lock>(slot_path(config, job.account));
-    if (!slot->held || describe(job, config, snapshot(config)).at("state") != "ready")
+    auto slot = std::make_unique<AccountSlot>(config, job.account);
+    if (!slot->held() || describe(job, config, snapshot(config)).at("state") != "ready")
         throw Error("account unavailable");
     // A slow adapter may have overlapped a disable, rebind or quota change.
     if (revision(read_accounts(accounts_path()), job.account) != job.account_revision)

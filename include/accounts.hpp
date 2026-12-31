@@ -39,5 +39,11 @@ bool executable(const std::string &name);
 std::string provider_bin(const std::string &provider);
 int accounts(const Args &args);
 Job load_account(const std::string &name, json *preflight);
-std::unique_ptr<Lock> claim_account(const Job &job);
+struct AccountSlot {
+    Lock local;
+    std::optional<Lock> shared;
+    AccountSlot(const json &config, const std::string &name);
+    bool held() const { return local.held && (!shared || shared->held); }
+};
+std::unique_ptr<AccountSlot> claim_account(const Job &job);
 } // namespace sf

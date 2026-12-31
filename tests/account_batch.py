@@ -68,3 +68,11 @@ exit "$rc"
         assert json.loads(result.stdout)["account"] == job["account"], result
     logs = invoke("logs", jobs[1]["id"])
     assert (logs.stdout, logs.stderr) == (b"<two $words>", b"checked\n"), logs
+
+    # The first mock disables the second account after both rows pass preflight.
+    calls.write_text("")
+    disable = ["--account", "build", "--", str(cli), "accounts", "disable", "check"]
+    manifest.write_text(json.dumps([disable, check]))
+    jobs = json.loads(invoke(*batch, code=125).stdout)
+    assert [(j["state"], j["exit"]) for j in jobs] == [("done", 0), ("blocked", None)], jobs
+    assert calls.read_text().splitlines() == ["start build-host", "end build-host 0"]

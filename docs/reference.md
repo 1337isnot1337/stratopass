@@ -68,7 +68,7 @@ The second program prints `hello` and exits with status 7. StratoPass passes eac
 
 Install and sign into the CLI for each provider you use. SSH needs a verified host key, a noninteractive login, `/bin/sh` and GNU `timeout` on the target. Use `--cwd` to select a checkout. StratoPass suppresses an SSH profile's interactive startup command.
 
-For [Antigravity](https://antigravity.google/docs/remote-agents/?tab=cli), use agy 1.6.4 or later, tmux and Python 3. Send one message in a remote session to start its sandbox. Resume that session with its full UUID. The experimental `-w new` requests a fresh remote Bash workspace. It stops before dispatch if the provider requires a first message or trust confirmation. Verify the workspace yourself if agy requests trust. `STRATO_GEMINI_DIR` can point to an existing empty, owner-only directory. The adapter reads the terminal, so UI changes can block it.
+For [Antigravity](https://antigravity.google/docs/remote-agents/?tab=cli), use agy 1.6.4 or later, tmux and Python 3. Pass the full UUID of an initialized remote session with `-w`. StratoPass resumes it without sending another message. The experimental `-w new` requests a fresh remote Bash workspace. It stops before dispatch if the provider requires a first message or trust confirmation. Verify the workspace yourself if agy requests trust. `STRATO_GEMINI_DIR` can point to an existing empty, owner-only directory. The adapter reads the terminal, so UI changes can block it.
 
 [Colab](https://github.com/googlecolab/google-colab-cli) uses compute units. Check `colab usage` and `colab sessions` before allocation and after interruption. A direct job can still consume plan capacity. StratoPass does not determine entitlements, provision Codex workspaces, pool accounts or switch providers automatically.
 
@@ -137,7 +137,9 @@ stratopass collect JOB_ID receipt.json
 
 ### Gemini session setup
 
-Use an authorized, initialized remote Antigravity conversation in a private, trusted launcher directory. Start `agy --remote-agent` there. For a dedicated session, send one short initialization message, give the conversation a unique name with `/rename`, then reopen it with `/resume` in a new remote client. Verify the message and use the full UUID of the **reopened** conversation. Some agy versions assign a different ID on creation. This setup message uses a model turn.
+If you already have an authorized, initialized Antigravity session, use the full UUID of the **reopened** conversation as `REMOTE_UUID` below. Do not send another initialization message.
+
+For a new dedicated session, start `agy --remote-agent` in a private, trusted, empty launcher directory. Send one short message to start the sandbox and wait for the reply. This uses one model turn. Give the conversation a unique name with `/rename`, then reopen it with `/resume` in a new remote client. Verify the original message and copy the full UUID shown after reopening. Some agy versions show a different ID at creation.
 
 ```sh
 stratopass accounts add build-vm --provider gemini -w REMOTE_UUID --launcher-dir /absolute/path/to/empty-directory

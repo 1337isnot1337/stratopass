@@ -192,6 +192,7 @@ Outcome run_claude(const Job& j, const Save& save) {
         if (!fs::create_directory(path))
             return {"blocked", {}, "Claude requires a fresh Git workspace."};
         Workspace workspace{path};
+        atomic_write(j.dir / "claude.owner", j.id);
         Proc p;
         p.cwd = path;
         configure_environment(p);
