@@ -76,6 +76,8 @@ void test_receipts() {
 
     const auto other = changed({{"job", "job-10"}});
     malformed(other, "different job");
+    malformed_match(R"({"exit":1e999,"job":"job-1"})", "overflow before ID");
+    malformed_match(std::string(80, '[') + raw + std::string(80, ']'), "excessive nesting");
     malformed(raw.substr(0, raw.size() - 1), "truncated JSON");
     malformed("[" + raw + "]", "receipt inside an array");
     malformed(R"({"nested":)" + raw + "}", "receipt inside an object");

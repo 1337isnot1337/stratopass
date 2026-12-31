@@ -17,6 +17,7 @@
 #include <clocale>
 constexpr int STDOUT_FILENO = 1, STDERR_FILENO = 2;
 #else
+#include <csignal>
 #include <sys/file.h>
 #ifndef __APPLE__
 #include <sys/random.h>
@@ -331,18 +332,28 @@ json inspect(const fs::path &dir) {
     return m;
 }
 
-json history() {
-    json rows = json::array();
+void scan_history(const JobVisitor &visit) {
     for (const auto &item : fs::directory_iterator(job_root())) {
         if (!valid_id(item.path().filename().string())) continue;
+        json row;
         try {
-            rows.push_back(inspect(item.path()));
+            row = inspect(item.path());
         } catch (const std::exception &) {
             continue;
         } // incomplete or unsafe entry
+        visit(std::move(row));
     }
-    std::sort(rows.begin(), rows.end(), [](const json &a, const json &b) {
-        return a.value("created_ms", 0LL) > b.value("created_ms", 0LL);
+}
+
+json history() {
+    json rows = json::array();
+    scan_history([&](json row) { rows.push_back(std::move(row)); });
+    auto created = [](const json &job) -> std::uint64_t {
+        const auto t = job.find("created_ms");
+        return t != job.end() && t->is_number_unsigned() ? t->get<std::uint64_t>() : 0;
+    };
+    std::sort(rows.begin(), rows.end(), [&](const json &a, const json &b) {
+        return created(a) > created(b);
     });
     return rows;
 }
@@ -608,8 +619,8 @@ int command(const std::string &action, Args args) {
             doctor(machine);
             return 0;
         }
+        if (action == "stats") return stats(scan_history, machine);
         auto rows = history();
-        if (action == "stats") return stats(rows, machine);
         if (machine)
             std::cout << rows.dump() << '\n';
         else
@@ -675,6 +686,8 @@ int main(int argc, char **argv) {
         _setmode(i, _O_BINARY);
 #else
     ::umask(0077);
+    // An inherited SIG_IGN can cause automatic reaping before waitpid.
+    std::signal(SIGCHLD, SIG_DFL);
     // Preserve the standard descriptor numbers even for detached callers.
     for (int i = 0; i < 3; ++i)
         if (::fcntl(i, F_GETFD) < 0 && ::open("/dev/null", O_RDWR) != i) return 125;

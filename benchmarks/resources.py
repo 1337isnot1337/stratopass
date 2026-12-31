@@ -12,6 +12,7 @@ import json
 import os
 from pathlib import Path
 from statistics import median
+import subprocess
 import tempfile
 import time
 
@@ -72,6 +73,38 @@ def summarize(samples):
             "peak_rss_kib": max(rss), "wall_ms": [round(t, 3) for t in wall]}
 
 
+def history(paths, count=5000):
+    # GNU time forks after exec, avoiding the Python process's inherited RSS.
+    with tempfile.TemporaryDirectory() as tmp:
+        jobs = Path(tmp) / "jobs"
+        jobs.mkdir(mode=0o700)
+        for i in range(count):
+            job = jobs / f"{i:016x}"
+            job.mkdir(mode=0o700)
+            record = dict(id=job.name, provider="local", state="done", exit=0,
+                          created_ms=i, started_ms=i+1, finished_ms=i+2)
+            (job / "meta.json").write_text(json.dumps(record))
+        metrics = Path(tmp) / "rss"
+        env = {"HOME": tmp, "STRATO_STATE": tmp, "PATH": os.defpath}
+        runs = [[] for _ in paths]
+        for trial in range(SAMPLES + 1):
+            order = range(len(paths))
+            for i in (reversed(order) if trial % 2 else order):
+                start = time.perf_counter()
+                output = subprocess.check_output(["/usr/bin/time", "-f", "%M", "-o", str(metrics),
+                                                  paths[i], "stats", "--json"], env=env, timeout=60)
+                elapsed = 1000 * (time.perf_counter() - start)
+                summary = json.loads(output)
+                if (summary["overall"]["jobs"] != count or
+                        summary["providers"]["local"]["wall_ms"]["total"] != count):
+                    raise ValueError("incorrect history summary")
+                if trial:
+                    runs[i].append((elapsed, int(metrics.read_text())))
+        for run in runs:
+            yield {"records": count, "median_wall_ms": round(median(t for t, _ in run), 3),
+                   "peak_rss_kib": max(rss for _, rss in run)}
+
+
 def compare(paths):
     reports = [{"binary": path, "samples": SAMPLES} for path in paths]
     for name, count, dry in (("local_true", 1, False), ("batch_dry_32", 32, True),
@@ -90,6 +123,8 @@ def compare(paths):
             raise RuntimeError(f"/bin/true control failed (wait status {status})")
         for report, samples in zip(reports, runs):
             report[name] = dict(summarize(samples), control_peak_rss_kib=control.ru_maxrss)
+    for report, measurements in zip(reports, history(paths)):
+        report["stats"] = measurements
     return reports
 
 

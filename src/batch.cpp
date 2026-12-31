@@ -13,6 +13,7 @@
 #include <random>
 #else
 #include <cstdlib>
+#include <unistd.h>
 #endif
 
 namespace sf {
@@ -160,7 +161,7 @@ std::vector<Result> run_rows(const json &manifest, const BatchRun &run, bool dry
         std::atomic_size_t next{0};
         Workers workers;
         const auto count = std::min(jobs, commands.size());
-        workers.slots.reserve(count);
+        workers.slots.reserve(count - 1);
         // Each worker claims a distinct result slot. Neither vector resizes here.
         auto worker = [&next, &commands, &results, &run] {
             for (;;) {
@@ -176,13 +177,12 @@ std::vector<Result> run_rows(const json &manifest, const BatchRun &run, bool dry
             }
         };
         try {
-            for (size_t n = 0; n < count; ++n)
+            for (size_t n = 1; n < count; ++n)
                 workers.slots.emplace_back(worker);
-        } catch (const std::exception &) {
-            // Once any row may have started, let existing workers drain the
-            // queue and report every result instead of losing the batch.
-            if (workers.slots.empty()) throw;
+        } catch (const std::system_error &) {
+            // Thread creation failed. The caller can still drain the queue.
         }
+        worker();
     } // Join before returning results or removing the scripts they reference.
     return results;
 }

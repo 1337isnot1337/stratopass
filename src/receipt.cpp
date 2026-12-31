@@ -62,6 +62,7 @@ json parse_receipt(std::string_view input, const std::string& id, bool* claims_j
 
     // Observe every top-level job value before duplicate keys can overwrite it.
     // Stop building the DOM on a schema violation, but keep scanning for a late ID.
+    struct Invalid {};
     size_t keys = 0;
     bool job_key = false, invalid = false;
     auto flat = [&](int depth, json::parse_event_t event, json& value) {
@@ -74,9 +75,17 @@ json parse_receipt(std::string_view input, const std::string& id, bool* claims_j
         }
         if (depth == 1 && event == Event::value && job_key && claims_job && value == id)
             *claims_job = true;
+        if (invalid && (!claims_job || depth > 32)) throw Invalid{};
         return !invalid;
     };
-    auto r = json::parse(input.begin(), input.end(), flat, false);
+    json r;
+    try {
+        r = json::parse(input.begin(), input.end(), flat, false);
+    } catch (const Invalid&) {
+        return nullptr;
+    }
+    // Numeric overflow or invalid syntax can stop the parser before the ID.
+    if (claims_job && r.is_discarded() && input.find(id) != input.npos) *claims_job = true;
     if (invalid || !r.is_object() || r.size() != 8 || !r.contains("job") || r.at("job") != id)
         return nullptr;
     for (const auto* field : {"stdout", "stderr", "stdout_sha256", "stderr_sha256"})
@@ -115,6 +124,7 @@ std::optional<std::string> find_receipt(const std::string& input, const std::str
         } else if (c == '"' && !closers.empty()) {
             quoted = true;
         } else if (c == '{' || c == '[') {
+            if (closers.size() >= 32) return std::nullopt;
             if (closers.empty()) start = i;
             closers += c == '{' ? '}' : ']';
         } else if (c == '}' || c == ']') {

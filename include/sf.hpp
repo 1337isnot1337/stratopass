@@ -75,7 +75,9 @@ namespace sf {
 Job load_profile(const std::string &name);
 using BatchRun = std::function<int(const Args&, bool, json&)>;
 int batch(const Args &args, const BatchRun &run);
-int stats(const json &jobs, bool as_json);
+using JobVisitor = std::function<void(json)>;
+using ScanJobs = void (*)(const JobVisitor &);
+int stats(ScanJobs scan, bool as_json);
 int transfer(const std::string &action, const Args &args);
 } // namespace sf
 namespace sf {

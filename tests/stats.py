@@ -44,13 +44,14 @@ with tempfile.TemporaryDirectory() as tmp:
         job = json.loads(path.read_text())
         if job["state"] == "done":
             job.update(started_ms=20, finished_ms=20)
-            job.pop("created_ms", None)
+            job["created_ms"] = None
         else:
             job.update(provider="fixture", state="unknown", created_ms=10,
                        started_ms=15, finished_ms=14, usage={"input_tokens": 0, "output_tokens": 7})
             job.pop("exit", None)
         path.write_text(json.dumps(job))
 
+    assert json.loads(cli("list", "--json"))[-1]["created_ms"] is None
     mixed = json.loads(cli("stats", "--json"))
     overall = mixed["overall"]
     assert overall["jobs"] == 2 and overall["states"] == {"done": 1, "unknown": 1}, overall
@@ -77,8 +78,10 @@ with tempfile.TemporaryDirectory() as tmp:
     # Overflow only the input aggregate. The earlier fixture contributes 0 inputs and 7 outputs.
     maximum = (1 << 64) - 1
     for i, (inputs, outputs) in enumerate(((maximum, maximum - 7), (1, 0))):
-        directory = store / "jobs" / f"{i:016x}"
-        directory.mkdir(mode=0o700)
+        # Have the CLI create the directory with the platform's native access controls.
+        record = json.loads(cli("run", "--json", "--provider", "local", "--", sys.executable,
+                                "-I", "-c", "pass"))
+        directory = store / "jobs" / record["id"]
         job = dict(id=directory.name, provider="large", state="done", exit=0, created_ms=30 - i,
                    usage=dict(input_tokens=inputs, output_tokens=outputs))
         (directory / "meta.json").write_text(json.dumps(job))

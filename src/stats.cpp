@@ -108,13 +108,13 @@ struct Summary {
 
 } // namespace
 
-int stats(const json& jobs, bool as_json) {
+int stats(ScanJobs scan, bool as_json) {
     Summary overall;
     std::map<std::string, Summary> providers;
-    for (const auto& job : jobs) {
+    scan([&](const json& job) {
         overall.add(job);
         providers[label(field(job, "provider"))].add(job);
-    }
+    });
     if (as_json) {
         json report = {{"overall", overall.report()}, {"providers", json::object()}};
         for (const auto& [name, summary] : providers)

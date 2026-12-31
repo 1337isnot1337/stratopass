@@ -59,7 +59,7 @@ try {
         $stream.Position = 0
         $zip = [IO.Compression.ZipArchive]::new($stream, [IO.Compression.ZipArchiveMode]::Read)
         try {
-            $entries = @($zip.Entries | Where-Object { $_.FullName.Replace('\', '/') -ceq 'bin/stratopass.exe' })
+            $entries = @($zip.Entries | Where-Object { [string]::Equals($_.FullName.Replace('\', '/'), 'bin/stratopass.exe', [StringComparison]::Ordinal) })
             if ($entries.Count -ne 1) { throw 'Expected one bin/stratopass.exe' }
             [IO.Compression.ZipFileExtensions]::ExtractToFile($entries[0], $exe)
         } finally { $zip.Dispose() }
