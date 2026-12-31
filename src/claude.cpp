@@ -158,10 +158,9 @@ Outcome watch_claude(const Job& j, Proc p, const std::string& cli, const std::st
         auto screen = terminal.screen();
         // Repeated captures while the VM is busy need no JSON or notice parsing.
         if (screen != previous) {
-            if (screen.find(j.id) != std::string::npos) {
-                if (auto receipt = find_receipt(screen, j.id, true))
-                    return import_receipt(j, *receipt);
-            }
+            // The job ID itself can cross a terminal border or contain JSON escapes.
+            if (auto receipt = find_receipt(screen, j.id, true))
+                return import_receipt(j, *receipt);
             const auto notice = normalized_text(screen, true);
             for (const auto* marker : {"attaching to an existing cloud session is not", "do you trust",
                                        "trust this folder", "trust the files", "please run /login",

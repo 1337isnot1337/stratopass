@@ -76,6 +76,11 @@ elif action == ["capture-pane", "-p", "-J"]:
         elif mode == "bad-digest":
             data["stderr_sha256"] = "0" * 64
         line = json.dumps(data, separators=(",", ":"))
+        if mode == "wrapped-id":
+            split = line.index(data["job"]) + 7
+            line = "│ " + line[:split] + " │\n│ " + line[split:] + " │"
+        elif mode == "escaped-id":
+            line = line.replace(data["job"], "\\u%04x" % ord(data["job"][0]) + data["job"][1:], 1)
         print(line)
         # The same pane may contain both the tool output and Claude's final reply.
         if mode == "echo":
@@ -115,7 +120,7 @@ def check(mode):
                      sys.executable, "-I", "-c", program)
         [job] = json.loads(cli("list", "--json").stdout)
         assert job["remote_id"] == session and job["url"] == "https://claude.ai/code/" + session, job
-        manual = mode not in ("valid", "echo", "wrapped-help")
+        manual = mode not in ("valid", "echo", "wrapped-help", "wrapped-id", "escaped-id")
         if manual:
             assert job["state"] == "awaiting_receipt" and job["exit"] is None, (mode, job)
             assert result.returncode == 125 and not result.stdout, (mode, result)
@@ -151,6 +156,6 @@ def check(mode):
         assert 1 <= len(captures) <= 2 and all(c == ["capture-pane", "-p", "-J"] for c in captures), actions
 
 
-for case in ("valid", "wrapped-help", "echo", "conflict", "truncated-echo", "legacy-help", "unsupported",
+for case in ("valid", "wrapped-id", "escaped-id", "wrapped-help", "echo", "conflict", "truncated-echo", "legacy-help", "unsupported",
              "wrong-id", "bad-digest", "disconnected", "login", "unrelated-help", "no-tmux"):
     check(case)

@@ -96,8 +96,8 @@ elif args == ["load-buffer", "-"]:
     (root / "buffer").write_bytes(data)
 elif args == ["send-keys", "Enter"]:
     import shlex, subprocess
-    if mode == "disconnect":
-        sys.exit(1)
+    if mode in ("disconnect", "precondition"):
+        sys.exit(1 if mode == "disconnect" else 0)
     command = (root / "buffer").read_text()
     assert shlex.split(command)[:3] == ["python3", "-I", "-c"]
     (root / "receipt").write_bytes(subprocess.check_output(["/bin/sh", "-c", command], timeout=3))
@@ -188,10 +188,13 @@ def check(mode, screens, actions, code=None, workspace=conversation):
                 end = calls.index(submit[-1]) if mode == "fresh-ready" else len(calls)
                 assert title in calls[calls.index(paste[-1]) + 1:end], calls
         if code is None:
-            expected = "unknown" if mode in ("disconnect", "damaged") else "blocked"
+            expected = "unknown" if mode in ("disconnect", "damaged", "precondition") else "blocked"
             assert result.returncode != 0 and job["state"] == expected, (mode, job, result)
             assert (root / "runs").exists() == (mode == "damaged")
             assert not list(state.rglob("stdout"))
+            if mode == "precondition":
+                assert "failed a precondition" in job["message"] and captures == len(screens), job
+                assert "canary" not in job["message"] and not result.stdout, result
         else:
             assert result.returncode == code, result
             assert job["state"] == ("failed" if code else "done"), job
@@ -229,6 +232,9 @@ check("wrong-length", [remote, bash, "! [Pasted text #1 42 chars]\n" + bash], pa
 check("not-bash", [remote, bash, "❯ [Pasted text #1 $N chars]"], paste)
 check("disconnect", [remote, bash, collapsed], submit)
 check("damaged", [remote, bash, collapsed], submit)
+error = "\n  ⎿  sending command to remote terminal: failed_precondition: canary"
+check("precondition", [remote, bash, collapsed, "● ! older command" + error,
+                       "● ! $COMMAND" + error], submit)
 check("success", ["Loading conversation", remote, bash, bash, collapsed], submit, 0)
 check("failure", [remote, bash, "! $COMMAND\n" + bash], submit, 23, workspace=conversation.upper())
 check("compressed-script", [remote, bash, collapsed], submit, 37)

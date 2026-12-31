@@ -344,7 +344,7 @@ Outcome run_gemini(const Job &job, const Save &save) {
 
         const auto until = Clock::now() + std::chrono::seconds(job.timeout) + 45s;
         auto delay = 125ms;
-        bool expanded = false, can_expand = false;
+        bool expanded = false, can_expand = false, partial = false, rejected = false;
         while (Clock::now() < until && !cancelled()) {
             std::this_thread::sleep_until(std::min(until, Clock::now() + delay));
             delay = std::min(delay * 2, 2000ms);
@@ -355,12 +355,25 @@ Outcome run_gemini(const Job &job, const Save &save) {
                 if (pos != view.npos) {
                     if (auto receipt = find_receipt(view.substr(pos), job.id))
                         return import_receipt(job, *receipt);
+                    if (!partial) delay = 125ms;
+                    partial = true;
                 }
+                // agy can reopen an idle conversation whose remote terminal
+                // no longer accepts commands. Ignore errors in previous turns.
+                constexpr std::string_view error =
+                    "sending command to remote terminal: failed_precondition:";
+                const auto failure = view.rfind(error);
+                rejected = pos == view.npos && failure != view.npos &&
+                           std::string_view(view).substr(0, failure).ends_with(command);
                 // A fully collapsed reply may hide its ID alongside older
                 // collapsed replies. Require an additional hint in that case.
                 can_expand = pos == view.npos ? expansion_count(view) > previous_hints
                                               : view.find(expand_hint, pos) != view.npos;
             }
+            if (rejected && idle_conversation(terminal).id == id)
+                return {"unknown", {},
+                        "Gemini remote terminal failed a precondition. Check the original session "
+                        "and workspace before retrying"};
             if (!expanded && can_expand && idle_conversation(terminal).id == id) {
                 terminal.call({"send-keys", "C-o"});
                 expanded = true;
