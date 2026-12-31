@@ -233,12 +233,17 @@ Outcome run_claude(const Job& j, const Save& save) {
         save({{"state", "submitting"}});
         submitting = true;
         const auto result = execute(p);
-        if (result.code != 0 || result.timed_out || result.cancelled || result.truncated)
-            return unknown;
+        if (result.timed_out || result.cancelled || result.truncated) return unknown;
         const auto id = session_id(result.out + "\n" + result.err);
         if (id.empty()) return unknown;
 
         const auto url = "https://claude.ai/code/" + id;
+        if (result.code != 0) {
+            // A failed submission can still have created a session. Keep its
+            // recovery link, but never attach to it or launch another job here.
+            save({{"remote_id", id}, {"url", url}});
+            return unknown;
+        }
         save({{"remote_id", id}, {"url", url}, {"state", "running"}});
 #ifndef _WIN32
         try {

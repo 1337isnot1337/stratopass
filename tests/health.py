@@ -165,10 +165,15 @@ with tempfile.TemporaryDirectory() as tmp:
     assert [row["has_remote_id"] for row in unknown] == [True, False, False]
     text = health()
     assert "collect" not in text and "has_remote_id=true" in text and "has_remote_id=false" in text
+    codex_advice = "Honor Codex refusals"
+    gemini_advice = "original Gemini session"
+    # Both providers can accept receipts without either specific failure being known.
+    record(13, "unknown", 1, provider="gemini")
     record(5, "unknown", 5, provider="codex-agent", remote_id="canary")
     mixed = json.loads(health("--json"))
-    assert "codex-agent" in mixed["hint"] and "stratopass collect" in mixed["hint"]
+    assert all(word in mixed["hint"] for word in ("codex-agent", "gemini", "stratopass collect"))
     assert "ssh" not in mixed["hint"] and "claude" not in mixed["hint"]
+    assert codex_advice not in mixed["hint"] and gemini_advice not in mixed["hint"]
     assert mixed["recent_failures"][-1]["has_remote_id"] is True
 
     # Only the fixed Codex decline message is safe to classify. Never echo provider prose.
@@ -181,6 +186,7 @@ with tempfile.TemporaryDirectory() as tmp:
     raw = health("--json")
     recovery = json.loads(raw)
     assert recovery["reason_counts"] == {"provider_declined": 1, "remote_precondition_failed": 0}, recovery
+    assert codex_advice in recovery["hint"] and gemini_advice not in recovery["hint"]
     reasons = [row for row in recovery["recent_failures"] if "reason" in row]
     assert len(reasons) == 1 and reasons[0]["id"] == f"{6:016x}"
     assert reasons[0]["kind"] == "unknown" and reasons[0]["reason"] == "provider_declined"
@@ -234,7 +240,6 @@ with tempfile.TemporaryDirectory() as tmp:
     precondition = ("Gemini remote terminal failed a precondition. Check the original session "
                     "and workspace before retrying")
     diagnostic = "sending command to remote terminal: failed_precondition: canary"
-    record(1, "unknown", 1, provider="codex-agent", message=declined, exit=None)
     record(2, "failed", 2, provider="codex-agent", exit=125)
     record(3, "unknown", 3, provider="gemini", message=precondition, exit=None,
            remote_id="canary-session", app="canary-app", diagnostic=diagnostic)
@@ -245,15 +250,20 @@ with tempfile.TemporaryDirectory() as tmp:
     record(8, "unknown", 8, provider="gemini", message=diagnostic)
     record(9, "unknown", 9, provider="gemini", message=precondition[:-1])
     record(10, "failed", 10, exit=1)
-    record(11, "unknown", 3600, provider="codex-agent", message=declined)
+    # Neither a program exit of 125 nor an old refusal warrants Codex advice.
     record(12, "unknown", 90000, provider="codex-agent", message=declined)
+    hint = json.loads(health("--json"))["hint"]
+    assert gemini_advice in hint and codex_advice not in hint
+
+    record(1, "unknown", 1, provider="codex-agent", message=declined, exit=None)
+    record(11, "unknown", 3600, provider="codex-agent", message=declined)
     record(13, "unknown", 3601, provider="gemini", message=precondition)
     record(14, "unknown", 3602, provider="gemini", message=precondition + " canary")
     record(15, "unknown", 90000, provider="gemini", message=precondition)
     raw, text = health("--json"), health()
     assert all(detail not in raw + text for detail in (declined, "Gemini remote terminal", "failed_precondition"))
     history = json.loads(raw)
-    assert "Honor Codex refusals" in history["hint"] and "original Gemini session" in history["hint"]
+    assert codex_advice in history["hint"] and gemini_advice in history["hint"]
     assert history["reason_counts"] == {"provider_declined": 2, "remote_precondition_failed": 2}, history
     check_brief(history, "--brief")
     agent = history["providers"]["codex-agent"]

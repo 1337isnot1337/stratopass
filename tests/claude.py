@@ -64,6 +64,10 @@ if os.environ.get("VERIFY_GUARD"):
     receipt = subprocess.check_output(cmd, env=cloud, timeout=4)
     Path(os.environ["CALLS"]).with_name("receipt").write_bytes(receipt)
 print(os.environ["ACK"])
+if "PAD_ACK" in os.environ:
+    print("x" * 65536, flush=True)
+    Path(os.environ["PAD_ACK"]).touch()
+sys.exit(int(os.environ["SUBMIT_EXIT"]))
 '''
 
 
@@ -74,7 +78,7 @@ def receipt_digest(row):
 
 
 def check(ack, state, session=None, *, missing_git=False, method="claude.ai", logged_in=True,
-          large=False, ambiguous=False):
+          large=False, ambiguous=False, submit_exit=0, pad_ack=False):
     with tempfile.TemporaryDirectory() as path:
         root = Path(path)
         tools = root / "bin"
@@ -116,6 +120,9 @@ def check(ack, state, session=None, *, missing_git=False, method="claude.ai", lo
             # This would exceed the per-argument Linux execve limit on 4 KiB pages.
             (root / "large.sh").write_text("#" + "x" * 180000 + "\necho 'a $b'\n")
             args = ["--script", "large.sh"]
+        env["SUBMIT_EXIT"] = str(submit_exit)
+        if pad_ack:
+            env["PAD_ACK"] = str(root / "ack-written")
         if session:
             env["VERIFY_GUARD"] = "1"
         result = cli("run", "--provider", "claude", *args)
@@ -158,6 +165,9 @@ def check(ack, state, session=None, *, missing_git=False, method="claude.ai", lo
             assert calls.read_text().splitlines() == [workspace]
         else:
             assert "remote_id" not in job and "url" not in job
+        if pad_ack:
+            assert (root / "ack-written").exists()
+            assert ack.rsplit("/", 1)[-1] not in listing.stdout + result.stderr
         assert "untrusted-query" not in listing.stdout + result.stderr
 
 
@@ -170,3 +180,9 @@ check("Session ID: session_ABCDEFGH\nhttps://claude.ai/code/cse_abcdefgh", "unkn
 check("Session ID: session_ABCDEFGH", "awaiting_receipt", "session_ABCDEFGH", ambiguous=True)
 check("Session ID: cse_0123456789abcdef\nView: https://claude.ai/code/cse_0123456789abcdef?untrusted-query",
       "awaiting_receipt", "cse_0123456789abcdef", large=True)
+# The command may have reached the cloud before the CLI failed.
+check("https://claude.ai/code/cse_0123456789abcdef", "unknown", "cse_0123456789abcdef", submit_exit=1)
+# The same valid prefix is insufficient when the rest of the acknowledgement was truncated.
+check("https://claude.ai/code/cse_0123456789abcdef", "unknown", submit_exit=1, pad_ack=True)
+check("Session ID: session_0123456789abcdef\nhttps://claude.ai/code/cse_0123456789abcdef",
+      "unknown", submit_exit=1)

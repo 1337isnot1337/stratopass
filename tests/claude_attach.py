@@ -58,6 +58,8 @@ if tool == "claude":
         assert row["exit"] == 23 and row["h"] == receipt_digest(row)
         receipt.write_bytes(data)
         print("Session ID:", session)
+        if mode == "failed-submit":
+            sys.exit(1)  # A session and valid receipt exist despite the CLI failure.
     sys.exit()
 
 assert tool == "tmux" and args[:4] == ["-u", "-f", "/dev/null", "-S"]
@@ -147,10 +149,12 @@ def check(mode):
             assert "h" not in shown and {"stdout_sha256", "stderr_sha256"} <= shown.keys()
         manual = mode not in ("valid", "echo", "wrapped-help", "wrapped-id", "escaped-id", "legacy-receipt")
         if manual:
-            assert job["state"] == "awaiting_receipt" and job["exit"] is None, (mode, job)
+            state = "unknown" if mode == "failed-submit" else "awaiting_receipt"
+            assert job["state"] == state and job["exit"] is None, (mode, job)
             assert result.returncode == 125 and not result.stdout and err not in result.stderr, (mode, result)
-            recovery = f"collect {job['id']} -"
-            assert recovery in job["message"] and recovery.encode() in result.stderr, (mode, job)
+            if mode != "failed-submit":
+                recovery = f"collect {job['id']} -"
+                assert recovery in job["message"] and recovery.encode() in result.stderr, (mode, job)
             assert job["url"].encode() in result.stderr, (mode, result)
             # Distinguish the fallback paths without pinning the full diagnostic.
             hint = {"legacy-help": "support", "unsupported": "interaction", "login": "interaction",
@@ -162,6 +166,7 @@ def check(mode):
                 original = json.loads((root / "receipt").read_bytes())
                 shown = json.loads((root / "captured").read_bytes())
                 assert shown.pop("h") != original.pop("h") and shown == original
+            if mode in ("bad-digest", "failed-submit"):
                 directory = root / "state" / "jobs" / job["id"]
                 for name in ("stdout", "stderr", "receipt.json"):
                     assert not (directory / name).exists(), name
@@ -181,9 +186,10 @@ def check(mode):
 
         calls = [json.loads(line) for line in (root / "trace").read_text().splitlines()]
         claude = [c[1:] for c in calls if c[0] == "claude"]
-        assert ["--help"] in claude and sum("--cloud" in c for c in claude) == 1, claude
+        assert sum("--cloud" in c for c in claude) == 1, mode
+        assert (["--help"] in claude) == (mode != "failed-submit"), mode
         tmux = [c[1:] for c in calls if c[0] == "tmux"]
-        if mode in ("legacy-help", "unrelated-help", "no-tmux"):
+        if mode in ("legacy-help", "unrelated-help", "no-tmux", "failed-submit"):
             assert not tmux, tmux
             return
         assert (root / "started").exists() and (root / "captured").exists(), (mode, tmux)
@@ -197,5 +203,5 @@ def check(mode):
 
 for case in ("valid", "wrapped-id", "escaped-id", "wrapped-help", "echo", "legacy-receipt", "conflict",
              "truncated-echo", "legacy-help", "unsupported", "wrong-id", "bad-digest", "disconnected",
-             "login", "unrelated-help", "no-tmux"):
+             "login", "unrelated-help", "no-tmux", "failed-submit"):
     check(case)
