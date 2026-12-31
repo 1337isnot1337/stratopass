@@ -1,12 +1,14 @@
-"""Compare v0.2.0 and candidate list output offline on Linux.
+"""Compare baseline and candidate list output offline on Linux.
 
 Check both full listings and the candidate's ten newest rows byte for byte.
 Discard one warmup per command, then rotate the order over three rounds.
 GNU time measures CLI peak RSS. Deltas subtract the baseline's full-list peak.
 Wall time, user plus system CPU time and logical read bytes (rchar) cover
 both the CLI and its GNU time launcher.
-Report null if procfs does not expose rchar. Only correctness and the
-strictly greater than 99% stdout reduction are pass/fail criteria.
+Report null if procfs does not expose rchar. Require exact output and more
+than 99% fewer bytes for the limited listing. With --large, use a baseline
+that buffers the full JSON (e.g. v0.3.1). Require at least 8 MiB lower median
+peak RSS for the same full listing with 4 KiB diagnostics on every job.
 """
 
 import argparse
@@ -21,13 +23,15 @@ import time
 JOBS = 5000
 LIMIT = 10
 SAMPLES = 3
+MESSAGE_BYTES = 4096
+MIN_SAVINGS_KIB = 8192
 
 
 class HistoryError(Exception):
     """Benchmark checks whose messages are safe to display."""
 
 
-def seed(root):
+def seed(root, large=False):
     jobs = root / "jobs"
     jobs.mkdir(mode=0o700)
     records = []
@@ -38,6 +42,8 @@ def seed(root):
         created = 1_700_000_000_000 + (i * 7919) % JOBS
         row = dict(id=directory.name, provider="local", state="done", exit=0,
                    created_ms=created, started_ms=created + 1, finished_ms=created + 2)
+        if large:
+            row.update(state="failed", exit=1, message=directory.name.ljust(MESSAGE_BYTES, "x"))
         (directory / "meta.json").write_text(json.dumps(row), encoding="utf-8")
         records.append(row)
     return sorted(records, key=lambda row: row["created_ms"], reverse=True)
@@ -83,20 +89,23 @@ def measure(args, env, expected):
         return wall_ms, (usage.ru_utime + usage.ru_stime) * 1000, int(metrics.read_text()), len(output), reads
 
 
-def summarize(samples):
+def summarize(samples, large=False):
     wall, cpu, rss, sizes, reads = zip(*samples)
     if len(set(sizes)) != 1:
         raise HistoryError("list output size varied across identical requests")
-    return dict(median_wall_ms=round(median(wall), 3),
-                median_cli_and_launcher_cpu_ms=round(median(cpu), 3),
-                peak_rss_kib=max(rss), output_bytes=sizes[0],
-                median_cli_and_launcher_rchar_bytes=median(reads) if None not in reads else None)
+    result = dict(median_wall_ms=round(median(wall), 3),
+                  median_cli_and_launcher_cpu_ms=round(median(cpu), 3),
+                  peak_rss_kib=max(rss), output_bytes=sizes[0],
+                  median_cli_and_launcher_rchar_bytes=median(reads) if None not in reads else None)
+    if large:
+        result["median_peak_rss_kib"] = median(rss)
+    return result
 
 
-def compare(baseline, candidate):
+def compare(baseline, candidate, large=False):
     with tempfile.TemporaryDirectory() as tmp:
         env = {"HOME": tmp, "STRATO_STATE": tmp, "PATH": os.defpath}
-        history = seed(Path(tmp))
+        history = seed(Path(tmp), large)
         full_json = listing(history)
         cases = [
             ("baseline_unbounded", [baseline, "list", "--json"], full_json),
@@ -111,7 +120,7 @@ def compare(baseline, candidate):
                     samples[name].append(result)
             cases = cases[1:] + cases[:1]
 
-    report = {name: summarize(runs) for name, runs in samples.items()}
+    report = {name: summarize(runs, large) for name, runs in samples.items()}
     baseline_peak = report["baseline_unbounded"]["peak_rss_kib"]
     report["peak_rss_delta_kib"] = {
         "candidate_full": report["candidate_unbounded"]["peak_rss_kib"] - baseline_peak,
@@ -122,22 +131,30 @@ def compare(baseline, candidate):
     report.update(jobs=JOBS, limit=LIMIT, samples=SAMPLES,
                   output_reduction_pct=round(100 * (full - limited) / full, 4),
                   passed=100 * limited < full)
+    if large:
+        # The diagnostics alone occupy 19.5 MiB. Allow for allocator and runner variation.
+        saved = (report["baseline_unbounded"]["median_peak_rss_kib"] -
+                 report["candidate_unbounded"]["median_peak_rss_kib"])
+        report.update(message_bytes_per_job=MESSAGE_BYTES, full_median_peak_rss_saved_kib=saved,
+                      minimum_savings_kib=MIN_SAVINGS_KIB, passed=report["passed"] and saved >= MIN_SAVINGS_KIB)
     return report
 
 
 class BenchmarkParser(argparse.ArgumentParser):
     def error(self, message):
         # argparse normally echoes unexpected arguments, including private paths.
-        self.exit(2, "Expected history.py BASELINE CANDIDATE\n")
+        self.exit(2, "Expected history.py BASELINE CANDIDATE [--large]\n")
 
 
 if __name__ == "__main__":
     parser = BenchmarkParser(prog="history.py", description=__doc__)
     parser.add_argument("baseline", type=Path)
     parser.add_argument("candidate", type=Path)
+    parser.add_argument("--large", action="store_true", help="check full-list memory with 4 KiB diagnostics")
     args = parser.parse_args()
     try:
-        report = compare(str(args.baseline.resolve(strict=True)), str(args.candidate.resolve(strict=True)))
+        report = compare(str(args.baseline.resolve(strict=True)), str(args.candidate.resolve(strict=True)),
+                         large=args.large)
         print(json.dumps(report, separators=(",", ":")))
     except KeyboardInterrupt:
         raise SystemExit(130) from None

@@ -65,7 +65,7 @@ jobs:
         if: matrix.target != 'sanitizers'
         run: |
           python3 benchmarks/verify.py build/stratopass --provider local --extended
-          python3 benchmarks/verify.py build/stratopass --provider local --case stdin-script
+          python3 benchmarks/verify.py build/stratopass --provider local --case stdin-script --case stdin-python
       - name: Package and verify
         if: matrix.target != 'sanitizers'
         env:
@@ -183,6 +183,7 @@ jobs:
             python3 "benchmarks/$bench.py" "$RUNNER_TEMP/previous/bin/stratopass" "$PWD/stage/bin/stratopass"
           done
           python3 benchmarks/transfer.py "$RUNNER_TEMP/previous/bin/stratopass" "$PWD/stage/bin/stratopass" --account
+          python3 benchmarks/history.py "$RUNNER_TEMP/previous/bin/stratopass" "$PWD/stage/bin/stratopass" --large
           python3 benchmarks/receipt_size.py
           python3 benchmarks/accounts.py --pinned-fixture "$PWD/stage/bin/stratopass"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
