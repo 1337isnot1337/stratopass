@@ -14,14 +14,20 @@ $arch = switch ([Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToS
     default { throw 'Windows x64 or ARM64 is required' }
 }
 
-$version = '0.3.1'
+$version = '0.3.2'
 $archive = "stratopass-windows-$arch.zip"
 # SHA-256 of bin/stratopass.exe in the official v0.2.0 Windows x64 zip.
 $previous = '820ac9f4f64f79d5c2a0dffbb6c3072f50703eaa49ac9c5e954ce3be6739fd6a'
-# Official v0.3.0 executable hashes, including native ARM64.
-$previous030 = @{
-    'x86_64' = '8a28fc058e34fcbcc426a8e76727d420e1768272012bffa0343a92a2042dc77c'
-    'arm64' = '26d8b399df6c4da6f1fe7ed1910df1f2ede596bd653b5e6695de01917596c9d0'
+# Native executable hashes from v0.3.0 and v0.3.1 in release order.
+$native = @{
+    'x86_64' = @(
+        '8a28fc058e34fcbcc426a8e76727d420e1768272012bffa0343a92a2042dc77c',
+        '0c99d2b710a21bd475e73b52f2b6c43c230e1af108019ebeaed1b1d49747cea5'
+    )
+    'arm64' = @(
+        '26d8b399df6c4da6f1fe7ed1910df1f2ede596bd653b5e6695de01917596c9d0',
+        '6d1fba440dcc053fc7a2c6361b7795dd618bb4c2e466c273c4f00497388129b0'
+    )
 }
 $base = "https://github.com/1337isnot1337/stratopass/releases/download/v$version"
 if (-not $Prefix) { $Prefix = Join-Path $env:LOCALAPPDATA 'StratoPass' }
@@ -132,7 +138,7 @@ try {
     if ([IO.File]::Exists($dest)) {
         $current = (Get-FileHash -LiteralPath $dest -Algorithm SHA256).Hash
         if ($current -ne $incoming) {
-            if ($current -ne $previous -and $current -ne $previous030[$arch]) { throw "Refusing to replace $dest" }
+            if ($current -ne $previous -and $current -notin $native[$arch]) { throw "Refusing to replace $dest" }
             Assert-StratoPassInstallPaths
             try { [IO.File]::Replace($exe, $dest, [NullString]::Value) }
             catch [IO.IOException] { throw "Cannot upgrade $dest. $($_.Exception.Message)" }

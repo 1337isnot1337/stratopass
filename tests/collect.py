@@ -37,23 +37,31 @@ def check(provider, state, code, *, stdin):
             assert result.returncode == expected, result
             return result
 
-        def collect(payload, expected):
-            data = (json.dumps(payload) + "\n").encode()
+        def collect(payload, expected, *, size=0):
+            data = (json.dumps(payload) + "\n").encode().ljust(size, b" ")
             if stdin:
                 return cli("collect", "-", "--json", expected=expected, data=data)
             path = root / "manual receipt.json"
             path.write_bytes(data)
             return cli("collect", path, "--json", expected=expected)
 
+        def reject(payload, *, size=0):
+            collect(payload, 125, size=size)
+            assert json.loads(cli("status", "--json").stdout) == initial
+            for name in ("stdout", "stderr", "receipt.json"):
+                assert not (job / name).exists(), name
+
         out, err = b"\x00ok\xff", b"E\x00\n"
         valid = receipt(code, out, err)
-        # A bad second digest must leave the first stream and job state untouched.
-        collect(dict(valid, stderr_sha256="0" * 64), 125)
-        assert json.loads(cli("status", "--json").stdout) == initial
-        for name in ("stdout", "stderr", "receipt.json"):
-            assert not (job / name).exists(), name
+        limit = 4 * 1024 * 1024
+        if stdin:
+            # Truncating this input at the limit would leave a valid receipt.
+            reject(valid, size=limit + 1)
+        reject(dict(valid, stderr_sha256="0" * 64))
+        # The digest matches, but dropping a byte requires a full four-byte tail.
+        reject(dict(valid, stderr_dropped=1))
 
-        accepted = json.loads(collect(valid, code).stdout)
+        accepted = json.loads(collect(valid, code, size=limit if stdin else 0).stdout)
         assert accepted["id"] == job_id and accepted["manual"] is True, accepted
         assert accepted["state"] == ("failed" if code else "done") and accepted["exit"] == code
         assert accepted["stdout_dropped"] == 3 and accepted["stderr_dropped"] == 0

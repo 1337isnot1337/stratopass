@@ -1,10 +1,10 @@
-# StratoPass 0.3.1 agent setup
+# StratoPass 0.3.2 agent setup
 
 Report the version, remote test result and missing steps. Preserve user settings and files. Never guess hosts, sign in automatically, copy credentials or accept trust prompts. Get explicit approval before incurring charges.
 
 ## Check first
 
-Check PATH and the default location for a trusted binary. If `stratopass --version` prints `stratopass 0.3.1`, skip installation. Use the verified path throughout.
+Check PATH and the default location for a trusted binary. If `stratopass --version` prints `stratopass 0.3.2`, skip installation. Use the verified path throughout.
 
 - Unix uses `$HOME/.local/bin/stratopass`.
 - PowerShell uses `& "$env:LOCALAPPDATA\StratoPass\bin\stratopass.exe"`.
@@ -17,8 +17,8 @@ Linux or macOS (Bash)
 
 ```bash
 set -euo pipefail
-curl -q -fsSL --proto '=https' --proto-redir '=https' -o install.sh https://raw.githubusercontent.com/1337isnot1337/stratopass/v0.3.1/scripts/install.sh
-expected=4ed19b61f18b4f579195ab790bd50e73bdcd972bcf596471940e091b4ae418ca
+curl -q -fsSL --proto '=https' --proto-redir '=https' -o install.sh https://raw.githubusercontent.com/1337isnot1337/stratopass/v0.3.2/scripts/install.sh
+expected=d503e4765e3eae64a960fdf200e883aeb9006df0344e932f0d3ada81412e7038
 if command -v sha256sum >/dev/null; then actual=$(sha256sum < install.sh); else actual=$(shasum -a 256 < install.sh); fi
 [[ ${actual%% *} == "$expected" ]] || exit 1
 bash install.sh
@@ -28,8 +28,8 @@ Windows (check for PowerShell 7 with `Get-Command pwsh` first)
 
 ```powershell
 $ErrorActionPreference = 'Stop'
-Invoke-WebRequest -Uri 'https://raw.githubusercontent.com/1337isnot1337/stratopass/v0.3.1/scripts/install.ps1' -OutFile install.ps1
-$expected = 'f86454715ae1f90a3ade879a1c4ef9e466aa656d69650d5175a30c81c930efaa'
+Invoke-WebRequest -Uri 'https://raw.githubusercontent.com/1337isnot1337/stratopass/v0.3.2/scripts/install.ps1' -OutFile install.ps1
+$expected = 'd49ebc08fdaae6a16ef91e5acd2cdc4b96ac856d3e51bcf3fc246a599e1fba46'
 if ((Get-FileHash -Algorithm SHA256 .\install.ps1).Hash -ne $expected) { throw 'Installer checksum mismatch' }
 & .\install.ps1
 ```
@@ -65,4 +65,4 @@ Use `--provider colab-ssh -w SESSION` for existing sessions. Allocating a Colab 
 
 Use `codex-agent` or `claude` only for requested model calls. Claude requires Git, sign-in and cloud uploads. Automatic collection requires tmux and session attachment on Linux or macOS. For `awaiting_receipt` or an `unknown` job with a matching receipt, import the session's final JSON with `stratopass collect JOB_ID receipt.json` using the original local ID.
 
-For builds, providers, transfers and batches see https://github.com/1337isnot1337/stratopass/blob/v0.3.1/docs/reference.md
+For builds, providers, transfers and batches see https://github.com/1337isnot1337/stratopass/blob/v0.3.2/docs/reference.md

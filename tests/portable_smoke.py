@@ -19,15 +19,16 @@ with tempfile.TemporaryDirectory(prefix="stratopass smoke ") as tmp:
     env.update(HOME=str(root), USERPROFILE=str(root), APPDATA=str(root), LOCALAPPDATA=str(root),
                STRATO_STATE=str(root / "job state"), STRATO_CONFIG=str(root / "config.json"))
 
-    def invoke(*args, code=0):
-        result = subprocess.run([cli, *args], cwd=root, env=env, stdin=subprocess.DEVNULL,
-                                capture_output=True, timeout=15)
+    def invoke(*args, code=0, stdin=subprocess.DEVNULL):
+        source = {"input": stdin} if isinstance(stdin, bytes) else {"stdin": stdin}
+        result = subprocess.run([cli, *args], cwd=root, env=env, capture_output=True,
+                                timeout=15, **source)
         if result.returncode != code:
             raise AssertionError(f"Expected exit {code}, got {result!r}")
         return result.stdout, result.stderr
 
-    def metadata(*args):
-        out, err = invoke(*args)
+    def metadata(*args, stdin=subprocess.DEVNULL):
+        out, err = invoke(*args, stdin=stdin)
         if err:
             raise AssertionError(f"Unexpected stderr for {args!r}: {err!r}")
         return json.loads(out)
@@ -36,6 +37,22 @@ with tempfile.TemporaryDirectory(prefix="stratopass smoke ") as tmp:
     assert local["installed"] is True and local["workspace_required"] is False, local
     out, err = invoke("run", "--provider", "local", "--", code=125)
     assert not out and err, (out, err)
+
+    script = ["--provider", "local", "--dry-run", "--json", "--script"]
+    plan = metadata("run", *script, "-", "--", "two words", stdin=b'printf "%s" "$1" | cat\n')
+    assert plan["script"] is True and (plan["state"], plan["argc"]) == ("planned", 1), plan
+    limit = 1024 * 1024
+    plan = metadata("submit", *script, "-", stdin=b"#" * limit)
+    assert plan["script"] is True and plan["state"] == "planned", plan
+
+    # "-" always reads stdin. "./-" opens the file and leaves stdin untouched.
+    (root / "-").write_bytes(b"exit 0\n")
+    for body in (b"", b"exit 0\r\n#\x1a\x00tail", b"#" * (limit + 1)):
+        out, err = invoke("run", *script, "-", stdin=body, code=125)
+        assert not out and err, (out, err)
+    with (root / "-").open("rb") as source:
+        plan = metadata("run", *script, "./-", stdin=source)
+        assert plan["script"] is True and source.tell() == 0, plan
 
     # Include bare LF, CRLF, Ctrl-Z and bytes after NUL to catch text-mode I/O and truncation.
     streams = (b"out\r\n\x00after\x1a\xff\n", b"err\n\x1b[31m\x00tail\r\n\x80")

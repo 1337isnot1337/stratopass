@@ -22,14 +22,14 @@ with tempfile.TemporaryDirectory(prefix="stratopass ssh ") as tmp:
     shutil.copyfile(fixture, fake)
     config = root / "profiles.json"
     profiles = {name: dict(provider="ssh", workspace=name + ".invalid", bin=str(fake),
-                           cwd="/work/Team's Folder", timeout=17) for name in cases}
+                           cwd="/work/Team's Folder", timeout=17) for name in (*cases, "script")}
     config.write_text(json.dumps({"profiles": profiles}), encoding="utf-8")
     # An accidental fallback to a bare ssh.exe must fail before any connection.
     env = dict(SYSTEMROOT=os.environ["SYSTEMROOT"], PATH=tmp, HOME=tmp, USERPROFILE=tmp,
                STRATO_STATE=str(root / "job state 雪"), STRATO_CONFIG=str(config))
 
-    def invoke(*args, code=0):
-        result = subprocess.run([cli, *args], cwd=root, env=env, stdin=subprocess.DEVNULL,
+    def invoke(*args, code=0, data=b""):
+        result = subprocess.run([cli, *args], cwd=root, env=env, input=data,
                                 capture_output=True, timeout=10)
         assert result.returncode == code, result
         return result.stdout, result.stderr
@@ -49,3 +49,12 @@ with tempfile.TemporaryDirectory(prefix="stratopass ssh ") as tmp:
         assert invoke("logs", job["id"]) == streams, job
         if code is not None:
             assert invoke("result", job["id"], code=code) == streams, job
+
+    # Feed the original bytes through the Windows parent, detached worker and SSH.
+    script = b"# Ctrl-Z \x1a after\r\n" + b"# input\r\n" * 2048 + b"exit 23\n"
+    out, err = invoke("submit", "--json", "--profile", "script", "--script", "-",
+                      "--", "two words", data=script)
+    job = json.loads(out)
+    assert not err and job["script"] is True
+    assert invoke("wait", job["id"], code=23) == (script, b"")
+    assert not (Path(env["STRATO_STATE"]) / "jobs" / job["id"] / "script").exists()

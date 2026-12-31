@@ -112,7 +112,7 @@ IdleTitle idle_conversation(const Terminal &terminal) {
 // The command is fixed. Neither the job nor user input enters this script.
 std::string title_settings() {
     constexpr auto command =
-        R"(python3 -I -S -c 'import json,sys;d=json.load(sys.stdin);print("stratopass",d.get("agent_state") if not d.get("pending_input_count") else "busy",d.get("conversation_id"))')";
+        R"(python3 -I -S -c 'import json,sys;d=json.load(sys.stdin);print("stratopass",d.get("agent_state") if not d.get("pending_input_count") else "busy",d.get("conversation_id") or "")')";
     return json{{"title", {{"type", "command"}, {"enabled", true}, {"command", command}}}}.dump();
 }
 

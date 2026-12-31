@@ -11,7 +11,7 @@ import tempfile
 cli = Path(sys.argv[1]).resolve()
 
 
-def check(argv, code, state, *, options=(), script=None, stdout=b"", stderr=b""):
+def check(argv, code, state, *, options=(), script=None, stdin=None, stdout=b"", stderr=b""):
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
         store = root / "state"
@@ -23,7 +23,7 @@ def check(argv, code, state, *, options=(), script=None, stdout=b"", stderr=b"")
             args.extend(["--script", "my script", "--cwd", "work dir"])
 
         result = subprocess.run([*args, "--", *argv], cwd=root, env=env,
-                                capture_output=True, timeout=10)
+                                input=stdin, capture_output=True, timeout=10)
         assert result.returncode == code, result
         listing = subprocess.run([cli, "list", "--json"], cwd=root, env=env,
                                  capture_output=True, check=True, timeout=5)
@@ -48,6 +48,11 @@ check(["", "a b", "$HOME"], 0, "done", script=r"""
 printf '<%s>' "$@"
 printf '%s' "${PWD##*/}" >&2
 """, stdout=b"<><a b><$HOME>", stderr=b"work dir")
+
+# The CLI consumes the pipe. The script's first command must see EOF.
+check(["two words", "", "$HOME"], 0, "done", options=["--script", "-"],
+      stdin='cat\nprintf "café\r\n"\nprintf "<%s>" "$@"\n'.encode(),
+      stdout="café\r\n<two words><><$HOME>".encode())
 
 check(["/bin/sleep", "5"], 124, "failed", options=["--timeout", "1"])
 

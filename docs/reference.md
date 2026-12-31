@@ -151,12 +151,13 @@ The experimental `-w new` option requires a client that supplies a remote UUID b
 ## Job health and retention
 
 ```sh
+stratopass health --brief
 stratopass health --since 86400 --json
 stratopass list --limit 10 --json
 stratopass prune --older-than 604800
 ```
 
-Health reads local job metadata for the last day by default. It groups outcomes by provider and alias and lists up to ten recent problems. Exit 124 is a possible timeout. A program can also return that code itself. Inspect `status ID --json` before taking action on an unverified result. Health sends no telemetry and starts no jobs.
+Health reads local job metadata for the last day by default. Use `--brief` for a single line of totals. The full report groups outcomes by provider and alias and lists up to ten recent problems. Exit 124 is a possible timeout. A program can also return that code itself. Inspect `status ID --json` before taking action on an unverified result. Health sends no telemetry and starts no jobs.
 
 The limited list keeps only the newest requested records in memory. It still checks every local job. Pruning previews how many bytes old successful logs occupy. Add `--apply` to remove those output files. Metadata, failures and unconfirmed jobs remain. A pruned job keeps its original exit in JSON and reports unavailable output on text replay.
 
@@ -164,7 +165,20 @@ The limited list keeps only the newest requested records in memory. It still che
 
 SSH and local jobs spool full output by default. With SSH or Codex SSH, add `--capture N` to retain the last 0 to 1,048,576 bytes of each stream on the VM before transfer. Earlier bytes are discarded. This option uses Python 3 on the VM and cannot be combined with `--tail`. Other remote adapters already use a Python 3 wrapper. Codex agent requests show UTF-8 arguments and shell scripts as quoted text for inspection. Repetitive inputs may cost more tokens. Other Python adapters use zlib for long arguments and scripts when it saves space. Use `status JOB_ID --json` to check `stdout_dropped` and `stderr_dropped` before relying on complete logs. The wrapper returns a receipt with the job ID, exit status, two Base64 streams, SHA-256 digests of the retained bytes and counts of the bytes omitted from the start of each stream. The default per-stream tail is 512 bytes for agent requests and 4,096 for other receipts. `--tail 0` keeps the status and byte counts. Both hashes then cover empty strings. Checksums detect transcription errors. A remote endpoint or agent can fabricate a receipt, so independently verify consequential results.
 
-Pass `--script FILE` to send a shell script, up to 1 MiB before transport-specific limits. Dock needs an encoded request under 112 KiB. Gemini needs a shell command under 128 KiB after encoding. The script runs with `/bin/sh`. Ordinary program arguments refer to files already on the target. To move one regular file up to 16 MiB on an SSH workspace, use a new destination name. Transfers require Python 3 and hard-link support, verify the SHA-256 digest, and refuse to overwrite a destination.
+Use `--script FILE` to send a shell script. With `run` or `submit`, pass `--script -` to read it from stdin. For example, in Bash you can pass the build directory as a literal argument.
+
+```sh
+stratopass run -w my-codex --script - -- build <<'SH'
+set -eu
+cmake -S . -B "$1"
+cmake --build "$1"
+ctest --test-dir "$1" --output-on-failure
+SH
+```
+
+StratoPass reads the script before submission, including for dry runs. Stdin must contain a nonempty script with no NUL bytes. Use a file for batch jobs and `./-` for a file named `-`. On Windows, a file preserves the original bytes across shells that re-encode text pipelines.
+
+Scripts can be up to 1 MiB before transport-specific limits. Dock accepts up to 96 KiB and needs an encoded request under 112 KiB. Gemini needs a shell command under 128 KiB after encoding. The script runs with `/bin/sh`. Ordinary program arguments refer to files already on the target. To move one regular file up to 16 MiB on an SSH workspace, use a new destination name. Transfers require Python 3 and hard-link support, verify the SHA-256 digest, and refuse to overwrite a destination.
 
 ```sh
 stratopass push -w my-codex inputs.csv inputs.csv

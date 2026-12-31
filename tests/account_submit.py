@@ -1,4 +1,4 @@
-"""Disable a submitted POSIX job's account while its quota probe is in flight."""
+"""Offline POSIX account submission, quota rechecks and detached script delivery."""
 import json
 from pathlib import Path
 import socket
@@ -41,9 +41,13 @@ with tempfile.TemporaryDirectory(dir="/tmp") as tmp, socket.socket(socket.AF_UNI
     env = dict(HOME=tmp, PATH=tmp, STRATO_STATE=str(root / "state"),
                STRATO_ACCOUNTS=str(root / "accounts.json"), STRATO_CONFIG=str(root / "config.json"))
 
-    def invoke(*args, code=0):
-        result = subprocess.run([cli, *args], cwd=root, env=env, stdin=subprocess.DEVNULL,
+    marker = b"stdin-canary-7319"
+
+    def invoke(*args, code=0, data=None):
+        result = subprocess.run([cli, *args], cwd=root, env=env, input=data,
+                                stdin=subprocess.DEVNULL if data is None else None,
                                 capture_output=True, timeout=10)
+        assert marker not in result.stdout + result.stderr
         assert result.returncode == code, result
         return result.stdout
 
@@ -73,3 +77,25 @@ with tempfile.TemporaryDirectory(dir="/tmp") as tmp, socket.socket(socket.AF_UNI
     invoke("accounts", "enable", "edge")
     submit(disable=False)
     assert (root / "dispatched").read_bytes() == b"x"
+
+    # The detached worker has no caller stdin. SSH must receive the original bytes.
+    invoke("accounts", "quota", "off")
+    script = b"# " + marker + b"\nprintf 'stdin-ok\\n'\nexit 23\n"
+    ssh.write_text(f'''#!/usr/bin/env python3
+import sys
+
+assert sys.argv[-2] == "my-host"
+assert all({marker.decode()!r} not in arg for arg in sys.argv)
+assert sys.stdin.buffer.read() == {script!r}
+print("stdin-ok")
+sys.exit(23)
+''')
+    job = json.loads(invoke("submit", "--account", "edge", "--json", "--script", "-", data=script))
+    assert job["state"] == "queued" and job["script"] is True, job
+    assert invoke("wait", job["id"], code=23) == b"stdin-ok\n"
+    status = json.loads(invoke("status", job["id"], "--json"))
+    assert (status["account"], status["provider"], status["state"], status["exit"]) == (
+        "edge", "ssh", "failed", 23), status
+    directory = root / "state" / "jobs" / job["id"]
+    assert not (directory / "script").exists()
+    assert all(marker not in path.read_bytes() for path in directory.iterdir() if path.is_file())

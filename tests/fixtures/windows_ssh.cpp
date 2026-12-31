@@ -20,6 +20,19 @@ int main(int argc, char **argv) {
         if (std::find(argv + 1, end, option) == end) return 82;
 
     const std::string_view host = argv[argc - 2], command = argv[argc - 1];
+    if (host == "script.invalid") {
+        if (!command.starts_with("exec '/bin/sh' '-c' ") ||
+            !command.ends_with(" '/bin/sh' '-s' '--' 'two words'"))
+            return 87;
+        char bytes[4096];
+        DWORD count = 0;
+        for (;;) {
+            if (!::ReadFile(::GetStdHandle(STD_INPUT_HANDLE), bytes, sizeof(bytes), &count, nullptr))
+                return ::GetLastError() == ERROR_BROKEN_PIPE ? 23 : 88;
+            if (!count) return 23;
+            if (!emit(STD_OUTPUT_HANDLE, std::string_view(bytes, count))) return 89;
+        }
+    }
     constexpr std::string_view suffix =
         R"args( 'stratopass' '/work/Team'\''s Folder' 'timeout' '-k' '5s' '--' '17s' )args"
         R"args('Probe' '' 'two words' 'a'\''b' 'a"b' 'one'\\'two' '%PATH%' '$(echo)' '--json' '--')args";

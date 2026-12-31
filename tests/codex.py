@@ -49,6 +49,11 @@ if mode == "no-ack":
 if mode != "no-thread":
     event("thread.started", thread_id=os.environ["THREAD"])
 event("turn.started")
+if mode == "declined-earlier-turn":
+    event("item.completed", item=dict(type="agent_message", phase="final_answer",
+                                      text=json.dumps(dict(error="private-reason", executed=False))))
+    event("turn.completed", usage=dict(input_tokens=11, output_tokens=5))
+    event("turn.started")
 event("item.completed", item=dict(type="command_execution", aggregated_output=receipt))
 if mode == "malformed":
     print('{"private-event":')
@@ -117,13 +122,16 @@ def check(mode, args, state, code, *, script=None, stdout=b"", stderr=b""):
                    OPENAI_API_KEY="dummy", CODEX_API_KEY="dummy", OPENAI_BASE_URL="dummy",
                    CODEX_THREAD_ID="dummy")
         options = []
-        if script is not None:
+        if mode == "stdin":
+            options = ["--script", "-"]
+        elif script is not None:
             (root / "my script").write_text(script)
             options = ["--script", "my script"]
 
-        def run(*argv):
+        def run(*argv, data=None):
             return subprocess.run([cli, *argv], env=env, cwd=root, capture_output=True,
-                                  stdin=subprocess.DEVNULL, timeout=10)
+                                  input=data, stdin=subprocess.DEVNULL if data is None else None,
+                                  timeout=10)
 
         if mode == "timeout":
             options.extend(["--timeout","1"])
@@ -155,7 +163,11 @@ def check(mode, args, state, code, *, script=None, stdout=b"", stderr=b""):
                 assert waited["exit"] == (None if state == "unknown" else code), waited
                 assert len((root / "calls").read_text().splitlines()) == 1
         else:
-            result = run("run", "--provider", "codex-agent", *options, "--", *args)
+            result = run("run", "--provider", "codex-agent", *options, "--", *args,
+                         data=script.encode() if mode == "stdin" else None)
+            if mode == "stdin":
+                assert (result.stdout, result.stderr) == (stdout, stderr), result
+                assert not list(store.rglob("script"))
         listing = run("list", "--json")
         assert listing.returncode == 0, listing
         [job] = json.loads(listing.stdout)
@@ -202,13 +214,16 @@ def check(mode, args, state, code, *, script=None, stdout=b"", stderr=b""):
 for mode in ("ambiguous", "no-ack", "no-thread", "commentary-only", "no-receipt", "corrupt",
              "failed-turn", "incomplete", "transport-error", "malformed",
              "declined", "declined-first", "declined-last", "declined-escape", "two-answers",
-             "declined-extra", "declined-duplicate"):
+             "declined-extra", "declined-duplicate", "declined-earlier-turn"):
     check(mode, ["/bin/echo", "unverified"], "unknown", 0, stdout=b"unverified\n")
 
 check("timeout", ["/bin/sleep", "5"], "failed", 124)
 check("fenced", ["/bin/echo", "ok"], "done", 0, stdout=b"ok\n")
 check("environment", ["/bin/echo", "--env", "literal"], "done", 0, stdout=b"--env literal\n")
 check("account", ["/bin/echo", "account"], "done", 0, stdout=b"account\n")
+check("stdin", ["two words", "private-arg"], "done", 0, script=r'''# private-script
+printf 'piped <%s>\n' "$1"
+''', stdout=b"piped <two words>\n")
 literal = ["", "two words", "$HOME", "$(echo expanded)", "*", "a'b", "a\nb", "--provider"]
 check("backfill", ["/usr/bin/printf", "<%s>", *literal], "done", 0,
       stdout="".join(f"<{value}>" for value in literal).encode())

@@ -1,6 +1,7 @@
 #include "sf.hpp"
 
 #include <cstdlib>
+#include <optional>
 #include <string_view>
 #include <utility>
 #ifdef _WIN32
@@ -181,7 +182,7 @@ Outcome run_codex(const Job& j, const Save& save) {
         const auto result = execute(p);
         // Even a failed transport may have returned a usable thread identifier.
         std::string_view events = result.out;
-        std::string message;
+        std::optional<std::string> answer;
         bool have_thread = false, complete = false;
         while (!events.empty()) {
             // A single event can contain both Base64 tails. Parse directly from the capture.
@@ -191,6 +192,14 @@ Outcome run_codex(const Job& j, const Save& save) {
             if (line.find_first_not_of(" \t\r") == line.npos) continue;
             auto event = json::parse(line.begin(), line.end());
             const auto& type = event.at("type").get_ref<const std::string&>();
+            // Tool-only turns can precede the answer. A later turn must never
+            // erase an earlier final answer, including a decline or empty text.
+            if (type == "turn.started") {
+                if (answer)
+                    return {"unknown", {}, "Codex started another turn after a final answer"};
+                complete = false;
+                continue;
+            }
             if (type == "error" || type == "turn.failed" || complete)
                 return {"unknown", {}, "Codex returned a failed or ambiguous turn"};
             if (type == "thread.started") {
@@ -199,20 +208,21 @@ Outcome run_codex(const Job& j, const Save& save) {
                     return {"unknown", {}, "Codex returned an invalid thread identifier"};
                 have_thread = true;
                 save({{"remote_id", id}});
-            } else if (type == "turn.started") {
-                message.clear();
             } else if (type == "item.completed") {
                 auto& item = event.at("item");
-                if (!have_thread || item.at("type") != "agent_message") continue;
+                if (item.at("type") != "agent_message") continue;
                 // Older models omit phase. A completed commentary or partial
                 // answer is still an intermediate message, even after backfill.
                 const auto phase = item.find("phase");
                 if (phase != item.end() && !phase->is_null() && *phase != "final_answer") continue;
-                if (!message.empty())
+                if (!have_thread)
+                    return {"unknown", {}, "Codex returned an answer before identifying the thread"};
+                if (answer)
                     return {"unknown", {}, "Multiple Codex answers; verify the original session"};
-                message = std::move(item.at("text").get_ref<std::string&>());
+                answer = std::move(item.at("text").get_ref<std::string&>());
             } else if (type == "turn.completed") {
                 complete = true;
+                if (!answer) continue;
                 json counts = json::object();
                 bool measured = false;
                 if (event.contains("usage")) {
@@ -231,8 +241,9 @@ Outcome run_codex(const Job& j, const Save& save) {
             }
         }
         if (result.code != 0 || result.timed_out || result.cancelled || result.truncated ||
-            !complete || message.empty())
+            !complete || !answer || answer->empty())
             return {"unknown", {}, "Codex completion could not be confirmed"};
+        const auto& message = *answer;
         // Only the completed final answer is eligible. A provider may add
         // Markdown fences, but conflicting receipts must still fail closed.
         if (auto receipt = find_receipt(message, j.id)) {

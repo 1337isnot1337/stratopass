@@ -1,4 +1,5 @@
-"""Offline POSIX check that a detached worker keeps its named account busy."""
+"""Offline POSIX checks for account and caller locks across worker detachment."""
+import fcntl
 import json
 from pathlib import Path
 import socket
@@ -41,9 +42,9 @@ with tempfile.TemporaryDirectory(dir="/tmp") as tmp, socket.socket(socket.AF_UNI
     env = dict(HOME=tmp, PATH=tmp, STRATO_STATE=str(root / "state"),
                STRATO_ACCOUNTS=str(root / "accounts.json"), STRATO_CONFIG=str(root / "config.json"))
 
-    def invoke(*args, code=0):
+    def invoke(*args, code=0, pass_fds=()):
         result = subprocess.run([cli, *args], cwd=root, env=env, timeout=5,
-                                stdin=subprocess.DEVNULL, capture_output=True)
+                                stdin=subprocess.DEVNULL, capture_output=True, pass_fds=pass_fds)
         assert result.returncode == code, result
         return result.stdout
 
@@ -61,13 +62,19 @@ with tempfile.TemporaryDirectory(dir="/tmp") as tmp, socket.socket(socket.AF_UNI
         calls = root / "calls"
         calls.write_bytes(b"")
         command = ["--account", "edge", "--", "probe"]
-        job = json.loads(invoke("submit", "--json", *command))
+        caller_lock = root / "caller.lock"
+        with caller_lock.open("wb") as held:
+            fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            job = json.loads(invoke("submit", "--json", *command, pass_fds=(held.fileno(),)))
         # The submitter has exited and the transport has started. Only the worker
         # can still hold the account lock. Release it even if an assertion fails.
         worker, _ = gate.accept()
         with worker:
             try:
                 check_state("busy")
+                # A leaked copy would keep the caller's flock alive after close.
+                with caller_lock.open("r+b") as probe:
+                    fcntl.flock(probe, fcntl.LOCK_EX | fcntl.LOCK_NB)
                 if new_locks is not None:
                     set_locks(new_locks)
                     check_state("busy")

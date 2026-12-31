@@ -225,5 +225,10 @@ upgrade Linux aarch64 linux-arm64 e618f463852507723c585627f4462c184dabe4efc2e29a
 upgrade Linux x86_64 linux-x86_64 5a2fb8422a16391fd30817483098ac523511e8f734291f14c508fe11fe84aeb7
 upgrade Darwin arm64 macos-arm64 0692243519ed31888671f56a6623a55a9e8cf5538328e1ce9799fb44d009d12a
 upgrade Darwin x86_64 macos-x86_64 b0ac902b31dbabd6deb7847055a0d806d829a689fd4a356964362fcdbc128e37
+# v0.3.1 with no local receipt.
+upgrade Linux aarch64 linux-arm64 9c873d903e09a9196988a0b4d53d0272ddf3a33d841a488a4041800300e116f3
+upgrade Linux x86_64 linux-x86_64 7ae1da01ba280eab26f8cfe2bcfc3eb8679ab6289bd3db190fc9ea56915917e4
+upgrade Darwin arm64 macos-arm64 473c4b43df353c5d4c3875fabb274ad075e0aa706553392656c1b1d94a79d1be
+upgrade Darwin x86_64 macos-x86_64 3e559530d3c7e0179e11c0707208702cfa62d3d807ee699f7a1204bfabe6a172
 test ! -e home/ran-existing
 test ! -e home/network-attempt

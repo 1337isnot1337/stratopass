@@ -19,9 +19,9 @@ with tempfile.TemporaryDirectory() as tmp:
     record = [*local, "import json, sys; open(sys.argv[1], 'w').write(json.dumps(sys.argv[2:]))",
               str(marker), *literal]
 
-    def batch(*options):
+    def batch(*options, stdin=None):
         return subprocess.run([cli, "batch", manifest, *options], env=env, cwd=root,
-                              capture_output=True, text=True, timeout=15)
+                              input=stdin, capture_output=True, text=True, timeout=15)
 
     manifest.write_text("[")
     assert batch().returncode != 0
@@ -32,6 +32,20 @@ with tempfile.TemporaryDirectory() as tmp:
         manifest.write_text(json.dumps(invalid))
         result = batch("--json")
         assert result.returncode != 0 and not marker.exists(), result
+
+    # Reject stdin during preflight even with valid input and a file named "-".
+    (root / "-").write_text("exit 23\n")
+    script_row = ["--provider", "local", "--script"]
+    manifest.write_text(json.dumps([record, [*script_row, "-"]]))
+    for options in [(), ("--dry-run",)]:
+        result = batch("--json", *options, stdin="exit 0\n")
+        assert result.returncode == 125 and "batch entry 2" in result.stderr, result
+        assert not marker.exists(), result
+
+    manifest.write_text(json.dumps([[*script_row, "./-"]]))
+    assert batch("--dry-run").returncode == 0
+    result = batch("--json", stdin="exit 0\n")
+    assert result.returncode == 23 and json.loads(result.stdout)[0]["exit"] == 23, result
 
     manifest.write_text(json.dumps([record] * 257))
     assert batch("--dry-run").returncode != 0

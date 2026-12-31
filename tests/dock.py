@@ -104,6 +104,18 @@ sys.exit(int(sys.argv[1]))
     argv = ["$HOME", "two words", "", "'quoted'", "--with", "openai"]
     opts = ["--json", "--provider", "dock", "-w", TARGET, "--timeout", "30"]
     (root / "mode").write_text("oversize")
+    script = b"#" * (96 * 1024)
+    for action in ("run", "submit"):
+        args = [CLI, action, *opts, "--dry-run", "--script", "-"]
+        result = subprocess.run(args, cwd=root, env=env, input=script, capture_output=True, timeout=15)
+        assert result.returncode == 0, result
+        plan = json.loads(result.stdout)
+        assert plan["state"] == "planned" and plan["script"] is True, plan
+        result = subprocess.run(args, cwd=root, env=env, input=script + b"#", capture_output=True, timeout=15)
+        assert result.returncode == 125 and not result.stdout and result.stderr, result
+    assert not (root / "trace").exists()
+    assert not (root / "state" / "jobs").exists()
+
     job = invoke("run", *opts, "--", "echo", "".join(random.Random(42).choices([chr(c) for c in range(33, 127)], k=125000)))
     assert job["state"] == "blocked" and not (root / "trace").exists(), job
 

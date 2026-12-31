@@ -142,7 +142,11 @@ int run_rows(json::array_t &rows, const BatchRun &run, bool dry, size_t jobs) {
                 if (command[i] == "--dry-run" || command[i] == "--json")
                     throw std::invalid_argument("use --dry-run and --json on batch only");
                 if (i + 1 == command.size() || command[i + 1] == "--") break;
-                if (command[i] == "--script") script = &command[i + 1];
+                if (command[i] == "--script") {
+                    if (command[i + 1] == "-")
+                        throw std::invalid_argument("batch requires a script file (use ./- for a file named -)");
+                    script = &command[i + 1];
+                }
             }
             // Validate the exact copy used at execution, even if the original
             // changes during preflight. Dry runs never create staging files.

@@ -2,6 +2,7 @@
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
@@ -17,16 +18,32 @@ with tempfile.TemporaryDirectory() as tmp:
                               stdin=subprocess.DEVNULL, capture_output=True, text=True)
         assert proc.returncode == code, proc
         assert "canary" not in proc.stdout + proc.stderr, proc
+        if code == 0 and "--brief" in args:
+            assert not proc.stderr, proc
         return proc.stdout
+
+    def check_brief(report, *args):
+        text = health(*args)
+        assert len(text.splitlines()) == 1, text
+        # Allow only overall counters, regardless of order, separators or omitted zeros.
+        fields = re.findall(r"\w+", text)
+        if fields[:1] == ["overall"]:
+            fields = fields[1:]
+        assert len(fields) % 2 == 0, text
+        expected = [(key, str(value)) for key, value in report["overall"].items()
+                    if value or key == "jobs" or key in fields]
+        assert sorted(zip(fields[::2], fields[1::2])) == sorted(expected), text
 
     for args in (("--since",), ("--since", "0"), ("--since", "-1"), ("--since", "3s"),
                  ("--since", "18446744073709551616"), ("--since", "1", "--since", "2"),
+                 ("--brief", "--brief"), ("--brief", "--json"), ("--json", "--brief"),
                  ("--json", "--json"), ("--since", "--json", "1"), ("extra",)):
         health(*args, code=125)
 
     empty = json.loads(health("--json"))
     assert empty["since_seconds"] == 86400 and empty["overall"]["jobs"] == 0, empty
     assert empty["providers"] == empty["accounts"] == {} and empty["recent_failures"] == [], empty
+    check_brief(empty, "--brief")
     now = time.time_ns() // 1_000_000
 
     def record(i, state, age, **fields):
@@ -69,15 +86,21 @@ with tempfile.TemporaryDirectory() as tmp:
     assert "stratopass collect" in report["hint"] and "before retrying" in report["hint"]
     text = health()
     assert "build-1" in text and "possible_timeout=1" in text and "before retrying" in text
+    check_brief(report, "--brief")
     short = json.loads(health("--since", "60", "--json"))
     assert short["overall"]["jobs"] == 6 and "collect" not in short["hint"]
-    assert json.loads(health("--json", "--since", "100000"))["overall"]["jobs"] == 9
+    check_brief(short, "--since", "60", "--brief")
+    extended = json.loads(health("--json", "--since", "100000"))
+    assert extended["overall"]["jobs"] == 9
+    check_brief(extended, "--brief", "--since", "100000")
 
     if os.name == "posix":
         import fcntl
         with (record(12, "running", 2) / "worker.lock").open("w") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
-            assert json.loads(health("--json"))["overall"]["active"] == 1
+            running = json.loads(health("--json"))
+            assert running["overall"]["active"] == 1
+            check_brief(running, "--brief")
 
     for i in range(20, 35):
         record(i, "failed", 100 - i, exit=1)
@@ -121,7 +144,9 @@ with tempfile.TemporaryDirectory() as tmp:
         record(i, "done", i, account=f"worker-{i}", exit=0)
     workers = [line for line in health().splitlines() if line.startswith("account=worker-")]
     assert len(workers) == 32 and all("=0" not in line and "success=1" in line for line in workers)
-    assert json.loads(health("--json"))["accounts"]["worker-20"]["blocked"] == 0
+    many = json.loads(health("--json"))
+    assert many["accounts"]["worker-20"]["blocked"] == 0
+    check_brief(many, "--brief")
 
     # A remote ID can help with reconciliation. Its presence alone never authorizes collection.
     store = Path(tmp) / "recovery"

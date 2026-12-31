@@ -182,6 +182,8 @@ Outcome import_receipt(const Job& j, const std::string& response) {
     // without building a second JSON object or copying either stream into it.
     const auto out_dropped = r.at("stdout_dropped").get<std::uint64_t>();
     const auto err_dropped = r.at("stderr_dropped").get<std::uint64_t>();
+    if ((out_dropped > 0 && out.size() != limit) || (err_dropped > 0 && err.size() != limit))
+        throw std::runtime_error("Receipt reports dropped bytes without a full tail");
     const auto metadata = "{\"stderr_dropped\":" + std::to_string(err_dropped) +
                           ",\"stdout_dropped\":" + std::to_string(out_dropped) + "}\n";
     try {

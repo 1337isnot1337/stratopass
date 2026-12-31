@@ -50,7 +50,7 @@ const std::map<std::string, Provider> providers{{"ssh", {"ssh", "direct", true, 
                                                 {"claude", {"claude", "agent", false, run_claude}},
                                                 {"local", {"", "local", false, run_local}}};
 
-constexpr auto usage = R"(StratoPass 0.3.1  |  Run programs on cloud workspaces in your subscription
+constexpr auto usage = R"(StratoPass 0.3.2  |  Run programs on cloud workspaces in your subscription
 
   stratopass run     [options] -- PROGRAM [ARG ...]
   stratopass submit  [options] -- PROGRAM [ARG ...]
@@ -65,7 +65,7 @@ constexpr auto usage = R"(StratoPass 0.3.1  |  Run programs on cloud workspaces 
                         [--env ID] [--launcher-dir DIR]
   stratopass accounts enable|disable|remove NAME
   stratopass accounts quota ABSOLUTE_PATH|off [--pin] [--lock-dir DIR]
-  stratopass health [--since SECONDS] [--json]
+  stratopass health [--since SECONDS] [--brief|--json]
   stratopass prune --older-than SECONDS [--apply] [--json]
 
   --provider NAME     codex (default), ssh, dock, raft, gemini, colab, colab-ssh
@@ -77,7 +77,7 @@ constexpr auto usage = R"(StratoPass 0.3.1  |  Run programs on cloud workspaces 
   --env ID            select a saved environment for codex-agent
   --capture BYTES     retain only each stream's suffix on SSH (needs Python 3)
   --profile NAME      load a remote profile from stratopass/config.json
-  --script FILE       send a shell script instead of PROGRAM, args follow --
+  --script FILE       send a shell script (- reads stdin), args follow --
   --cwd DIR           working directory on the execution host
   --timeout SEC       program deadline, 1..86400 (default 900)
   --tail BYTES        per-stream receipt limit, 0..1048576
@@ -176,6 +176,24 @@ struct Request {
     std::string body;
 };
 
+// Read once before submit detaches. Probe one extra byte to distinguish
+// a full input from an oversized one without allocating the full limit.
+std::string read_input(const std::string &path, size_t limit, const char *error) {
+    if (path != "-") return read_file(path, limit);
+    std::string data;
+    std::array<char, 8192> buffer;
+    for (;;) {
+        const auto remaining = limit - data.size();
+        const auto count = std::min(buffer.size(), remaining + 1);
+        std::cin.read(buffer.data(), static_cast<std::streamsize>(count));
+        const auto got = static_cast<size_t>(std::cin.gcount());
+        if (std::cin.bad() || got > remaining || (!std::cin && !std::cin.eof()))
+            throw Error(error);
+        data.append(buffer.data(), got);
+        if (std::cin.eof()) return data;
+    }
+}
+
 Request parse(const Args &args, json *preflight = nullptr) {
     Request r;
     std::map<std::string, std::string> options;
@@ -237,7 +255,9 @@ Request parse(const Args &args, json *preflight = nullptr) {
     if (options.contains("--tail")) j.tail = number(options.at("--tail"), 0, 1048576);
     if (options.contains("--script")) {
         j.script = options.at("--script");
-        r.body = read_file(j.script, j.provider == "dock" ? 96 * 1024 : 1024 * 1024);
+        r.body = read_input(j.script, j.provider == "dock" ? 96 * 1024 : 1024 * 1024,
+                            "invalid or oversized shell script");
+        if (j.script == "-" && r.body.empty()) throw Error("empty script on stdin");
         if (r.body.find('\0') != r.body.npos) throw Error("NUL in shell script");
     }
     if (it != args.end()) j.argv.assign(it + 1, args.end());
@@ -530,13 +550,36 @@ void work(Job &j, json &m) {
 }
 
 #ifndef _WIN32
-void detach() {
+void detach(int worker_lock) {
     if (::setsid() < 0) throw Error("cannot detach worker");
     int fd = ::open("/dev/null", O_RDWR);
     if (fd < 0) throw Error("cannot open null device");
     for (int n = 0; n < 3; ++n)
         if (::dup2(fd, n) < 0) throw Error("cannot detach streams");
     if (fd > 2) ::close(fd);
+
+    // The worker doesn't exec. Release the caller's pipes and locks now,
+    // keeping the original worker.lock open across the entire job.
+#if defined(__GLIBC__) && (__GLIBC__ > 2 || __GLIBC_MINOR__ >= 34)
+    if ((worker_lock == 3 || ::close_range(3, worker_lock - 1, 0) == 0) &&
+        ::close_range(worker_lock + 1U, ~0U, 0) == 0)
+        return;
+#endif
+    // Older kernels may lack close_range. Snapshot only open descriptors
+    // so closing them cannot disturb the directory iterator.
+#ifdef __APPLE__
+    constexpr auto descriptors = "/dev/fd";
+#else
+    constexpr auto descriptors = "/proc/self/fd";
+#endif
+    std::vector<int> inherited;
+    for (const auto &entry : fs::directory_iterator(descriptors)) {
+        const int n = std::stoi(entry.path().filename().string());
+        if (n > STDERR_FILENO && n != worker_lock) inherited.push_back(n);
+    }
+    // The iterator has already closed its own descriptor.
+    for (int n : inherited)
+        if (::close(n) < 0 && errno != EBADF) throw Error("cannot close inherited descriptor");
 }
 
 #endif
@@ -668,7 +711,7 @@ int start(Request r, bool submit, json *result = nullptr) {
     if (pid == 0) {
         try {
             try {
-                detach();
+                detach(owner.fd);
             } catch (...) {
                 finish(j.dir, m, {"blocked", {}, "could not detach worker"});
                 ::_exit(125);
@@ -684,24 +727,13 @@ int start(Request r, bool submit, json *result = nullptr) {
     return 0;
 }
 
-std::string read_receipt_input(const std::string &path) {
-    constexpr size_t max = 4 * 1024 * 1024;
-    if (path != "-") return read_file(path, max);
-    std::string s(max + 1, '\0');
-    std::cin.read(s.data(), s.size());
-    if (std::cin.bad() || std::cin.gcount() > static_cast<std::streamsize>(max))
-        throw Error("invalid or oversized receipt");
-    s.resize(std::cin.gcount());
-    return s;
-}
-
 int command(const std::string &action, Args args) {
     if (action == "--help" || action == "help" || action == "-h") {
         std::cout << usage;
         return 0;
     }
     if (action == "--version") {
-        std::cout << "stratopass 0.3.1\n";
+        std::cout << "stratopass 0.3.2\n";
         return 0;
     }
     if (action == "run" || action == "submit") return start(parse(args), action == "submit");
@@ -808,7 +840,8 @@ int command(const std::string &action, Args args) {
         if ((m.at("state") != "awaiting_receipt" && m.at("state") != "unknown") ||
             !receipt_providers.contains(m.at("provider").get<std::string>()))
             throw Error("job cannot accept a receipt");
-        auto receipt = find_receipt(read_receipt_input(args[1]), args[0]);
+        auto receipt = find_receipt(
+            read_input(args[1], 4 * 1024 * 1024, "invalid or oversized receipt"), args[0]);
         if (!receipt) throw Error("expected one complete, matching JSON receipt");
         Job j;
         j.id = args[0];

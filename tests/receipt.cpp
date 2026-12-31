@@ -125,6 +125,15 @@ void test_receipts() {
         reject(changed({{"stderr", encoded}}), "bad base64 "s + encoded);
     reject(changed({{"stderr", "YWJjZGU="}, {"stderr_sha256", sf::sha256("abcde")}}),
            "decoded bytes over tail limit");
+    // A valid digest does not prove the requested tail was retained.
+    reject(changed({{"stdout", "YWJj"}, {"stdout_sha256", sf::sha256("abc")}, {"stdout_dropped", 1}}),
+           "short stdout with dropped bytes");
+    reject(changed({{"stdout_dropped", 0}, {"stderr_dropped", 1}}),
+           "short stderr with dropped bytes");
+    const auto empty = changed({{"stdout", ""}, {"stderr", ""},
+                                {"stdout_sha256", sf::sha256("")}, {"stderr_sha256", sf::sha256("")},
+                                {"stdout_dropped", 3}, {"stderr_dropped", 7}});
+    reject(empty, "empty tails with dropped bytes and a positive limit");
     job.tail = -1;
     reject(raw, "negative tail limit");
     job.tail = 0;
@@ -150,19 +159,22 @@ void test_receipts() {
 
     // A bad second stream must leave even the first stream of a previous import intact.
     expect_rejection(job, changed({{"stdout", ""}, {"stdout_sha256", sf::sha256("")},
-                                   {"stderr", "YWJj"}, {"stdout_dropped", 1}}),
+                                   {"stderr", "YWJj"}, {"stdout_dropped", 0}}),
                      "bad stderr on reimport");
     check(read("stdout") == out && read("stderr") == err && read("receipt.json") == metadata,
           "rejected receipt changed previous files");
 
-    job.tail = 0;
-    const auto empty = changed({{"exit", 255}, {"stdout", ""}, {"stderr", ""},
-                                {"stdout_sha256", sf::sha256("")}, {"stderr_sha256", sf::sha256("")},
-                                {"stdout_dropped", 0}, {"stderr_dropped", 7}});
-    const auto failed = sf::import_receipt(job, empty);
+    const auto failed = sf::import_receipt(job, changed({{"exit", 255}}));
     check(failed.state == "failed" && failed.code == 255, "wrong failure outcome");
+    const auto full = changed({{"stderr", "YWJjZA=="}, {"stderr_sha256", sf::sha256("abcd")},
+                               {"stderr_dropped", 1}});
+    check(sf::import_receipt(job, full).state == "done", "rejected full tails with dropped bytes");
+    check(read("stdout") == out && read("stderr") == "abcd", "full tails changed");
+
+    job.tail = 0;
+    check(sf::import_receipt(job, empty).state == "done", "rejected dropped bytes with zero tail");
     check(read("stdout").empty() && read("stderr").empty(), "empty streams retained old bytes");
-    check(json::parse(read("receipt.json")) == json{{"stdout_dropped", 0}, {"stderr_dropped", 7}},
+    check(json::parse(read("receipt.json")) == json{{"stdout_dropped", 3}, {"stderr_dropped", 7}},
           "metadata retained old counts");
 
     // Discovery may discard parsed payloads, but must compare and return the original bytes.

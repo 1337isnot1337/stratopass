@@ -102,11 +102,13 @@ struct Summary {
 } // namespace
 
 int health(ScanJobs scan, const Args &args) {
-    bool machine = false, since = false;
+    bool machine = false, brief = false, since = false;
     unsigned seconds = 86400;
     for (size_t i = 0; i < args.size(); ++i) {
-        if (args[i] == "--json" && !machine) {
+        if (args[i] == "--json" && !machine && !brief) {
             machine = true;
+        } else if (args[i] == "--brief" && !machine && !brief) {
+            brief = true;
         } else if (args[i] == "--since" && !since && i + 1 < args.size()) {
             since = true;
             const auto &arg = args[++i];
@@ -114,7 +116,7 @@ int health(ScanJobs scan, const Args &args) {
             if (err != std::errc{} || end != arg.data() + arg.size() || !seconds)
                 throw std::invalid_argument("--since requires a positive number of seconds");
         } else {
-            throw std::invalid_argument("expected health [--since SECONDS] [--json]");
+            throw std::invalid_argument("expected health [--since SECONDS] [--brief|--json]");
         }
     }
 
@@ -133,8 +135,6 @@ int health(ScanJobs scan, const Args &args) {
         const auto time = created.get<std::uint64_t>();
         if (time > now || now - time > seconds * 1000ULL) return;
 
-        const auto provider = provider_name(field(job, "provider"));
-        const auto account = account_name(field(job, "account"));
         const auto code = exit_code(field(job, "exit"));
         const auto &state = field(job, "state");
         const auto kind = classify(state, code);
@@ -144,6 +144,10 @@ int health(ScanJobs scan, const Args &args) {
         };
         const bool truncated = dropped("stdout_dropped") || dropped("stderr_dropped");
         overall.add(kind, truncated);
+        if (brief) return;
+
+        const auto provider = provider_name(field(job, "provider"));
+        const auto account = account_name(field(job, "account"));
         providers[provider].add(kind, truncated);
         if (!account.empty()) accounts[account].add(kind, truncated);
         if (kind == Success || kind == Active || kind == Cancelled) return;
@@ -176,6 +180,11 @@ int health(ScanJobs scan, const Args &args) {
         }
         recent.emplace(std::move(key), std::move(failure));
     });
+
+    if (brief) {
+        overall.print("overall");
+        return 0;
+    }
 
     std::string hint;
     if (overall.counts[Unknown] || overall.counts[AwaitingReceipt])
