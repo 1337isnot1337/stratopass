@@ -52,3 +52,6 @@ source,provider,case,state,exit,elapsed_ms,matched
 c0e1438,codex-agent,ascii,done,0,40797.46,true
 c0e1438,codex-agent,binary,done,0,38233.94,true
 c0e1438,codex-agent,nonzero,failed,23,47573.24,true
+72b14cd,gemini,ascii,done,0,10217.64,true
+72b14cd,gemini,binary,done,0,10345.8,true
+72b14cd,gemini,nonzero,failed,23,8576.94,true
