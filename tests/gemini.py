@@ -180,3 +180,9 @@ check("damaged", [remote, bash, collapsed], submit)
 check("success", ["Loading conversation", remote, bash, bash, collapsed], submit, 0)
 check("failure", [remote, bash, "! $COMMAND\n" + bash], submit, 23, workspace=conversation.upper())
 check("expand", [remote, bash, collapsed], [*submit, ["send-keys", "C-o"]], 0)
+
+def compact(prompt):
+    return remote + "\n──────\n" + prompt + "\n──────\nremote"
+
+check("success", [compact(">"), compact("!"), compact("! [Pasted text #1 $N chars]")], submit, 0)
+check("no-bash", [compact(">"), compact("> !")], [toggle])

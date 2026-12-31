@@ -1,6 +1,7 @@
 #include "sf.hpp"
 
 #include <algorithm>
+#include <cstdlib>
 #include <cerrno>
 #include <chrono>
 #include <cstdio>
@@ -33,7 +34,10 @@ std::string conversation_id(std::string id) {
 // trust. Neither job data nor the tmux socket belongs in this directory.
 fs::path launcher(const Job& job) {
     auto dir = fs::absolute(job.dir).parent_path().parent_path() / "gemini-workspace";
-    if (::mkdir(dir.c_str(), 0700) && errno != EEXIST)
+    if (auto override = std::getenv("STRATO_GEMINI_DIR"); override && *override) {
+        dir = override;
+        if (!dir.is_absolute()) throw std::runtime_error("STRATO_GEMINI_DIR must be absolute");
+    } else if (::mkdir(dir.c_str(), 0700) && errno != EEXIST)
         throw std::runtime_error("Cannot create the Gemini launcher directory");
     struct stat st{};
     if (::lstat(dir.c_str(), &st) || !S_ISDIR(st.st_mode) || st.st_uid != ::geteuid()
@@ -134,7 +138,22 @@ bool ready(const Terminal& terminal, bool bash, const std::string& id, std::stri
     if (view.find("Loading conversation") != std::string::npos || !terminal.idle(id))
         return false;
     auto status = footer(view);
-    const bool active = status.find("activated bash mode") != status.npos;
+    // agy 1.6.7 shows a bare ! instead of a mode banner on some terminals.
+    // Match the input line, never an exclamation point inside chat text.
+    auto line = status;
+    for (int i=0; i<2; ++i) {
+        auto newline=line.rfind('\n');
+        if (newline==line.npos) { line={}; break; }
+        line=line.substr(0,newline);
+    }
+    line.remove_prefix(line.rfind('\n')+1);
+    const bool prompt = line=="!" || line.starts_with("! ");
+    const bool active = status.find("activated bash mode") != status.npos ||
+                        (prompt && view.find("remote workspace") != view.npos);
+    if (prompt && active) {
+        if (paste.empty()) return bash && (line=="!" || line=="! ");
+        status=line;
+    }
     if (!bash) return !active && view.find("remote workspace") != view.npos;
     if (!active) return false;
     if (paste.empty() || status.find(paste) != status.npos) return true;

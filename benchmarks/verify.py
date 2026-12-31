@@ -5,6 +5,7 @@ unconfirmed submissions. The median measures completed 'run' calls, excluding
 subsequent 'logs' reads. Token totals include only reported fields.
 """
 import argparse
+from base64 import b64decode
 import json
 from pathlib import Path
 import statistics
@@ -45,6 +46,13 @@ def cases(script):
         Case("stderr", sh + ["printf warning >&2"], b"", b"warning"),
         Case("stdin_eof", py + ["import os;print(len(os.read(0,1)))"], b"0\n"),
     ]
+
+
+def edge_cases():
+    # Only load the reviewed probes distributed with this script.
+    data = json.loads(Path(__file__).with_name("cases.json").read_text(encoding="utf-8"))
+    return [Case(d["name"], ["--", *d["argv"]], b64decode(d["out"], validate=True),
+                 b64decode(d["err"], validate=True), d["exit"]) for d in data]
 
 
 def invoke(args):
@@ -114,7 +122,8 @@ def main():
     parser.add_argument("binary", help="path to stratopass")
     parser.add_argument("--provider", choices=DIRECT + ("codex-agent", "claude"), required=True)
     parser.add_argument("-w", "--workspace")
-    parser.add_argument("--limit", type=int, choices=range(1, 11), default=10, help="cases per repeat")
+    parser.add_argument("--extended", action="store_true", help="add 40 edge cases")
+    parser.add_argument("--limit", type=int, help="maximum cases per repeat")
     parser.add_argument("--repeat", type=int, default=1)
     args = parser.parse_args()
     if args.repeat < 1:
@@ -123,11 +132,17 @@ def main():
     if args.workspace:
         command += ["-w", args.workspace]
     rows = []
-    planned = args.limit * args.repeat
     with tempfile.TemporaryDirectory() as directory:
-        suite = cases(Path(directory) / "tiny script.sh")[:args.limit]
+        suite = cases(Path(directory) / "tiny script.sh")
+        if args.extended:
+            suite += edge_cases()
+        if args.limit is not None:
+            if args.limit < 1:
+                parser.error("--limit must be positive")
+            suite = suite[:args.limit]
+        planned = len(suite) * args.repeat
         for i in range(planned):
-            row = run_case(command, suite[i % args.limit], 1 + i // args.limit)
+            row = run_case(command, suite[i % len(suite)], 1 + i // len(suite))
             rows.append(row)
             if "mismatches" not in row or "logs" in row["mismatches"]:
                 break

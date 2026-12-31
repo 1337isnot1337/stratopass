@@ -42,7 +42,7 @@ jobs:
         run: ctest --test-dir build --output-on-failure --no-tests=error
       - name: Run deterministic local benchmark
         if: matrix.cxx == 'g++'
-        run: python3 benchmarks/verify.py build/stratopass --provider local
+        run: python3 benchmarks/verify.py build/stratopass --provider local --extended
       - name: Package tested executable
         if: matrix.cxx == 'g++' && github.event_name == 'push'
         run: |

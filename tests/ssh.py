@@ -116,3 +116,5 @@ for code in (254, 255):
     check(["/bin/sh", "-c", rf"printf 'x\000stratopass-status=255' >&2; exit {code}"],
           code=code, stderr=b"x\0stratopass-status=255")
     check(["true"], disconnect=code, stderr=b"connection lost\n")
+
+check(["/bin/sh","-c","printf before >&2; kill -TERM $$"], code=143, stderr=b"before")

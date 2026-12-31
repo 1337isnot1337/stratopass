@@ -10,10 +10,13 @@ namespace {
 // OpenSSH uses exit 255 for connection errors. Remap *both* high exits to
 // 254 and append one fixed-width record, so arbitrary user stderr (even an
 // identical suffix) survives. A missing record is an inconclusive result.
+// Keep the wrapper's own signal diagnostics out of the program's stderr.
 constexpr auto wrapper = R"sh(if [ -n "$1" ]; then CDPATH= cd -P -- "$1" || exit 126; fi
 shift
-"$@"
+exec 3>&2 2>/dev/null
+"$@" 2>&3 3>&-
 rc=$?
+exec 2>&3 3>&-
 case "$rc" in
     254|255) printf 'stratopass-status=%s' "$rc" >&2 && exit 254; exit 255 ;;
 esac
