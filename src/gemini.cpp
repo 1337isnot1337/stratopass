@@ -110,20 +110,18 @@ std::string_view footer(std::string_view text) {
     return text.substr(line + 1);
 }
 
-bool ready(const Terminal &terminal, bool bash, const std::string &id, std::string_view paste,
-           bool &compact) {
-    auto view = terminal.screen();
+bool ready(std::string_view view, const fs::path &dir, bool bash, std::string_view paste, bool &compact) {
     if (view.find("Do you trust") != std::string::npos || view.find("Allow once") != std::string::npos ||
         view.find("Always allow") != std::string::npos)
-        throw std::runtime_error("Review Gemini workspace trust or approval manually in " +
-                                 terminal.directory().string());
+        throw std::runtime_error("Review Gemini workspace trust or approval manually in " + dir.string());
     if (view.find("Conversation Not Opened") != std::string::npos ||
         view.find("is a local conversation") != std::string::npos ||
         view.find("send a message first") != std::string::npos ||
         view.find("Send a message first") != std::string::npos)
         throw std::runtime_error(
             "Gemini requires an existing remote conversation with a completed first message");
-    if (view.find("Loading conversation") != std::string::npos || !idle(terminal, id)) return false;
+    if (view.find("Loading conversation") != view.npos) return false;
+    const bool remote = view.find("remote workspace") != view.npos;
     auto status = footer(view);
     // agy 1.6.7 shows a bare ! instead of a mode banner on some terminals.
     // Match the input line, never an exclamation point inside chat text.
@@ -140,9 +138,8 @@ bool ready(const Terminal &terminal, bool bash, const std::string &id, std::stri
     if (auto first = line.find_first_not_of(" \t"); first != line.npos) line.remove_prefix(first);
     line = line.substr(0, line.find_last_not_of(" \t\r") + 1);
     const bool prompt = line == "!" || line.starts_with("! ");
-    const bool active = status.find("activated bash mode") != status.npos ||
-                        (prompt && view.find("remote workspace") != view.npos);
-    if (!bash) return !active && view.find("remote workspace") != view.npos;
+    const bool active = status.find("activated bash mode") != status.npos || (prompt && remote);
+    if (!bash) return !active && remote;
     if (!active || (compact && !prompt)) return false;
     // A stale paste may still be visible above a new Bash or chat prompt.
     // Require a single unambiguous input row in either layout.
@@ -205,6 +202,16 @@ std::string unwrap(std::string_view screen) {
     }
     return text;
 }
+
+constexpr std::string_view expand_hint = "ctrl+o to expand";
+
+size_t expansion_count(std::string_view pane) {
+    size_t count = 0;
+    for (auto pos = pane.find(expand_hint); pos != pane.npos;
+         pos = pane.find(expand_hint, pos + expand_hint.size()))
+        ++count;
+    return count;
+}
 } // namespace
 
 Outcome run_gemini(const Job &job, const Save &save) {
@@ -232,12 +239,13 @@ Outcome run_gemini(const Job &job, const Save &save) {
 
         auto dir = launcher(job);
         auto p = client(dir);
+        p.cancel_file = job.dir / "cancel";
         p.args = {agy, "--version"};
         auto version = execute(p);
         int major, minor, patch;
         char extra;
         // Before 1.6.4 shell mode could execute a collapsed paste's literal label.
-        if (version.code ||
+        if (version.code || version.timed_out || version.cancelled || version.truncated ||
             std::sscanf(version.out.c_str(), "%5d.%5d.%5d %c", &major, &minor, &patch, &extra) != 3 ||
             major < 1 || (major == 1 && (minor < 6 || (minor == 6 && patch < 4))))
             throw std::runtime_error("Gemini remote Bash requires Antigravity CLI 1.6.4 or newer");
@@ -245,12 +253,34 @@ Outcome run_gemini(const Job &job, const Save &save) {
         Terminal terminal(std::move(p));
         terminal.call({"new-session", "-d", "-x", "4096", "-y", "80", agy, "--settings",
                        title_settings(), "--remote-agent", "--resume", id});
+        const auto marker = "{\"job\":\"" + job.id + "\"";
+        size_t previous_hints = 0;
+        std::string previous;
         bool compact = false;
         auto wait_ready = [&](bool bash, auto duration, std::string_view paste = {}) {
-            auto until = Clock::now() + duration;
+            const auto until = Clock::now() + duration;
+            auto delay = 50ms;
+            bool matched = false, next_compact = compact;
             while (Clock::now() < until && !cancelled()) {
-                if (ready(terminal, bash, id, paste, compact)) return true;
-                std::this_thread::sleep_for(300ms);
+                // A toggle or paste must produce a new frame. The title can
+                // change independently, so never cache its idle/UUID check.
+                if (auto screen = terminal.screen(); screen != previous) {
+                    previous = std::move(screen);
+                    next_compact = compact;
+                    matched = ready(previous, dir, bash, paste, next_compact);
+                    // History can scroll off-screen before the session is idle.
+                    const auto before = unwrap(previous);
+                    if (before.find(marker) != before.npos)
+                        throw std::runtime_error(
+                            "Gemini already shows output for this job. Check the remote session");
+                    previous_hints = std::max(previous_hints, expansion_count(before));
+                }
+                if (matched && idle(terminal, id)) {
+                    compact = next_compact;
+                    return true;
+                }
+                std::this_thread::sleep_until(std::min(until, Clock::now() + delay));
+                delay = std::min(delay * 2, bash ? 300ms : 800ms);
             }
             return false;
         };
@@ -273,20 +303,29 @@ Outcome run_gemini(const Job &job, const Save &save) {
         terminal.call({"send-keys", "Enter"});
         save({{"state", "running"}});
 
-        auto until = Clock::now() + std::chrono::seconds(job.timeout) + 45s;
-        bool expanded = false;
-        const auto marker = "{\"job\":\"" + job.id + "\"";
+        const auto until = Clock::now() + std::chrono::seconds(job.timeout) + 45s;
+        auto delay = 125ms;
+        bool expanded = false, can_expand = false;
         while (Clock::now() < until && !cancelled()) {
-            std::this_thread::sleep_for(1s);
-            auto view = unwrap(terminal.screen());
-            const bool can_expand = view.find("ctrl+o to expand") != std::string::npos;
-            if (auto pos = view.find(marker); pos != std::string::npos) {
-                if (auto receipt = find_receipt(view.substr(pos), job.id))
-                    return import_receipt(job, *receipt);
+            std::this_thread::sleep_until(std::min(until, Clock::now() + delay));
+            delay = std::min(delay * 2, 2000ms);
+            if (auto screen = terminal.screen(); screen != previous) {
+                previous = std::move(screen);
+                const auto view = unwrap(previous);
+                const auto pos = view.find(marker);
+                if (pos != view.npos) {
+                    if (auto receipt = find_receipt(view.substr(pos), job.id))
+                        return import_receipt(job, *receipt);
+                }
+                // A fully collapsed reply may hide its ID alongside older
+                // collapsed replies. Require an additional hint in that case.
+                can_expand = pos == view.npos ? expansion_count(view) > previous_hints
+                                              : view.find(expand_hint, pos) != view.npos;
             }
             if (!expanded && can_expand && idle(terminal, id)) {
                 terminal.call({"send-keys", "C-o"});
                 expanded = true;
+                delay = 125ms;
             }
         }
         return {

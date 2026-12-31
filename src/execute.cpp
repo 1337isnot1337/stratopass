@@ -3,17 +3,22 @@
 #include <algorithm>
 #include <cerrno>
 #include <chrono>
+#include <climits>
 #include <csignal>
 #ifdef __APPLE__
 #include <crt_externs.h>
 #endif
 #include <fcntl.h>
+#include <optional>
 #include <poll.h>
 #include <spawn.h>
 #include <string_view>
 #include <sys/ioctl.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#ifdef __linux__
+#include <sys/syscall.h>
+#endif
 #include <sys/wait.h>
 #include <system_error>
 #include <unistd.h>
@@ -135,6 +140,7 @@ struct SpawnSetup {
 
 std::vector<char*> pointers(const Args& strings) {
     std::vector<char*> result;
+    result.reserve(strings.size() + 1);
     for (const auto& s : strings) {
         result.push_back(const_cast<char*>(s.c_str()));
     }
@@ -143,22 +149,28 @@ std::vector<char*> pointers(const Args& strings) {
 }
 
 int launch(const Proc& p, int input, int out, int err, pid_t& pid) {
-    std::map<std::string, std::string> vars;
 #ifdef __APPLE__
-    const auto inherited = *::_NSGetEnviron();
+    auto env = *::_NSGetEnviron();
 #else
-    const auto inherited = ::environ;
+    auto env = ::environ;
 #endif
-    for (auto entry = inherited; entry && *entry; ++entry) {
-        std::string s(*entry);
-        const auto eq = s.find('=');
-        if (eq != std::string::npos) vars[s.substr(0, eq)] = s.substr(eq + 1);
-    }
-    for (const auto& name : p.unset) vars.erase(name);
-    for (const auto& [name, value] : p.environment) vars[name] = value;
+    // Pass the inherited environment directly unless this child needs edits.
     Args entries;
-    for (const auto& [key, value] : vars) entries.push_back(key + "=" + value);
-    const auto env = pointers(entries);
+    std::vector<char*> modified;
+    if (!env || !p.unset.empty() || !p.environment.empty()) {
+        std::map<std::string, std::string> vars;
+        for (auto entry = env; entry && *entry; ++entry) {
+            std::string s(*entry);
+            const auto eq = s.find('=');
+            if (eq != std::string::npos) vars[s.substr(0, eq)] = s.substr(eq + 1);
+        }
+        for (const auto& name : p.unset) vars.erase(name);
+        for (const auto& [name, value] : p.environment) vars[name] = value;
+        entries.reserve(vars.size());
+        for (const auto& [key, value] : vars) entries.push_back(key + "=" + value);
+        modified = pointers(entries);
+        env = modified.data();
+    }
     const auto argv = pointers(p.args);
 
     SpawnSetup setup;
@@ -197,13 +209,25 @@ int launch(const Proc& p, int input, int out, int err, pid_t& pid) {
     }
 #endif
     const auto spawn = [&](const std::string& path) {
-        return ::posix_spawn(&pid, path.c_str(), actions, &setup.attr, argv.data(), env.data());
+        return ::posix_spawn(&pid, path.c_str(), actions, &setup.attr, argv.data(), env);
     };
-    // Search the child's PATH relative to its cwd. Never retry ENOEXEC with a shell.
     const auto& program = p.args.front();
     if (program.find('/') != std::string::npos) return spawn(program);
+#if defined(__GLIBC__) && (__GLIBC__ > 2 || __GLIBC_MINOR__ >= 24)
+    // Modern glibc searches PATH in one child without a shell fallback on
+    // ENOEXEC. spawnp uses the caller's PATH, so keep child overrides explicit.
+    if (!p.environment.contains("PATH") &&
+        std::find(p.unset.begin(), p.unset.end(), "PATH") == p.unset.end())
+        return ::posix_spawnp(&pid, program.c_str(), actions, &setup.attr, argv.data(), env);
+#endif
     std::string_view path = "/bin:/usr/bin";
-    if (const auto it = vars.find("PATH"); it != vars.end()) path = it->second;
+    for (auto entry = env; *entry; ++entry) {
+        const std::string_view variable(*entry);
+        if (variable.starts_with("PATH=")) {
+            path = variable.substr(5);
+            break;
+        }
+    }
     int failure = ENOENT;
     for (;;) {
         const auto colon = path.find(':');
@@ -283,6 +307,7 @@ Capture execute(const Proc& p) {
     if (rc) {
         if (rc != ENOENT && rc != ENOTDIR && rc != EACCES && rc != ENOEXEC)
             check(rc, "posix_spawn");
+        result.launch_failed = true;
         result.code = rc == ENOENT || rc == ENOTDIR ? 127 : 126;
         err.append("cannot execute: " + std::generic_category().message(rc) + "\n",
                    p.limit, result.truncated);
@@ -321,7 +346,10 @@ Capture execute(const Proc& p) {
             pending -= static_cast<int>(n);
         }
     };
+    // With no cancellation marker the pipes themselves can wake us at EOF.
+    const auto max_wait = p.cancel_file.empty() ? std::chrono::milliseconds{INT_MAX} : 25ms;
     auto exit_delay = 1ms;
+    std::optional<Fd> pidfd;
     for (;;) {
         if (cancelled()) {
             result.cancelled = true;
@@ -332,25 +360,36 @@ Capture execute(const Proc& p) {
         // group cancellable until both EOFs, even if the leader already exited.
         const bool outputs_closed = output.parent.value < 0 && error.parent.value < 0;
         if (outputs_closed && child.exited(result.code)) break;
+#ifdef SYS_pidfd_open
+        // Only request a notification if EOF beat the leader's exit. Watching
+        // an exited leader earlier would spin while descendants hold the pipes.
+        if (outputs_closed && !pidfd) {
+            auto& fd = pidfd.emplace();
+            fd.value = static_cast<int>(::syscall(SYS_pidfd_open, pid, 0));
+            if (fd.value <= STDERR_FILENO) fd.close();
+        }
+#endif
         const auto now = Clock::now();
         if (now >= deadline) {
             result.timed_out = true;
             result.code = 124;
             break;
         }
+        const int exit_fd = pidfd ? pidfd->value : -1;
         pollfd fds[] = {{input.parent.value, POLLOUT, 0},
                         {output.parent.value, POLLIN, 0},
-                        {error.parent.value, POLLIN, 0}};
-        // EOF can precede a waitable exit. An inherited stdin socket may stay
-        // open without waking poll, so recheck the leader after both output EOFs.
-        auto wait = std::min(25ms, std::chrono::ceil<std::chrono::milliseconds>(deadline - now));
-        if (outputs_closed) wait = std::min(wait, exit_delay);
-        const int ready = ::poll(fds, 3, static_cast<int>(wait.count()));
+                        {error.parent.value, POLLIN, 0},
+                        {exit_fd, POLLIN, 0}};
+        auto wait = std::min(max_wait, std::chrono::ceil<std::chrono::milliseconds>(deadline - now));
+        // When pidfds are unavailable, stdin alone may never signal child exit.
+        const bool timed_recheck = outputs_closed && exit_fd < 0;
+        if (timed_recheck) wait = std::min(wait, exit_delay);
+        const int ready = ::poll(fds, exit_fd < 0 ? 3 : 4, static_cast<int>(wait.count()));
         if (ready < 0) {
             if (errno == EINTR) continue;
             check(errno, "poll");
         }
-        if (outputs_closed && ready == 0) exit_delay = std::min(25ms, exit_delay * 2);
+        if (timed_recheck && ready == 0) exit_delay = std::min(25ms, exit_delay * 2);
         if (fds[0].revents) {
 #ifdef __APPLE__
             const auto n = ::send(input.parent.value, remaining.data(), remaining.size(), 0);

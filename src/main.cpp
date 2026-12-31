@@ -1,4 +1,5 @@
 #include "sf.hpp"
+#include "accounts.hpp"
 #include <algorithm>
 #include <array>
 #include <charconv>
@@ -49,7 +50,7 @@ const std::map<std::string, Provider> providers{{"ssh", {"ssh", "direct", true, 
                                                 {"claude", {"claude", "agent", false, run_claude}},
                                                 {"local", {"", "local", false, run_local}}};
 
-constexpr auto usage = R"(StratoPass 0.2.0  |  Run programs on cloud workspaces in your subscription
+constexpr auto usage = R"(StratoPass 0.3.0  |  Run programs on cloud workspaces in your subscription
 
   stratopass run     [options] -- PROGRAM [ARG ...]
   stratopass submit  [options] -- PROGRAM [ARG ...]
@@ -57,13 +58,23 @@ constexpr auto usage = R"(StratoPass 0.2.0  |  Run programs on cloud workspaces 
   stratopass status|wait|result|logs|cancel ID [--json]
   stratopass collect ID FILE [--json]     use - for standard input
   stratopass push|pull -w SSH_ALIAS SOURCE DEST
-  stratopass doctor|list|stats [--json]
+  stratopass doctor|stats [--json]
+  stratopass list [--limit N] [--json]
+  stratopass accounts [--brief|--json]
+  stratopass accounts add NAME --provider NAME [-w WORKSPACE] [--bin ABSOLUTE_PATH]
+  stratopass accounts enable|disable|remove NAME
+  stratopass accounts quota ABSOLUTE_PATH|off
+  stratopass health [--since SECONDS] [--json]
+  stratopass prune --older-than SECONDS [--apply] [--json]
 
   --provider NAME     codex (default), ssh, dock, raft, gemini, colab, colab-ssh
                       codex-agent and claude use agent turns, claude may need collect
                       local runs on this machine only when explicitly selected
   -w, --workspace ID  SSH alias, Dock portal, Raft box, Gemini remote conversation
                       UUID, or existing Colab session for colab-ssh
+  --account NAME      use one registered remote account
+  --env ID            select a saved environment for codex-agent
+  --capture BYTES     retain only each stream's suffix on SSH (needs Python 3)
   --profile NAME      load a remote profile from stratopass/config.json
   --script FILE       send a shell script instead of PROGRAM, args follow --
   --cwd DIR           working directory on the execution host
@@ -86,6 +97,12 @@ long long now() {
 std::string env(const char *key) {
     auto p = std::getenv(key);
     return p ? p : "";
+}
+
+} // namespace
+
+std::string provider_bin(const std::string &name) {
+    return providers.at(name).executable;
 }
 
 bool executable(const std::string &name) {
@@ -118,6 +135,7 @@ bool executable(const std::string &name) {
     return false;
 }
 
+namespace {
 void doctor(bool machine) {
     json report = json::array();
     for (const auto &[name, p] : providers) {
@@ -160,8 +178,9 @@ struct Request {
 Request parse(const Args &args) {
     Request r;
     std::map<std::string, std::string> options;
-    const std::set<std::string> allowed{"--profile", "--provider", "--workspace", "--timeout",
-                                        "--tail",    "--script",   "--cwd"};
+    const std::set<std::string> allowed{"--account",  "--env",       "--capture", "--profile",
+                                        "--provider", "--workspace", "--timeout", "--tail",
+                                        "--script",   "--cwd"};
     auto it = args.begin();
     for (; it != args.end() && *it != "--"; ++it) {
         auto key = *it == "-w" ? "--workspace" : *it;
@@ -179,7 +198,12 @@ Request parse(const Args &args) {
         options[key] = *it;
     }
     auto &j = r.job;
-    if (options.contains("--profile")) {
+    if (options.contains("--account")) {
+        if (options.contains("--profile") || options.contains("--provider") ||
+            options.contains("--workspace"))
+            throw Error("an account already selects its provider and workspace");
+        j = load_account(options.at("--account"));
+    } else if (options.contains("--profile")) {
         if (options.contains("--provider")) throw Error("choose a profile or a provider");
         j = load_profile(options.at("--profile"));
     } else {
@@ -195,6 +219,19 @@ Request parse(const Args &args) {
                                 : "provider does not take a workspace");
     if (j.workspace.size() > 255 || j.workspace.find_first_of("\r\n\t\033") != std::string::npos)
         throw Error("invalid workspace");
+    if (options.contains("--env")) {
+        j.env = options.at("--env");
+        constexpr auto allowed_env = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_.-";
+        if (j.provider != "codex-agent" || j.env.size() > 255 || j.env.find_first_of("_.-") == 0 ||
+            j.env.find_first_not_of(allowed_env) != std::string::npos)
+            throw Error("expected a valid --env ID for codex-agent");
+    }
+    if (options.contains("--capture")) {
+        if ((j.provider != "codex" && j.provider != "ssh") || options.contains("--tail"))
+            throw Error("--capture is for SSH or codex only and cannot be combined with --tail");
+        j.capture = true;
+        j.tail = number(options.at("--capture"), 0, 1048576);
+    }
     if (options.contains("--cwd")) j.cwd = options.at("--cwd");
     if (options.contains("--timeout")) j.timeout = number(options.at("--timeout"), 1, 86400);
     if (options.contains("--tail")) j.tail = number(options.at("--tail"), 0, 1048576);
@@ -263,24 +300,6 @@ std::string random_id() {
     return id;
 }
 
-#ifndef _WIN32
-struct Lock {
-    int fd = -1;
-    bool held = false;
-    explicit Lock(const fs::path &path) {
-        fd = ::open(path.c_str(), O_RDWR | O_CREAT | O_CLOEXEC | O_NOFOLLOW, 0600);
-        if (fd < 0) throw Error("cannot open job lock");
-        held = ::flock(fd, LOCK_EX | LOCK_NB) == 0;
-        if (!held && errno != EWOULDBLOCK) {
-            ::close(fd);
-            throw Error("cannot acquire job lock");
-        }
-    }
-    Lock(const Lock &) = delete;
-    ~Lock() { ::close(fd); }
-};
-
-#endif
 bool active(const json &m) {
     const auto &s = m.at("state");
     return s == "queued" || s == "submitting" || s == "running";
@@ -345,6 +364,27 @@ void scan_history(const JobVisitor &visit) {
     }
 }
 
+void scan_locked(const LockedJobVisitor &visit) {
+    for (const auto &item : fs::directory_iterator(job_root())) {
+        const auto &dir = item.path();
+        if (!valid_id(dir.filename().string())) continue;
+        std::unique_ptr<Lock> guard;
+        json row;
+        try {
+            private_dir(dir);
+            if (!fs::is_regular_file(fs::symlink_status(dir / "worker.lock")) ||
+                !fs::is_regular_file(fs::symlink_status(dir / "meta.json")))
+                continue;
+            guard = std::make_unique<Lock>(dir / "worker.lock");
+            if (!guard->held) continue;
+            row = metadata(dir);
+        } catch (const std::exception &) {
+            continue;
+        }
+        visit(dir, row);
+    }
+}
+
 json history() {
     json rows = json::array();
     scan_history([&](json row) { rows.push_back(std::move(row)); });
@@ -352,9 +392,8 @@ json history() {
         const auto t = job.find("created_ms");
         return t != job.end() && t->is_number_unsigned() ? t->get<std::uint64_t>() : 0;
     };
-    std::sort(rows.begin(), rows.end(), [&](const json &a, const json &b) {
-        return created(a) > created(b);
-    });
+    std::sort(rows.begin(), rows.end(),
+              [&](const json &a, const json &b) { return created(a) > created(b); });
     return rows;
 }
 
@@ -388,13 +427,17 @@ void replay(const fs::path &path, int dest) {
 }
 
 #endif
-int report(const fs::path &dir, const json &m, bool machine, bool logs = false) {
+int report(const fs::path &dir, const json &m, bool machine, bool logs = false, bool previous = false) {
     if (machine)
         std::cout << m.dump() << '\n';
     else {
         if (logs || m.at("exit").is_number()) {
+            if (m.value("logs_pruned", false)) throw Error("job logs were pruned");
             replay(dir / "stdout", STDOUT_FILENO);
             replay(dir / "stderr", STDERR_FILENO);
+            if (previous && (logs || m.at("state") == "done") &&
+                metadata(dir).value("logs_pruned", false))
+                throw Error("job logs were pruned");
         }
         if (!logs && !m.at("exit").is_number()) {
             std::cerr << m.at("id").get<std::string>() << " " << m.at("state").get<std::string>() << " "
@@ -420,6 +463,18 @@ void work(Job &j, json &m) {
         persist(j.dir, m);
     };
     Outcome o;
+    std::unique_ptr<Lock> slot;
+    if (!j.account.empty()) {
+        try {
+            slot = claim_account(j);
+        } catch (const std::exception &) {
+            finish(j.dir, m,
+                   {"blocked",
+                    {},
+                    "account unavailable, changed or busy; check stratopass accounts --brief"});
+            return;
+        }
+    }
     try {
         m["started_ms"] = now();
         if (fs::exists(j.dir / "cancel"))
@@ -484,6 +539,10 @@ int worker(const Args &args) {
     auto request = json::parse(read_file(j.dir / "request", 1024 * 1024));
     if (!fs::remove(j.dir / "request")) throw Error("request unavailable");
     j.bin = request.at("bin");
+    j.env = request.at("env");
+    j.capture = m.value("capture", false);
+    j.account = m.value("account", "");
+    j.account_revision = request.at("revision");
     j.argv = request.at("argv").get<Args>();
     j.cwd = request.at("cwd");
     j.workspace = request.at("workspace");
@@ -501,6 +560,8 @@ int start(Request r, bool submit, json *result = nullptr) {
     json m = {{"provider", j.provider}, {"mode", provider.mode}, {"workspace", j.workspace},
               {"timeout", j.timeout},   {"tail", j.tail},        {"script", !j.script.empty()},
               {"argc", j.argv.size()},  {"state", "planned"},    {"exit", nullptr}};
+    if (!j.account.empty()) m["account"] = j.account;
+    if (j.capture) m["capture"] = true;
     if (r.dry) {
         if (result)
             *result = m;
@@ -546,9 +607,13 @@ int start(Request r, bool submit, json *result = nullptr) {
     }
 #ifdef _WIN32
     try {
-        atomic_write(
-            j.dir / "request",
-            json{{"argv", j.argv}, {"bin", j.bin}, {"cwd", j.cwd}, {"workspace", j.workspace}}.dump());
+        atomic_write(j.dir / "request", json{{"argv", j.argv},
+                                             {"bin", j.bin},
+                                             {"env", j.env},
+                                             {"revision", j.account_revision},
+                                             {"cwd", j.cwd},
+                                             {"workspace", j.workspace}}
+                                            .dump());
         if (!launch_worker(j, owner.handle)) throw Error("cannot create worker");
     } catch (...) {
         finish(j.dir, m, {"blocked", {}, "could not create worker"});
@@ -597,7 +662,7 @@ int command(const std::string &action, Args args) {
         return 0;
     }
     if (action == "--version") {
-        std::cout << "stratopass 0.2.0\n";
+        std::cout << "stratopass 0.3.0\n";
         return 0;
     }
     if (action == "run" || action == "submit") return start(parse(args), action == "submit");
@@ -612,7 +677,19 @@ int command(const std::string &action, Args args) {
             return start(std::move(req), false, &output);
         });
     if (action == "push" || action == "pull") return transfer(action, args);
+    if (action == "accounts") return accounts(args);
+    if (action == "health") return health(scan_history, args);
     bool machine = std::erase(args, "--json") > 0;
+    if (action == "prune") return prune(args, scan_locked, machine);
+    if (action == "list" && args.size() == 2 && args.front() == "--limit") {
+        auto rows = latest(scan_history, number(args.back(), 1, 100000));
+        if (machine)
+            std::cout << rows.dump() << '\n';
+        else
+            for (const auto &row : rows)
+                summarize(row);
+        return 0;
+    }
     if (action == "doctor" || action == "list" || action == "stats") {
         if (!args.empty()) throw Error("unexpected arguments");
         if (action == "doctor") {
@@ -635,9 +712,12 @@ int command(const std::string &action, Args args) {
     auto dir = job_root() / args[0];
     auto m = inspect(dir);
     if (action == "wait") {
+        auto delay = 25ms;
         while (active(m)) {
-            std::this_thread::sleep_for(150ms);
-            m = inspect(dir);
+            std::this_thread::sleep_for(delay);
+            auto next = inspect(dir);
+            delay = next.at("state") == m.at("state") ? std::min(delay * 2, 1000ms) : 50ms;
+            m = std::move(next);
         }
     }
     if (action == "status" || action == "cancel") {
@@ -674,7 +754,7 @@ int command(const std::string &action, Args args) {
         m["manual"] = true;
         finish(dir, m, outcome);
     }
-    return report(dir, m, machine, action == "logs");
+    return report(dir, m, machine, action == "logs", true);
 }
 } // namespace
 } // namespace sf

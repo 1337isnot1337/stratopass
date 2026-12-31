@@ -6,6 +6,7 @@
 #include <string_view>
 #include <chrono>
 #include <thread>
+#include <utility>
 #ifdef _WIN32
 #ifndef NOMINMAX
 #define NOMINMAX
@@ -103,17 +104,29 @@ Outcome manual_collection(const Job& j, const std::string& reason) {
 
 #ifndef _WIN32
 // Preserve word boundaries when CLI help wraps descriptions to the terminal width.
-std::string normalized_help(std::string_view text) {
+std::string normalized_text(std::string_view text, bool lowercase = false) {
     std::string result;
     result.reserve(text.size());
     for (char c : text) {
         if (c == ' ' || (c >= '\t' && c <= '\r')) {
             if (!result.empty() && result.back() != ' ') result += ' ';
         } else {
+            if (lowercase && c >= 'A' && c <= 'Z') c += 'a' - 'A';
             result += c;
         }
     }
     return result;
+}
+
+bool supports_attachment(const Capture& help) {
+    if (help.code || help.cancelled || help.truncated || help.timed_out) return false;
+    const auto text = normalized_text(help.out);
+    const auto option = text.find("--cloud [description|session_id|url]");
+    if (option == std::string::npos) return false;
+    const auto cloud = std::string_view(text).substr(option, text.find(" -", option) - option);
+    return cloud.find("or attach to an existing") != std::string_view::npos &&
+           text.find("--ax-screen-reader ") != std::string::npos &&
+           text.find("--safe-mode ") != std::string::npos;
 }
 
 // An attached session is observed only. Never type, confirm a trust dialog,
@@ -132,15 +145,7 @@ Outcome watch_claude(const Job& j, Proc p, const std::string& cli, const std::st
     p.timeout = 5;
     p.limit = 256 * 1024;
     p.unset.insert(p.unset.end(), {"TMUX", "TMUX_PANE", "BASH_ENV", "ENV", "CLAUDECODE"});
-    const auto help = execute(p);
-    const auto text = normalized_help(help.out);
-    const auto option = text.find("--cloud [description|session_id|url]");
-    const auto cloud = option == std::string::npos ? std::string_view{} :
-        std::string_view(text).substr(option, text.find(" -", option) - option);
-    if (help.code || help.cancelled || help.truncated || help.timed_out ||
-        cloud.find("or attach to an existing") == std::string_view::npos ||
-        text.find("--ax-screen-reader ") == std::string::npos ||
-        text.find("--safe-mode ") == std::string::npos)
+    if (!supports_attachment(execute(p)))
         return manual_collection(j, "Could not confirm attachment support in the Claude CLI.");
     p.limit = 4 * 1024 * 1024;
     Terminal terminal(std::move(p));
@@ -148,20 +153,23 @@ Outcome watch_claude(const Job& j, Proc p, const std::string& cli, const std::st
                    "--safe-mode", "--ax-screen-reader", "--cloud", id});
     auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(j.timeout) + 45s;
     auto delay = 200ms;
+    std::string previous;
     while (std::chrono::steady_clock::now() < deadline && !fs::exists(j.dir / "cancel")) {
         auto screen = terminal.screen();
-        if (screen.find(j.id) != std::string::npos) {
-            if (auto receipt = find_receipt(screen, j.id, true))
-                return import_receipt(j, *receipt);
+        // Repeated captures while the VM is busy need no JSON or notice parsing.
+        if (screen != previous) {
+            if (screen.find(j.id) != std::string::npos) {
+                if (auto receipt = find_receipt(screen, j.id, true))
+                    return import_receipt(j, *receipt);
+            }
+            const auto notice = normalized_text(screen, true);
+            for (const auto* marker : {"attaching to an existing cloud session is not", "do you trust",
+                                       "trust this folder", "trust the files", "please run /login",
+                                       "sign in to claude", "not enabled for your account"})
+                if (notice.find(marker) != std::string::npos)
+                    return manual_collection(j, "Claude blocked automatic attachment or requires interaction.");
+            previous = std::move(screen);
         }
-        auto notice = normalized_help(screen);
-        for (auto& c : notice)
-            if (c >= 'A' && c <= 'Z') c += 'a' - 'A';
-        for (const auto* marker : {"attaching to an existing cloud session is not", "do you trust",
-                                   "trust this folder", "trust the files", "please run /login",
-                                   "sign in to claude", "not enabled for your account"})
-            if (notice.find(marker) != std::string::npos)
-                return manual_collection(j, "Claude blocked automatic attachment or requires interaction.");
         std::this_thread::sleep_for(delay);
         delay = std::min(delay * 2, 2000ms);
     }
@@ -190,28 +198,33 @@ Outcome run_claude(const Job& j, const Save& save) {
         p.args = {"git", "init", "-q", "--template=", "--initial-branch=main"};
         if (execute(p).code != 0)
             return {"blocked", {}, "Cannot initialize the isolated Claude workspace. Check Git."};
+
+        // Check sign-in in the empty repository before encoding or staging user input.
+        fs::path cli = j.bin.empty() ? "claude" : j.bin;
+        if (cli.has_parent_path()) cli = fs::absolute(cli);
+        p.cancel_file = j.dir / "cancel";
+        {
+            p.args = {cli.string(), "auth", "status", "--json"};
+            const auto auth = execute(p);
+            if (auth.cancelled) return cancelled;
+            const auto login = json::parse(auth.out, nullptr, false);
+            const auto method = login.is_object() ? login.value("authMethod", "") : "";
+            if (auth.code != 0 || auth.truncated || auth.timed_out ||
+                (method != "claude.ai" && method != "oauth_token") || !login.value("loggedIn", false))
+                return {"blocked", {}, "Claude cloud requires a signed-in Anthropic account. Check claude auth status."};
+        }
+
         // Keep potentially large payloads out of the CLI argument list. This
         // generated wrapper is the only file that will be bundled for upload.
         atomic_write(path / "stratopass_job.py", python_source(j));
         p.args = {"git", "add", "--force", "--", "stratopass_job.py"};
-        if (execute(p).code != 0)
-            return {"blocked", {}, "Cannot stage the Claude job wrapper."};
+        if (const auto stage = execute(p); stage.code != 0)
+            return stage.cancelled ? cancelled : Outcome{"blocked", {}, "Cannot stage the Claude job wrapper."};
+        // A disposable, single-commit repository does not need Git's maintenance subprocess.
         p.args = {"git", "-c", "user.name=StratoPass", "-c", "user.email=job@localhost",
-                  "commit", "-q", "-m", "Run StratoPass job"};
-        if (execute(p).code != 0)
-            return {"blocked", {}, "Cannot create the isolated Claude workspace commit."};
-
-        fs::path cli = j.bin.empty() ? "claude" : j.bin;
-        if (cli.has_parent_path()) cli = fs::absolute(cli);
-        p.cancel_file = j.dir / "cancel";
-        p.args = {cli.string(), "auth", "status", "--json"};
-        const auto auth = execute(p);
-        if (auth.cancelled) return cancelled;
-        const auto login = json::parse(auth.out, nullptr, false);
-        const auto method = login.is_object() ? login.value("authMethod", "") : "";
-        if (auth.code != 0 || (method != "claude.ai" && method != "oauth_token") ||
-            !login.value("loggedIn", false))
-            return {"blocked", {}, "Claude cloud requires a signed-in Anthropic account. Check claude auth status."};
+                  "-c", "maintenance.auto=false", "commit", "-q", "-m", "Run StratoPass job"};
+        if (const auto commit = execute(p); commit.code != 0)
+            return commit.cancelled ? cancelled : Outcome{"blocked", {}, "Cannot create the isolated Claude workspace commit."};
 
         p.args = {cli.string(), "--safe-mode", "--effort", "low", "--cloud", make_prompt(j)};
         p.timeout = 120;
@@ -229,7 +242,7 @@ Outcome run_claude(const Job& j, const Save& save) {
         save({{"remote_id", id}, {"url", url}, {"state", "running"}});
 #ifndef _WIN32
         try {
-            return watch_claude(j, p, cli.string(), id);
+            return watch_claude(j, std::move(p), cli.string(), id);
         } catch (const std::exception&) {
             return manual_collection(j, "Could not collect a verified Claude receipt through tmux.");
         }

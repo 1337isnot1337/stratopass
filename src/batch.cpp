@@ -4,8 +4,8 @@
 #include <atomic>
 #include <charconv>
 #include <iostream>
-#include <limits>
 #include <map>
+#include <system_error>
 #include <thread>
 #include <utility>
 #ifdef _WIN32
@@ -18,19 +18,17 @@
 
 namespace sf {
 namespace {
-struct Result {
-    int code;
-    json job;
-};
-
-Result invoke_run(const BatchRun &run, const Args &args, bool dry) {
-    Result result{};
-    result.code = run(args, dry, result.job);
-    return result;
+json read_manifest(const std::string &path) {
+    const auto data = read_file(path, 1024 * 1024);
+    auto manifest = json::parse(data, nullptr, false);
+    if (data.find('\0') != std::string::npos || !manifest.is_array() || manifest.empty())
+        throw std::invalid_argument("expected a nonempty JSON array of run argument arrays");
+    if (manifest.size() > 256) throw std::invalid_argument("batch accepts at most 256 jobs");
+    return manifest;
 }
 
-Result unknown(const char *message) {
-    return {125, {{"state", "unknown"}, {"exit", nullptr}, {"message", message}}};
+json unknown(const char *message) {
+    return {{"state", "unknown"}, {"exit", nullptr}, {"message", message}};
 }
 
 // BatchRun parses its arguments twice. Give both passes the same script even
@@ -82,7 +80,7 @@ struct Workers {
     }
 };
 
-std::vector<Result> run_rows(const json &manifest, const BatchRun &run, bool dry, size_t jobs);
+int run_rows(json::array_t &rows, const BatchRun &run, bool dry, size_t jobs);
 } // namespace
 
 int batch(const Args &args, const BatchRun &run) {
@@ -105,86 +103,102 @@ int batch(const Args &args, const BatchRun &run) {
             throw std::invalid_argument("invalid batch option: " + args[i]);
     }
 
-    const auto data = read_file(args.front(), 1024 * 1024);
-    const json manifest = json::parse(data, nullptr, false);
-    if (data.find('\0') != std::string::npos || !manifest.is_array() || manifest.empty())
-        throw std::invalid_argument("expected a nonempty JSON array of run argument arrays");
-    if (manifest.size() > 256) throw std::invalid_argument("batch accepts at most 256 jobs");
-
     // Finish the workers and remove staged scripts before writing to a possibly closed pipe.
-    auto results = run_rows(manifest, run, dry, jobs);
-    int code = 0;
-    json report = json::array();
-    for (auto &result : results) {
-        if (!code) code = result.code;
-        report.push_back(std::move(result.job));
-    }
+    auto report = read_manifest(args.front());
+    const int code = run_rows(report.get_ref<json::array_t &>(), run, dry, jobs);
     std::cout << report.dump(as_json ? -1 : 2, ' ', false, json::error_handler_t::replace) << '\n';
     return code;
 }
 
 namespace {
-std::vector<Result> run_rows(const json &manifest, const BatchRun &run, bool dry, size_t jobs) {
+int run_rows(json::array_t &rows, const BatchRun &run, bool dry, size_t jobs) {
     Scripts scripts;
-    std::vector<Args> commands;
-    std::vector<Result> results;
-    for (const auto &row : manifest) {
-        const auto label = "batch entry " + std::to_string(commands.size() + 1) + ": ";
-        if (!row.is_array() || row.empty())
-            throw std::invalid_argument(label + "expected a nonempty array");
-        auto &command = commands.emplace_back();
-        for (const auto &arg : row) {
-            if (!arg.is_string() || arg.get_ref<const std::string &>().find('\0') != std::string::npos)
-                throw std::invalid_argument(label + "expected strings without NUL");
-            command.push_back(arg.get<std::string>());
-        }
+    std::vector<int> codes(rows.size());
+    std::vector<Args> commands(dry ? 0 : rows.size());
+    Args scratch;
+    for (size_t index = 0; index < rows.size(); ++index) {
         try {
-            // All allowed per-row options take a value. Leave missing values
-            // to the run parser and never rewrite the program's own arguments.
+            // Reuse the manifest's fixed slots for the ordered report. A dry run
+            // needs only one command buffer, and live runs can discard each plan.
+            auto &row = rows[index];
+            if (!row.is_array() || row.empty())
+                throw std::invalid_argument("expected a nonempty array");
+            auto &command = dry ? scratch : commands[index];
+            command.clear();
+            command.reserve(row.size());
+            for (auto &arg : row) {
+                auto *value = arg.get_ptr<std::string *>();
+                if (!value || value->find('\0') != std::string::npos)
+                    throw std::invalid_argument("expected strings without NUL");
+                command.push_back(std::move(*value));
+            }
+            row = nullptr;
+
+            // --account, --env and --capture each consume one value. Leave
+            // provider and numeric checks to the same parser as a direct run.
             std::string *script = nullptr;
             for (size_t i = 0; i < command.size() && command[i] != "--"; i += 2) {
                 if (command[i] == "--dry-run" || command[i] == "--json")
                     throw std::invalid_argument("use --dry-run and --json on batch only");
-                if (i + 1 == command.size() || command[i + 1] == "--" || command[i + 1].empty()) break;
+                if (i + 1 == command.size() || command[i + 1] == "--") break;
                 if (command[i] == "--script") script = &command[i + 1];
             }
-            results.emplace_back(invoke_run(run, command, true));
-            if (!dry && script) scripts.snapshot(*script);
+            // Validate the exact copy used at execution, even if the original
+            // changes during preflight. Dry runs never create staging files.
+            if (!dry && script && !script->empty()) scripts.snapshot(*script);
+            codes[index] = run(command, true, row);
+            if (!dry) {
+                if (codes[index] != 0) throw std::invalid_argument("preflight failed");
+                row = nullptr;
+            }
         } catch (const std::exception &e) {
-            throw std::invalid_argument(label + e.what());
+            throw std::invalid_argument("batch entry " + std::to_string(index + 1) + ": " + e.what());
         } catch (...) {
-            throw std::invalid_argument(label + "preflight failed");
+            throw std::invalid_argument("batch entry " + std::to_string(index + 1) + ": preflight failed");
         }
     }
 
-    if (!dry) {
+    const auto execute_row = [&](size_t i) {
+        try {
+            // Release finished commands without waiting for the slowest row.
+            const auto command = std::move(commands[i]);
+            codes[i] = run(command, false, rows[i]);
+        } catch (const std::exception &e) {
+            codes[i] = 125;
+            rows[i] = unknown(e.what());
+        } catch (...) {
+            codes[i] = 125;
+            rows[i] = unknown("batch execution failed");
+        }
+    };
+    const auto count = std::min(jobs, commands.size());
+    if (count == 1) {
+        for (size_t i = 0; i < commands.size(); ++i) execute_row(i);
+    } else if (count > 1) {
         std::atomic_size_t next{0};
         Workers workers;
-        const auto count = std::min(jobs, commands.size());
         workers.slots.reserve(count - 1);
-        // Each worker claims a distinct result slot. Neither vector resizes here.
-        auto worker = [&next, &commands, &results, &run] {
+        // The counter only assigns distinct slots. Joining publishes the results.
+        auto worker = [&] {
             for (;;) {
-                const size_t i = next.fetch_add(1);
+                const size_t i = next.fetch_add(1, std::memory_order_relaxed);
                 if (i >= commands.size()) return;
-                try {
-                    results[i] = invoke_run(run, commands[i], false);
-                } catch (const std::exception &e) {
-                    results[i] = unknown(e.what());
-                } catch (...) {
-                    results[i] = unknown("batch execution failed");
-                }
+                execute_row(i);
             }
         };
         try {
-            for (size_t n = 1; n < count; ++n)
+            for (size_t n = 1; n < count; ++n) {
+                if (next.load(std::memory_order_relaxed) >= commands.size() - 1) break;
                 workers.slots.emplace_back(worker);
+            }
         } catch (const std::system_error &) {
             // Thread creation failed. The caller can still drain the queue.
         }
         worker();
     } // Join before returning results or removing the scripts they reference.
-    return results;
+    for (int code : codes)
+        if (code) return code;
+    return 0;
 }
 } // namespace
 } // namespace sf

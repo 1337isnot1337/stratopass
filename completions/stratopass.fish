@@ -24,6 +24,9 @@ complete -c stratopass -n "$top" -s h -l help -d 'Show help'
 complete -c stratopass -n "$top" -l version -d 'Show the version'
 complete -c stratopass -n "$top" -a run -d 'Run a job and wait for it'
 complete -c stratopass -n "$top" -a submit -d 'Start a detached job'
+complete -c stratopass -n "$top" -a accounts -d 'List or manage accounts'
+complete -c stratopass -n "$top" -a health -d 'Show recent provider and account health'
+complete -c stratopass -n "$top" -a prune -d 'Preview or remove old job logs'
 complete -c stratopass -n "$top" -a list -d 'List jobs'
 complete -c stratopass -n "$top" -a stats -d 'Show provider statistics'
 complete -c stratopass -n "$top" -a doctor -d 'Check provider setup'
@@ -44,43 +47,104 @@ complete -c stratopass -n '__stratopass_command pull; and test (count (commandli
 
 # Consume complete option/value pairs so a path named "claude" or "-w"
 # cannot change the available providers. Leave a pending option completable.
-function __stratopass_can_offer
-    set -l words (commandline -opc)[3..-1]
+function __stratopass_options
+    set -l words (commandline -opc)
+    set -l command $words[2]
+    if test "$command" = accounts
+        set words $words[5..-1]
+    else
+        set words $words[3..-1]
+    end
+    set -l provider ''
+    set -l used
     while test (count $words) -ge 2
         switch $words[1]
             case --json --dry-run
                 set -e words[1]
                 continue
-            case --provider --profile
-                test "$argv[1]" = provider; and return 1
-                if test "$words[1]" = --provider; and contains -- "$words[2]" colab codex-agent claude local
-                    return 1
-                end
+            case --provider
+                set provider "$words[2]"
+            case --profile --account
+                set provider "$words[1]"
             case -w --workspace
-                test "$argv[1]" = workspace; and return 1
+                set -a used workspace
+            case --bin
+                set -a used bin
+            case --env
+                set -a used env
+            case --capture
+                set -a used capture
         end
         set -e words[1..2]
     end
-    return 0
-end
-
-function __stratopass_providers
-    printf '%s\n' codex ssh dock raft gemini colab-ssh
-    __stratopass_can_offer workspace; and printf '%s\n' colab codex-agent claude local
+    contains -- "$argv[1]" $used; and return 1
+    switch "$argv[1]"
+        case selector
+            test -z "$provider"
+        case account
+            test -z "$provider"; and not contains -- workspace $used
+        case workspace
+            not contains -- env $used; and not contains -- "$provider" --account colab codex-agent claude local
+        case env
+            test "$provider" = codex-agent
+        case capture
+            # Without a selector the provider defaults to Codex over SSH.
+            not contains -- env $used; and contains -- "$provider" '' codex ssh
+        case bin
+            return 0
+        case providers
+            if contains -- env $used
+                echo codex-agent
+            else if contains -- capture $used
+                printf '%s\n' codex ssh
+            else
+                printf '%s\n' codex ssh dock raft gemini colab-ssh
+                if not contains -- workspace $used
+                    printf '%s\n' colab codex-agent claude
+                    test "$command" = accounts; or echo local
+                end
+            end
+    end
 end
 
 set -l run '__stratopass_command run submit'
-set -l provider "$run; and __stratopass_can_offer provider"
-complete -c stratopass -n "$provider" -l provider -x -a '(__stratopass_providers)' -d 'Execution provider'
-complete -c stratopass -n "$run; and __stratopass_can_offer workspace" -s w -l workspace -x -d 'Provider workspace'
+set -l provider "$run; and __stratopass_options selector"
+complete -c stratopass -n "$provider" -l provider -x -a '(__stratopass_options providers)' -d 'Execution provider'
+complete -c stratopass -n "$run; and __stratopass_options workspace" -s w -l workspace -x -d 'Provider workspace'
 complete -c stratopass -n "$provider" -l profile -x -d 'Configuration profile'
+complete -c stratopass -n "$run; and __stratopass_options account" -l account -x -d 'Account name'
+complete -c stratopass -n "$run; and __stratopass_options env" -l env -x -d 'Codex agent environment ID'
+complete -c stratopass -n "$run; and __stratopass_options capture" -l capture -x -d 'Limit SSH output capture in bytes'
 complete -c stratopass -n "$run" -l timeout -x -d 'Timeout in seconds'
 complete -c stratopass -n "$run" -l tail -x -d 'Bytes to retain per output stream'
 complete -c stratopass -n "$run" -l cwd -x -a '(__fish_complete_directories)' -d 'Working directory'
 complete -c stratopass -n "$run" -l script -rF -d 'Local script file'
 complete -c stratopass -n "$run" -a -- -d 'Pass the program and arguments'
-complete -c stratopass -n '__stratopass_command run submit list stats doctor' -l json -d 'Print JSON'
+complete -c stratopass -n '__stratopass_command run submit stats doctor' -l json -d 'Print JSON'
 complete -c stratopass -n "$run" -l dry-run -d 'Validate without running'
+
+set -l accounts '__stratopass_command accounts; and test (count (commandline -opc)) -eq 2'
+complete -c stratopass -n "$accounts" -l json -d 'Print accounts as JSON'
+complete -c stratopass -n "$accounts" -l brief -d 'Print a short account summary'
+complete -c stratopass -n "$accounts" -a add -d 'Add a named account'
+complete -c stratopass -n "$accounts" -a remove -d 'Remove a named account'
+complete -c stratopass -n "$accounts" -a enable -d 'Enable a named account'
+complete -c stratopass -n "$accounts" -a disable -d 'Disable a named account'
+complete -c stratopass -n "$accounts" -a quota -d 'Configure account quota checks'
+set -l quota '__stratopass_command accounts; and test (count (commandline -opc)) -eq 3; and test (commandline -opc)[3] = quota'
+complete -c stratopass -n "$quota" -a off -d 'Disable quota checks'
+complete -c stratopass -n "$quota" -a / -d 'Absolute path to the quota executable'
+complete -c stratopass -n "$quota; and string match -qr '^~?/' -- (commandline -ct)" -F
+set -l add '__stratopass_command accounts; and test (count (commandline -opc)) -ge 4; and test (commandline -opc)[3] = add'
+complete -c stratopass -n "$add; and __stratopass_options selector" -l provider -x -a '(__stratopass_options providers)' -d 'Account provider'
+complete -c stratopass -n "$add; and __stratopass_options bin" -l bin -rF -d 'Provider executable'
+complete -c stratopass -n "$add; and __stratopass_options workspace" -s w -x -d 'Provider workspace'
+
+complete -c stratopass -n '__stratopass_command list health prune; and not contains -- --json (commandline -opc)' -l json -d 'Print JSON'
+complete -c stratopass -n '__stratopass_command list; and not contains -- --limit (commandline -opc)[3..-2]' -l limit -x -d 'Maximum number of jobs to list'
+complete -c stratopass -n '__stratopass_command health; and not contains -- --since (commandline -opc)[3..-2]' -l since -x -d 'Look back this many seconds'
+complete -c stratopass -n '__stratopass_command prune; and not contains -- --older-than (commandline -opc)[3..-2]' -l older-than -x -d 'Minimum job age in seconds'
+complete -c stratopass -n '__stratopass_command prune; and not contains -- --apply (commandline -opc)' -l apply -d 'Delete the selected logs'
 
 complete -c stratopass -n '__stratopass_command batch; and test (count (commandline -opc)) -eq 2' -F
 set -l batch '__stratopass_command batch; and test (count (commandline -opc)) -ge 3'

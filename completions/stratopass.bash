@@ -1,24 +1,43 @@
 # Bash completion for stratopass. Never invoke the CLI or a provider on Tab.
 _stratopass() {
     local cur=${COMP_WORDS[COMP_CWORD]} prev=${COMP_WORDS[COMP_CWORD-1]}
-    local words i state dir id script=0 pending='' provider='' workspace=0
+    local cmd=${COMP_WORDS[1]} words i state dir id script=0 pending='' provider='' workspace=0
     COMPREPLY=()
 
     if (( COMP_CWORD == 1 )); then
-        words='run submit list stats doctor batch wait status result logs cancel collect push pull help -h --help --version'
+        words='run submit accounts health prune list stats doctor batch wait status result logs cancel collect push pull help -h --help --version'
+    elif [[ $cmd == accounts && COMP_CWORD -eq 2 ]]; then
+        words='--json --brief add remove enable disable quota'
+    elif [[ $cmd == accounts && ${COMP_WORDS[2]} == quota ]]; then
+        (( COMP_CWORD == 3 )) || return 0
+        if [[ $cur == /* ]]; then
+            compopt -o default
+            return 0
+        fi
+        words='off /'
     else
-        case ${COMP_WORDS[1]} in
-            run|submit)
-                for ((i = 2; i < COMP_CWORD; ++i)); do
+        case $cmd in
+            run|submit|accounts)
+                local start=2 have_bin=0 have_env=0 have_capture=0
+                if [[ $cmd == accounts ]]; then
+                    # Only "accounts add NAME" takes options after the name.
+                    [[ ${COMP_WORDS[2]} == add && COMP_CWORD -ge 4 ]] || return 0
+                    start=4
+                fi
+                for ((i = start; i < COMP_CWORD; ++i)); do
                     if [[ -n $pending ]]; then
                         case $pending in
                             --provider) provider=${COMP_WORDS[i]} ;;
-                            --profile) provider=profile ;;
+                            --profile|--account) provider=$pending ;;
+                            --bin) have_bin=1 ;;
+                            --env) have_env=1 ;;
+                            --capture) have_capture=1 ;;
                             -w|--workspace) workspace=1 ;;
                             --script) script=1 ;;
                         esac
                         pending=''
                     elif [[ ${COMP_WORDS[i]} == -- ]]; then
+                        [[ $cmd != accounts ]] || return 0
                         if (( !script && COMP_CWORD == i + 1 )); then
                             mapfile -t COMPREPLY < <(compgen -c -- "$cur")
                         else
@@ -31,20 +50,47 @@ _stratopass() {
                 done
                 case $pending in
                     --provider)
-                        words='codex ssh dock raft gemini colab-ssh'
-                        if (( !workspace )); then
-                            words+=' colab codex-agent claude local'
+                        if (( have_capture )); then
+                            words='codex ssh'
+                        elif (( have_env )); then
+                            words='codex-agent'
+                        else
+                            words='codex ssh dock raft gemini colab-ssh'
+                            if (( !workspace )); then
+                                words+=' colab codex-agent claude'
+                                [[ $cmd == accounts ]] || words+=' local'
+                            fi
                         fi
                         ;;
-                    -w|--workspace|--profile|--timeout|--tail) return 0 ;;
+                    -w|--workspace|--profile|--account|--env|--timeout|--tail|--capture) return 0 ;;
                     --cwd) compopt -o dirnames; return 0 ;;
-                    --script) compopt -o default; return 0 ;;
+                    --script|--bin) compopt -o default; return 0 ;;
                     *)
-                        words='--timeout --tail --cwd --script --json --dry-run --'
-                        [[ -n $provider ]] || words+=" --provider --profile"
+                        if [[ $cmd == accounts ]]; then
+                            words=''
+                            [[ -n $provider ]] || words+=' --provider'
+                            (( have_bin )) || words+=' --bin'
+                        else
+                            words='--timeout --tail --cwd --script --json --dry-run --'
+                            if [[ -z $provider ]]; then
+                                words+=' --provider --profile'
+                                (( workspace )) || words+=' --account'
+                            fi
+                            if [[ ${provider:-codex} == codex || $provider == ssh ]] && (( !have_capture && !have_env )); then
+                                words+=' --capture'
+                            fi
+                            if [[ $provider == codex-agent ]] && (( !have_env )); then
+                                words+=' --env'
+                            fi
+                        fi
                         case ${provider:-codex} in
-                            colab|codex-agent|claude|local) ;;
-                            *) (( workspace )) || words+=" -w --workspace" ;;
+                            --account|colab|codex-agent|claude|local) ;;
+                            *)
+                                if (( !workspace && !have_env )); then
+                                    words+=' -w'
+                                    [[ $cmd == accounts ]] || words+=' --workspace'
+                                fi
+                                ;;
                         esac
                         ;;
                 esac
@@ -76,7 +122,24 @@ _stratopass() {
                     done
                 fi
                 ;;
-            doctor|list|stats)
+            health|list|prune)
+                case $cmd in
+                    health) words='--json --since' ;;
+                    list) words='--json --limit' ;;
+                    prune) words='--older-than --apply --json' ;;
+                esac
+                local opt
+                for ((i = 2; i < COMP_CWORD; ++i)); do
+                    opt=${COMP_WORDS[i]}
+                    case $opt in
+                        --json|--apply) ;;
+                        --since|--limit|--older-than) (( ++i < COMP_CWORD )) || return 0 ;;
+                        *) return 0 ;;
+                    esac
+                    words=${words/$opt/}
+                done
+                ;;
+            doctor|stats)
                 (( COMP_CWORD == 2 )) || return 0
                 words='--json'
                 ;;

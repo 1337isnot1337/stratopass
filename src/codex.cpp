@@ -1,7 +1,6 @@
 #include "sf.hpp"
 
 #include <cstdlib>
-#include <sstream>
 #include <string_view>
 #include <utility>
 #ifdef _WIN32
@@ -104,6 +103,10 @@ Outcome run_codex(const Job& j, const Save& save) {
         p.cancel_file = j.dir / "cancel";
         if (fs::exists(p.cancel_file))
             return {"cancelled", {}, "Cancelled before Codex submission"};
+        constexpr auto id_chars = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-";
+        if (j.env.size() > 255 || j.env.find_first_of("._-") == 0 ||
+            j.env.find_first_not_of(id_chars) != std::string::npos)
+            return {"blocked", {}, "Invalid Codex Cloud environment ID"};
         if (j.bin.empty() || j.bin.find('\0') != std::string::npos)
             return {"blocked", {}, "Codex CLI unavailable"};
         std::string program = j.bin;
@@ -138,6 +141,7 @@ Outcome run_codex(const Job& j, const Save& save) {
         strip_git_environment(p);
         p.args = {program, "exec", "--cloud",
                   "--json", "--effort", "low", "--skip-git-repo-check", "-"};
+        if (!j.env.empty()) p.args.insert(p.args.end() - 1, {"--env", j.env});
         p.input = make_prompt(j);
         // Cloud limits the encoded text request to 64 MiB. Reject prompts that
         // cannot fit even before framing, before the CLI creates a thread.
@@ -148,19 +152,23 @@ Outcome run_codex(const Job& j, const Save& save) {
 
         save({{"state", "submitting"}});
         submitted = true;
-        Capture result = execute(p);
+        const auto result = execute(p);
         // Even a failed transport may have returned a usable thread identifier.
-        std::istringstream events(std::move(result.out));
-        std::string line, message;
+        std::string_view events = result.out;
+        std::string message;
         bool have_thread = false, complete = false;
-        while (std::getline(events, line)) {
+        while (!events.empty()) {
+            // A single event can contain both Base64 tails. Parse directly from the capture.
+            const auto nl = events.find('\n');
+            const auto line = events.substr(0, nl);
+            events.remove_prefix(nl == events.npos ? events.size() : nl + 1);
             if (line.find_first_not_of(" \t\r") == line.npos) continue;
-            const auto event = json::parse(line);
-            const auto type = event.at("type").get<std::string>();
+            auto event = json::parse(line.begin(), line.end());
+            const auto& type = event.at("type").get_ref<const std::string&>();
             if (type == "error" || type == "turn.failed" || complete)
                 return {"unknown", {}, "Codex returned a failed or ambiguous turn"};
             if (type == "thread.started") {
-                const auto id = event.at("thread_id").get<std::string>();
+                const auto& id = event.at("thread_id").get_ref<const std::string&>();
                 if (have_thread || !thread_uuid(id))
                     return {"unknown", {}, "Codex returned an invalid thread identifier"};
                 have_thread = true;
@@ -168,28 +176,29 @@ Outcome run_codex(const Job& j, const Save& save) {
             } else if (type == "turn.started") {
                 message.clear();
             } else if (type == "item.completed") {
-                const auto& item = event.at("item");
+                auto& item = event.at("item");
                 if (!have_thread || item.at("type") != "agent_message") continue;
                 // Older models omit phase. A completed commentary or partial
                 // answer is still an intermediate message, even after backfill.
                 const auto phase = item.find("phase");
                 if (phase != item.end() && !phase->is_null() && *phase != "final_answer") continue;
-                message = item.at("text").get<std::string>();
+                message = std::move(item.at("text").get_ref<std::string&>());
             } else if (type == "turn.completed") {
                 complete = true;
                 json counts = json::object();
+                bool measured = false;
                 if (event.contains("usage")) {
                     const auto& usage = event.at("usage");
                     for (auto key : {"input_tokens", "cached_input_tokens", "cache_write_input_tokens",
                                      "output_tokens", "reasoning_output_tokens", "total_tokens"}) {
-                        if (usage.contains(key) && usage.at(key).is_number_unsigned())
-                            counts[key] = usage.at(key);
+                        auto value = usage.find(key);
+                        if (value == usage.end() || !value->is_number_unsigned()) continue;
+                        counts[key] = *value;
+                        measured |= *value != 0;
                     }
                 }
                 // Some Cloud CLI versions emit all zeros without a usage event.
                 // A completed agent response necessarily used model tokens.
-                bool measured=false;
-                for (const auto& v : counts) measured |= v != 0;
                 if (measured) save({{"usage", counts}});
             }
         }

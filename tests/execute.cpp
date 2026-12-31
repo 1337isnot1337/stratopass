@@ -6,6 +6,7 @@
 #include <fstream>
 #include <iostream>
 #include <iterator>
+#include <optional>
 #include <sstream>
 #include <stdexcept>
 #include <string>
@@ -28,6 +29,34 @@ struct TempDir {
     ~TempDir() {
         std::error_code ec;
         fs::remove_all(path, ec);
+    }
+};
+
+struct SignalScope {
+    int number;
+    struct sigaction previous{}, action{};
+    sigset_t previous_mask{};
+    SignalScope(int sig, void (*handler)(int)) : number(sig) {
+        action.sa_handler = handler;
+        // Darwin provides the signal set operations as function-like macros.
+        sigemptyset(&action.sa_mask);
+        sigset_t one;
+        sigemptyset(&one);
+        sigaddset(&one, sig);
+        check(::sigaction(sig, &action, &previous) == 0, "install test signal handler");
+        check(::sigprocmask(SIG_UNBLOCK, &one, &previous_mask) == 0, "unblock test signal");
+    }
+    void verify() const {
+        struct sigaction current{};
+        sigset_t mask;
+        check(::sigaction(number, nullptr, &current) == 0 && current.sa_handler == action.sa_handler,
+              "changed caller's signal disposition");
+        check(::sigprocmask(SIG_SETMASK, nullptr, &mask) == 0 && !sigismember(&mask, number),
+              "changed caller's signal mask");
+    }
+    ~SignalScope() {
+        ::sigaction(number, &previous, nullptr);
+        ::sigprocmask(SIG_SETMASK, &previous_mask, nullptr);
     }
 };
 
@@ -83,14 +112,9 @@ void streams(const fs::path& dir, const char* self) {
     // Reuse the files to catch stale tails, even with capture disabled.
     p.args = {"/bin/sh", "-c", "exec 0<&-; printf ok; printf err >&2; exit 23"};
     p.limit = 0;
-    sigset_t broken_pipe;
-    // Darwin provides these as function-like macros.
-    sigemptyset(&broken_pipe);
-    sigaddset(&broken_pipe, SIGPIPE);
-    check(std::signal(SIGPIPE, SIG_DFL) != SIG_ERR, "set SIGPIPE");
-    check(::sigprocmask(SIG_UNBLOCK, &broken_pipe, nullptr) == 0, "unblock SIGPIPE");
+    SignalScope broken_pipe(SIGPIPE, SIG_DFL);
     r = sf::execute(p);
-    check(std::signal(SIGPIPE, SIG_DFL) == SIG_DFL, "changed caller's SIGPIPE disposition");
+    broken_pipe.verify();
     check(r.code == 23 && r.out.empty() && r.err.empty() && r.truncated, "early stdin close");
     check(contents(p.out_file) == "ok" && contents(p.err_file) == "err", "zero-cap spools");
 
@@ -99,6 +123,7 @@ void streams(const fs::path& dir, const char* self) {
     p.args = {self, "close-stdin"};
     p.limit = out.size();
     r = sf::execute(p);
+    broken_pipe.verify();
     check(r.code == 37 && !r.timed_out && !r.cancelled, "lost status after stdin close");
     check(!r.truncated && r.out == out && r.err == err, "lost capture after stdin close");
     check(contents(p.out_file) == out && contents(p.err_file) == err, "lost spools after stdin close");
@@ -122,6 +147,58 @@ void environment(const fs::path& dir) {
     check(fs::current_path() == cwd && std::getenv("SF_CHANGE") && std::getenv("SF_DROP") &&
           std::string(std::getenv("SF_CHANGE")) == "old" && std::string(std::getenv("SF_DROP")) == "drop",
           "changed parent cwd or environment");
+}
+
+void launch_errors(const fs::path& dir) {
+    // Exercise inherited PATH lookup after chdir, including a failed first entry.
+    // An executable text file with no interpreter must never run through a shell.
+    const auto text = dir / "plain-text";
+    std::ofstream{text} << "printf shell-fallback; exit 19\n";
+    fs::permissions(text, fs::perms::owner_read | fs::perms::owner_exec);
+    std::optional<std::string> saved;
+    if (const auto* path = std::getenv("PATH")) saved = path;
+    check(::setenv("PATH", "missing:.", 1) == 0, "set test PATH");
+    sf::Proc p;
+    p.cwd = dir;
+    p.args = {"plain-text"};
+    const auto invalid = sf::execute(p);
+    p.args = {"no-such-program"};
+    const auto missing = sf::execute(p);
+    check((saved ? ::setenv("PATH", saved->c_str(), 1) : ::unsetenv("PATH")) == 0, "restore PATH");
+    check(invalid.launch_failed && invalid.code == 126 && invalid.out.empty() && !invalid.err.empty(),
+          "executable text must fail without shell fallback");
+    check(missing.launch_failed && missing.code == 127 && !missing.err.empty(), "missing executable");
+    for (const int code : {126, 127}) {
+        p.args = {"/bin/sh", "-c", "exit " + std::to_string(code)};
+        const auto ran = sf::execute(p);
+        check(!ran.launch_failed && ran.code == code, "mistook program exit for spawn failure");
+    }
+}
+
+volatile std::sig_atomic_t interrupted = 0;
+
+void interrupted_exit(const char* self) {
+    SignalScope wake(SIGUSR1, [](int) { interrupted = 1; });
+    sf::Proc p;
+    p.args = {self, "interrupt", std::to_string(::getpid())};
+    const auto run = [&] {
+        interrupted = 0;
+        const auto result = sf::execute(p);
+        wake.verify();
+        check(interrupted && result.code == 29 && result.out.empty() && result.err.empty(),
+              "lost child status after interrupted wait with closed pipes");
+    };
+    run();
+    // A vacant fd 0 forces the Linux pidfd optimization to use its portable
+    // fallback. After both EOFs there is no other descriptor to wake poll.
+    const int saved = ::dup(STDIN_FILENO);
+    check(saved >= 0 || errno == EBADF, "save stdin");
+    if (saved >= 0) check(::close(STDIN_FILENO) == 0, "close stdin");
+    run();
+    if (saved >= 0) {
+        check(::dup2(saved, STDIN_FILENO) == STDIN_FILENO, "restore stdin");
+        ::close(saved);
+    }
 }
 
 void stop(const fs::path& dir, bool cancel) {
@@ -158,6 +235,16 @@ void stop(const fs::path& dir, bool cancel) {
 
 int main(int argc, char** argv) try {
     if (argc == 2 && std::string(argv[1]) == "pump") return pump();
+    if (argc == 3 && std::string(argv[1]) == "interrupt") {
+        ::close(STDOUT_FILENO);
+        ::close(STDERR_FILENO);
+        ::usleep(30000);
+        const auto parent = ::getppid();
+        if (parent <= 1 || std::to_string(parent) != argv[2] || ::kill(parent, SIGUSR1) < 0)
+            return 30;
+        ::usleep(30000);
+        return 29;
+    }
     if (argc == 2 && std::string(argv[1]) == "close-stdin") {
         check(::close(STDIN_FILENO) == 0, "close stdin");
         std::cout << payload('O') << std::flush;
@@ -168,6 +255,8 @@ int main(int argc, char** argv) try {
     TempDir dir;
     streams(dir.path, argv[0]);
     environment(dir.path);
+    launch_errors(dir.path);
+    interrupted_exit(argv[0]);
 #ifdef __linux__
     // Adopt the orphan to distinguish a killed descendant from one still running.
     check(::prctl(PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0) == 0, "set child subreaper");

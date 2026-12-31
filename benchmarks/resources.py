@@ -1,11 +1,14 @@
 """Compare absolute StratoPass executable paths offline on Linux, one JSON line each.
 
+Pass the baseline first (v0.2.0), then the candidate (v0.3.0). Each candidate
+includes per-metric comparisons. Regressions fail the command after JSON output.
 Each case discards one warmup and times three whole CLI invocations, alternating
 binary order. Batches use one worker. Filesystem speed and CI load affect timing.
 Linux wait4 includes CPU from reaped descendants. Peak RSS is the largest
 individual process high-water mark in KiB and can include memory inherited
 before exec. A peak near the bare /bin/true control cannot distinguish CLI
 memory from launcher overhead. Do not subtract the control or infer tree RSS.
+History cases use GNU time, whose CPU counters have 10 ms resolution.
 """
 import argparse
 import json
@@ -17,19 +20,39 @@ import tempfile
 import time
 
 
-TRUE = ["--provider", "local", "--timeout", "5", "--", "/bin/true"]
+LOCAL = ["--provider", "local", "--timeout", "5", "--"]
+TRUE = [*LOCAL, "/bin/true"]
 SAMPLES = 3
+COMMANDS = {"local_true": dict(count=1), "batch_dry_32": dict(count=32, dry=True),
+            "batch_run_8": dict(count=8), "batch_mixed_32": dict(count=32, mixed=True)}
+HISTORIES = {"stats": dict(count=5000), "stats_large": dict(count=20000, message_bytes=3072)}
+# Fail only if both the multiplier and the absolute increase are exceeded.
+# Time floors absorb scheduler noise. The RSS floor covers launcher variation.
+GATES = {"median_wall_ms": (5, 250), "median_cpu_ms": (4, 100), "peak_rss_kib": (3, 16 * 1024)}
 
 
-def sample(binary, count, dry):
+def mixed_row(i):
+    # Distinct bytes per job expose reordered results, truncated logs and stream mixing.
+    tag = f"row-{i}"
+    body = "x" * 8192
+    # Different failures followed by successes exercise the batch's first-error status.
+    code = i + 1 if i % 8 == 3 else 0
+    script = r'''printf '%s\000%s\n' "$1" "$2"; printf 'diagnostic:%s\n' "$1" >&2; exit "$3"'''
+    return ([*LOCAL, "/bin/sh", "-c", script, "sh", tag, body, str(code)], code,
+            f"{tag}\0{body}\n".encode(), f"diagnostic:{tag}\n".encode())
+
+
+def sample(binary, count, dry=False, mixed=False):
     with tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
         state = Path(tmp) / "state"
         env = {"HOME": tmp, "PATH": os.defpath, "STRATO_STATE": str(state)}
+        rows = [mixed_row(i) for i in range(count)] if mixed else [(TRUE, 0, b"", b"")] * count
+        expected_code = next((row[1] for row in rows if row[1]), 0)
         if count == 1:
-            args = [binary, "run", "--json", *TRUE]
+            args = [binary, "run", "--json", *rows[0][0]]
         else:
             manifest = Path(tmp) / "batch.json"
-            manifest.write_text(json.dumps([TRUE] * count))
+            manifest.write_text(json.dumps([row[0] for row in rows]))
             args = [binary, "batch", str(manifest), "--jobs", "1", "--json"]
             if dry:
                 args.append("--dry-run")
@@ -43,27 +66,29 @@ def sample(binary, count, dry):
         _, status, usage = os.wait4(pid, 0)
         elapsed = time.perf_counter() - start
 
-        if status or err.seek(0, os.SEEK_END):
+        actual_code = os.waitstatus_to_exitcode(status)
+        if actual_code != expected_code or err.seek(0, os.SEEK_END):
             err.seek(0)
-            raise RuntimeError(f"{binary} {args[1]} failed (wait status {status}): {err.read(512)!r}")
+            raise RuntimeError(f"{binary} {args[1]} exited {actual_code}, expected {expected_code}, "
+                               f"stderr: {err.read(512)!r}")
         out.seek(0)
         report = json.load(out)
         jobs = [report] if count == 1 else report
         if not isinstance(jobs, list) or len(jobs) != count:
             raise ValueError(f"{binary} expected {count} job records")
-        for job in jobs:
-            valid_exit = job["exit"] is None if dry else type(job["exit"]) is int and job["exit"] == 0
-            if job["provider"] != "local" or job["state"] != ("planned" if dry else "done") or not valid_exit:
-                raise ValueError(f"{binary} unexpected job result: {job}")
         if dry and (state / "jobs").exists():
             raise ValueError(f"{binary} dry run created job storage")
-        if not dry:
-            if len({job["id"] for job in jobs}) != count:
-                raise ValueError(f"{binary} duplicate job IDs")
-            for job in jobs:
-                for stream in ("stdout", "stderr"):
-                    if (state / "jobs" / job["id"] / stream).stat().st_size:
-                        raise ValueError(f"{binary} unexpected /bin/true output")
+        if not dry and len({job["id"] for job in jobs}) != count:
+            raise ValueError(f"{binary} duplicate job IDs")
+        for job, (_, code, stdout, stderr) in zip(jobs, rows):
+            expected_state = "planned" if dry else ("failed" if code else "done")
+            valid_exit = job["exit"] is None if dry else type(job["exit"]) is int and job["exit"] == code
+            if job["provider"] != "local" or job["state"] != expected_state or not valid_exit:
+                raise ValueError(f"{binary} unexpected job result: {job}")
+            if not dry:
+                for stream, expected in (("stdout", stdout), ("stderr", stderr)):
+                    if (state / "jobs" / job["id"] / stream).read_bytes() != expected:
+                        raise ValueError(f"{binary} incorrect {stream} for {job['id']}")
         return elapsed * 1000, (usage.ru_utime + usage.ru_stime) * 1000, usage.ru_maxrss
 
 
@@ -73,17 +98,44 @@ def summarize(samples):
             "peak_rss_kib": max(rss), "wall_ms": [round(t, 3) for t in wall]}
 
 
-def history(paths, count=5000):
+def check_history(summary, count, failed):
+    overall, providers = summary["overall"], summary["providers"]
+    local = providers["local"]
+    states = {"done": count - failed}
+    if failed:
+        states["failed"] = failed
+    if (overall["jobs"] != count or overall["states"] != states or local["jobs"] != count - failed or
+            local["wall_ms"]["total"] != count - failed or
+            overall["success_wall_ms"]["total"] != count - failed or
+            overall["wall_ms"]["total"] != count + 2 * failed):
+        raise ValueError("incorrect history summary")
+    if failed:
+        agent = providers["codex-agent"]
+        if (agent["jobs"] != failed or agent["states"] != {"failed": failed} or
+                overall["error_wall_ms"]["total"] != 3 * failed or
+                overall["input_tokens"]["unknown"] != count - failed or
+                overall["input_tokens"]["total"] != 8192 * failed or
+                overall["output_tokens"]["total"] != 37 * failed):
+            raise ValueError("incorrect failure or usage totals")
+
+
+def history(paths, count=5000, message_bytes=0):
     # GNU time forks after exec, avoiding the Python process's inherited RSS.
     with tempfile.TemporaryDirectory() as tmp:
         jobs = Path(tmp) / "jobs"
         jobs.mkdir(mode=0o700)
+        metadata_bytes = 0
         for i in range(count):
             job = jobs / f"{i:016x}"
             job.mkdir(mode=0o700)
             record = dict(id=job.name, provider="local", state="done", exit=0,
                           created_ms=i, started_ms=i+1, finished_ms=i+2)
-            (job / "meta.json").write_text(json.dumps(record))
+            # Mix small successes with larger diagnostics to catch retaining all metadata.
+            if message_bytes and i % 2:
+                record.update(provider="codex-agent", state="failed", exit=7, finished_ms=i+4,
+                              message=job.name.ljust(message_bytes, "x"),
+                              usage={"input_tokens": 8192, "output_tokens": 37})
+            metadata_bytes += (job / "meta.json").write_bytes(json.dumps(record).encode())
         metrics = Path(tmp) / "rss"
         env = {"HOME": tmp, "STRATO_STATE": tmp, "PATH": os.defpath}
         runs = [[] for _ in paths]
@@ -91,29 +143,47 @@ def history(paths, count=5000):
             order = range(len(paths))
             for i in (reversed(order) if trial % 2 else order):
                 start = time.perf_counter()
-                output = subprocess.check_output(["/usr/bin/time", "-f", "%M", "-o", str(metrics),
+                output = subprocess.check_output(["/usr/bin/time", "-f", "%M %U %S", "-o", str(metrics),
                                                   paths[i], "stats", "--json"], env=env, timeout=60)
                 elapsed = 1000 * (time.perf_counter() - start)
-                summary = json.loads(output)
-                if (summary["overall"]["jobs"] != count or
-                        summary["providers"]["local"]["wall_ms"]["total"] != count):
-                    raise ValueError("incorrect history summary")
+                check_history(json.loads(output), count, count // 2 if message_bytes else 0)
+                rss, user, system = metrics.read_text().split()
                 if trial:
-                    runs[i].append((elapsed, int(metrics.read_text())))
-        for run in runs:
-            yield {"records": count, "median_wall_ms": round(median(t for t, _ in run), 3),
-                   "peak_rss_kib": max(rss for _, rss in run)}
+                    runs[i].append((elapsed, 1000 * (float(user) + float(system)), int(rss)))
+        return [dict(summarize(run), records=count, metadata_bytes=metadata_bytes) for run in runs]
+
+
+def comparison(baseline, candidate):
+    checks = {}
+    for name in (*COMMANDS, *HISTORIES):
+        for metric, (factor, increase) in GATES.items():
+            old, new = baseline[name][metric], candidate[name][metric]
+            limit = round(max(old * factor, old + increase), 3)
+            checks[f"{name}.{metric}"] = {
+                "baseline": old, "candidate": new, "ratio": round(new / old, 3) if old else None,
+                "limit": limit, "passed": new <= limit,
+            }
+    return {"baseline_version": baseline["version"], "candidate_version": candidate["version"],
+            "passed": all(check["passed"] for check in checks.values()), "checks": checks}
+
+
+def version(binary):
+    output = subprocess.check_output([binary, "--version"], env={"PATH": os.defpath},
+                                     text=True, timeout=10)
+    name, number = output.split()
+    if name != "stratopass":
+        raise ValueError(f"unexpected version output from {binary}")
+    return number
 
 
 def compare(paths):
-    reports = [{"binary": path, "samples": SAMPLES} for path in paths]
-    for name, count, dry in (("local_true", 1, False), ("batch_dry_32", 32, True),
-                             ("batch_run_8", 8, False)):
+    reports = [{"binary": path, "version": version(path), "samples": SAMPLES} for path in paths]
+    for name, options in COMMANDS.items():
         runs = [[] for _ in paths]
         order = range(len(paths))
         for trial in range(SAMPLES + 1):
             for i in (reversed(order) if trial % 2 else order):
-                result = sample(paths[i], count, dry)
+                result = sample(paths[i], **options)
                 if trial:
                     runs[i].append(result)
         # Measure the same Python launcher's RSS floor outside the timed runs.
@@ -123,16 +193,22 @@ def compare(paths):
             raise RuntimeError(f"/bin/true control failed (wait status {status})")
         for report, samples in zip(reports, runs):
             report[name] = dict(summarize(samples), control_peak_rss_kib=control.ru_maxrss)
-    for report, measurements in zip(reports, history(paths)):
-        report["stats"] = measurements
+    for name, options in HISTORIES.items():
+        for report, measurements in zip(reports, history(paths, **options)):
+            report[name] = measurements
+    for candidate in reports[1:]:
+        candidate["comparison"] = comparison(reports[0], candidate)
     return reports
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("binaries", nargs="+")
+    parser.add_argument("binaries", nargs="+", help="absolute executable paths, baseline first")
     paths = parser.parse_args().binaries
     if not all(os.path.isabs(path) for path in paths):
         parser.error("supply absolute executable paths")
-    for report in compare(paths):
+    reports = compare(paths)
+    for report in reports:
         print(json.dumps(report, separators=(",", ":")))
+    if any(not report["comparison"]["passed"] for report in reports[1:]):
+        raise SystemExit(1)

@@ -1,0 +1,120 @@
+"""Offline health reports from synthetic local history."""
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import time
+
+binary = Path(sys.argv[1]).resolve()
+with tempfile.TemporaryDirectory() as tmp:
+    store = Path(tmp) / "state"
+    env = dict(os.environ, HOME=tmp, STRATO_STATE=str(store))
+
+    def health(*args, code=0):
+        proc = subprocess.run([binary, "health", *args], cwd=tmp, env=env, timeout=10,
+                              stdin=subprocess.DEVNULL, capture_output=True, text=True)
+        assert proc.returncode == code, proc
+        assert "canary" not in proc.stdout + proc.stderr, proc
+        return proc.stdout
+
+    for args in (("--since",), ("--since", "0"), ("--since", "-1"), ("--since", "3s"),
+                 ("--since", "18446744073709551616"), ("--since", "1", "--since", "2"),
+                 ("--json", "--json"), ("--since", "--json", "1"), ("extra",)):
+        health(*args, code=125)
+
+    empty = json.loads(health("--json"))
+    assert empty["since_seconds"] == 86400 and empty["overall"]["jobs"] == 0, empty
+    assert empty["providers"] == empty["accounts"] == {} and empty["recent_failures"] == [], empty
+    now = time.time_ns() // 1_000_000
+
+    def record(i, state, age, **fields):
+        job = dict(id=f"{i:016x}", state=state, created_ms=now - age * 1000,
+                   provider="ssh", account="build-1", workspace="canary", message="canary",
+                   email="canary@example.org", argv=["canary"], stdout="canary", stderr="canary")
+        job.update(fields)
+        directory = store / "jobs" / f"{i:016x}"
+        directory.mkdir(mode=0o700)
+        (directory / "meta.json").write_text(json.dumps(job), encoding="utf-8")
+        return directory
+
+    record(1, "done", 5, exit=0, stdout_dropped=7, stderr_dropped=1)
+    record(2, "failed", 20, exit=7)
+    record(3, "failed", 10, exit=124, stderr_dropped=3)
+    record(4, "blocked", 15, exit=None)
+    record(5, "unknown", 30, provider="codex", account="lab")
+    record(6, "awaiting_receipt", 90, provider="claude", account=None)
+    record(7, "cancelled", 110, exit=130)
+    record(8, "failed", 90000, exit=2)
+    record(9, "failed", 0, created_ms=None)
+    record(10, "failed", 0, created_ms=now + 86400000)
+    record(11, "canary", 40, account="canary@example.org", provider="canary", exit="canary",
+           stdout_dropped="canary", stderr_dropped=-1)
+
+    report = json.loads(health("--json"))
+    assert report["overall"] == dict(jobs=8, success=1, program_failed=1, possible_timeout=1,
+                                     blocked=1, unknown=2, awaiting_receipt=1, cancelled=1,
+                                     active=0, truncated=2), report
+    assert set(report["accounts"]) == {"build-1", "lab"}, report
+    assert report["providers"]["ssh"] == report["accounts"]["build-1"], report
+    assert report["providers"]["unknown"]["unknown"] == report["accounts"]["lab"]["unknown"] == 1
+    failures = report["recent_failures"]
+    assert [row["id"] for row in failures] == [f"{i:016x}" for i in (3, 4, 2, 5, 11, 6)]
+    assert failures[0]["exit"] == 124 and failures[0]["kind"] == "possible_timeout"
+    assert not report["recent_failures_truncated"]
+    assert "stratopass collect" in report["hint"] and "before retrying" in report["hint"]
+    text = health()
+    assert "build-1" in text and "possible_timeout=1" in text and "before retrying" in text
+    assert json.loads(health("--since", "60", "--json"))["overall"]["jobs"] == 6
+    assert json.loads(health("--json", "--since", "100000"))["overall"]["jobs"] == 9
+
+    if os.name == "posix":
+        import fcntl
+        with (record(12, "running", 2) / "worker.lock").open("w") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            assert json.loads(health("--json"))["overall"]["active"] == 1
+
+    for i in range(20, 35):
+        record(i, "failed", 100 - i, exit=1)
+    limited = json.loads(health("--json"))
+    assert limited["recent_failures_truncated"] and len(limited["recent_failures"]) == 10
+    assert limited["overall"]["program_failed"] == 16
+    assert all(row["id"] != f"{20:016x}" for row in limited["recent_failures"])
+    times = [row["created_ms"] for row in limited["recent_failures"]]
+    assert times == sorted(times, reverse=True)
+
+    # Keep malformed terminal records visible as unverified, without exposing raw metadata.
+    store = Path(tmp) / "malformed"
+    env["STRATO_STATE"] = str(store)
+    health("--json")
+    record(1, "failed", 1, provider=["canary"], account={"name": "canary"}, exit="canary",
+           remote_id="canary", usage={"email": "canary"}, script="canary")
+    record(2, "done", 2, account=".canary", exit=1)
+    record(3, "failed", 3, account="canary" * 11, exit=0)
+    record(4, "failed", 4, account="canary\n", exit=2**64 - 1)
+    record(5, "failed", 5, account="canary/path", exit=124.1)
+    record(6, "failed", 6, account="canary\x00hidden")
+    broken = record(7, "failed", 7, account="canary", exit=7)
+    (broken / "meta.json").write_text('{"message":"canary"', encoding="utf-8")
+    record(8, "failed", 8, id="canary", exit=42)
+    damaged = json.loads(health("--json"))
+    assert damaged["accounts"] == {} and damaged["overall"]["jobs"] == 6
+    assert damaged["overall"]["unknown"] == 6 and damaged["overall"]["success"] == 0
+    assert all(set(row) == {"id", "created_ms", "provider", "kind", "exit"}
+               for row in damaged["recent_failures"])
+    assert [row["exit"] for row in damaged["recent_failures"]] == [None, 1, 0, None, None, None]
+    health()
+
+    # A program can also exit with a status normally used for a launch failure.
+    record(9, "failed", 9, exit=126)
+    record(10, "failed", 10, exit=127)
+    launch = json.loads(health("--json"))
+    assert launch["overall"]["program_failed"] == 2 and launch["overall"]["blocked"] == 0
+    assert "126" in launch["hint"] and "127" in launch["hint"]
+
+    for i in range(20, 52):
+        record(i, "done", i, account=f"worker-{i}", exit=0)
+    workers = [line for line in health().splitlines() if line.startswith("account=worker-")]
+    assert len(workers) == 32 and all("=0" not in line and "success=1" in line for line in workers)
+    assert json.loads(health("--json"))["accounts"]["worker-20"]["blocked"] == 0

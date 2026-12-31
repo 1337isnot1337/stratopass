@@ -1,0 +1,37 @@
+#pragma once
+#include "sf.hpp"
+#include <memory>
+#ifdef _WIN32
+#include "windows_host.hpp"
+#else
+#include <cerrno>
+#include <fcntl.h>
+#include <sys/file.h>
+#include <unistd.h>
+#endif
+namespace sf {
+#ifndef _WIN32
+struct Lock {
+    int fd = -1;
+    bool held = false;
+    explicit Lock(const fs::path &path) {
+        fd = ::open(path.c_str(), O_RDWR | O_CREAT | O_CLOEXEC | O_NOFOLLOW, 0600);
+        if (fd < 0) throw std::runtime_error("cannot open job lock");
+        held = ::flock(fd, LOCK_EX | LOCK_NB) == 0;
+        if (!held && errno != EWOULDBLOCK) {
+            ::close(fd);
+            throw std::runtime_error("cannot acquire job lock");
+        }
+    }
+    Lock(const Lock &) = delete;
+    ~Lock() { ::close(fd); }
+};
+
+#endif
+
+bool executable(const std::string &name);
+std::string provider_bin(const std::string &provider);
+int accounts(const Args &args);
+Job load_account(const std::string &name);
+std::unique_ptr<Lock> claim_account(const Job &job);
+} // namespace sf

@@ -15,6 +15,7 @@ printf '%s\n' 'offline fixture' > stage/share/doc/stratopass/nlohmann-json.copyr
 tar -czf "release/$archive" -C stage bin share
 if command -v sha256sum >/dev/null; then sha=(sha256sum); else sha=(shasum -a 256); fi
 digest=$("${sha[@]}" < "release/$archive")
+binary_sum=$("${sha[@]}" < "$binary")
 
 # Only the named record gets the fixture digest. Other releases have distinct decoys.
 manifest() {
@@ -47,6 +48,7 @@ done
 install_local() {
     env -i HOME="$tmp/home" TMPDIR="$tmp" PATH="$tmp/tools:/usr/bin:/bin" \
         KERNEL="${kernel:-Linux}" MACHINE="${machine:-x86_64}" \
+        OLD_DIGEST="${old_digest:-}" \
         bash "$repo/scripts/install.sh" --from "$tmp/release" "$@"
 }
 reject() {
@@ -56,10 +58,15 @@ reject() {
     fi
 }
 
+expected_stamp() {
+    printf '%s  stratopass-%s\n' "${binary_sum%% *}" "$1"
+}
+expected_stamp linux-x86_64 > expected
 for _ in 1 2; do
     install_local
     test -x home/.local/bin/stratopass
     cmp "$binary" home/.local/bin/stratopass
+    cmp expected home/.local/bin/.stratopass.sha256
 done
 install_local --prefix "$tmp/custom prefix"
 test -x "custom prefix/bin/stratopass"
@@ -87,10 +94,18 @@ reject "$tmp/mismatch"
 manifest stratopass-macos-arm64.tar.gz
 reject "$tmp/tampered"
 cat valid valid > release/SHA256SUMS
-reject "$tmp/duplicate"
-for path in missing/bin/stratopass mismatch/bin/stratopass tampered/bin/stratopass; do
+# A duplicate record must fail before even trying to retrieve the archive.
+mv "release/$archive" saved-archive
+if install_local --prefix "$tmp/duplicate" >diagnostic 2>&1; then exit 1; fi
+grep -Fq "Duplicate checksum for $archive" diagnostic
+mv saved-archive "release/$archive"
+for path in missing/bin/stratopass mismatch/bin/stratopass tampered/bin/stratopass duplicate/bin/stratopass; do
     [[ ! -e "$path" && ! -L "$path" ]]
 done
+# A manifest copied through Windows may use CRLF and binary-mode markers.
+printf '%s *%s\r\n' "${digest%% *}" "$archive" > release/SHA256SUMS
+install_local --prefix "$tmp/crlf"
+cmp "$binary" crlf/bin/stratopass
 mv valid release/SHA256SUMS
 
 printf '#!/bin/sh\ntouch "$HOME/ran-existing"\necho "stratopass 0.1.0"\n' > original
@@ -103,13 +118,44 @@ reject "$tmp/existing"
 [[ -x existing/bin/stratopass && ! -L existing/bin/stratopass ]]
 cmp original existing/bin/stratopass
 
-# Simulate the pinned release digest for just the old executable.
+# Simulate a managed installation of a different build. The installed program
+# must never execute, even if its private receipt authorizes replacement.
+mkdir -p managed/bin
+install -m 755 original managed/bin/stratopass
+stamp=managed/bin/.stratopass.sha256
+original_sum=$("${sha[@]}" < original)
+printf '%s  stratopass-linux-x86_64\n' "${original_sum%% *}" > valid-stamp
+chmod 600 valid-stamp
+ln -s "$tmp/valid-stamp" "$stamp"
+mv release/SHA256SUMS valid
+if install_local --prefix "$tmp/managed" >diagnostic 2>&1; then exit 1; fi
+grep -Fq "Refusing unsafe $tmp/$stamp" diagnostic
+mv valid release/SHA256SUMS
+test -L "$stamp"
+rm "$stamp"
+install -m 666 valid-stamp "$stamp"
+reject "$tmp/managed"
+cmp valid-stamp "$stamp"
+install -m 600 valid-stamp "$stamp"
+printf 'extra\n' >> "$stamp"
+reject "$tmp/managed"
+cmp original managed/bin/stratopass
+install -m 600 valid-stamp "$stamp"
+install_local --prefix "$tmp/managed"
+cmp "$binary" managed/bin/stratopass
+cmp expected "$stamp"
+install -m 755 original managed/bin/stratopass
+reject "$tmp/managed"
+cmp original managed/bin/stratopass
+cmp expected "$stamp"
+
+# Simulate pinned release digests only for the old executable.
 cat > tools/sha256sum <<'EOF'
 #!/bin/sh
 set -e
 cat > "$TMPDIR/hash-input"
-if cmp -s "$TMPDIR/hash-input" "$TMPDIR/original"; then
-    echo '1462c6238339d737ac3e50a1e89379e50156bbc9e1edfcc624a5cdde2635d308  -'
+if [ -n "$OLD_DIGEST" ] && cmp -s "$TMPDIR/hash-input" "$TMPDIR/original"; then
+    printf '%s  -\n' "$OLD_DIGEST"
 else
     PATH=/usr/bin:/bin
     if command -v sha256sum >/dev/null; then exec sha256sum < "$TMPDIR/hash-input"; fi
@@ -117,8 +163,28 @@ else
 fi
 EOF
 chmod +x tools/sha256sum
-reject "$tmp/linked"
-install_local --prefix "$tmp/existing"
-cmp "$binary" existing/bin/stratopass
+upgrade() {
+    local kernel=$1 machine=$2 target=$3 old_digest=$4
+    local file=stratopass-$target.tar.gz
+    if [[ $file != "$archive" ]]; then cp "release/$archive" "release/$file"; fi
+    manifest "$file"
+    install -m 755 original existing/bin/stratopass
+    reject "$tmp/linked"
+    install_local --prefix "$tmp/existing"
+    cmp "$binary" existing/bin/stratopass
+    expected_stamp "$target" > expected
+    cmp expected existing/bin/.stratopass.sha256
+    rm existing/bin/.stratopass.sha256
+}
+# v0.1.0 shipped Linux x86-64 only.
+upgrade Linux x86_64 linux-x86_64 1462c6238339d737ac3e50a1e89379e50156bbc9e1edfcc624a5cdde2635d308
+# v0.2.0 shipped all four Unix builds. A digest for another platform must fail.
+install -m 755 original existing/bin/stratopass
+old_digest=4bf6a23ac6faef0d987322d043b455a522aa4125821dd7ebda09912b0027c07b reject "$tmp/existing"
+cmp original existing/bin/stratopass
+upgrade Linux x86_64 linux-x86_64 bb5ca7ff7a94b51aa81427cb3a8633f1f8cf09ee3f5a2e07072a94abe1811337
+upgrade Linux aarch64 linux-arm64 e11679bd6bf74c62e998ee172c86cf5bc43c75c02240b49c471e949b3e4020cc
+upgrade Darwin x86_64 macos-x86_64 d67aceee9048b6e610ff8548cb706ed037cad38cd356574a7c6094cc2f7a0f9e
+upgrade Darwin arm64 macos-arm64 4bf6a23ac6faef0d987322d043b455a522aa4125821dd7ebda09912b0027c07b
 test ! -e home/ran-existing
 test ! -e home/network-attempt

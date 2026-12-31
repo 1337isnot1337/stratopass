@@ -1,7 +1,9 @@
 """Count visible Codex agent adapter tokens locally with tiktoken (optional).
 
-First use can download the tokenizer vocabulary. This measures the request and the expected receipt for one fixed program.
-It does not measure billing, server instructions, reasoning or tool traffic.
+First use can download the tokenizer vocabulary. The default sample measures
+the hello request and expected receipt. Use --extended to compare repetitive
+and deterministic random arguments at four per-stream output limits.
+Neither mode measures billing, server instructions, reasoning or tool traffic.
 """
 import argparse
 import base64
@@ -16,7 +18,7 @@ import tempfile
 import tiktoken
 
 
-def sample(binary):
+def sample(binary, argv=("/bin/sh", "-c", r"printf 'hello\n'"), stdout=b"hello\n", stderr=b"", tail=512):
     with tempfile.TemporaryDirectory() as tmp:
         directory = Path(tmp)
         # Intercept the request with a local executable. No provider, login,
@@ -29,18 +31,23 @@ def sample(binary):
         env = dict(PATH=tmp, HOME=tmp, STRATO_STATE=str(directory / "state"))
         result = subprocess.run(
             [binary, "run", "--provider", "codex-agent", "--json", "--timeout", "120",
-             "--tail", "512", "--", "/bin/sh", "-c", r"printf 'hello\n'"],
-            env=env, cwd=directory, capture_output=True, check=False, timeout=10)
+             "--tail", str(tail), "--", *argv],
+            env=env, cwd=directory, stdin=subprocess.DEVNULL, capture_output=True, timeout=10)
         job = json.loads(result.stdout)
-        assert job["state"] == "unknown"
+        if result.returncode != 125 or job["state"] != "unknown":
+            raise RuntimeError("Unexpected Codex capture result")
         request = (directory / "prompt").read_text()
-    # Normalize the nonce so successive measurements are directly comparable.
+    # Normalize only the quoted job ID, leaving encoded input untouched.
     nonce = "0123456789abcdef"
-    request = request.replace(job["id"], nonce)
+    marker = json.dumps(job["id"])
+    if request.count(marker) != 1:
+        raise RuntimeError("Expected one job ID in the captured request")
+    request = request.replace(marker, json.dumps(nonce))
     result = {"job": nonce, "exit": 0}
-    for name, buf in [("stdout", b"hello\n"), ("stderr", b"")]:
+    for name, data in (("stdout", stdout), ("stderr", stderr)):
+        buf = data[-tail:] if tail else b""
         result[name] = base64.b64encode(buf).decode()
-        result[name + "_dropped"] = 0
+        result[name + "_dropped"] = len(data) - len(buf)
         result[name + "_sha256"] = hashlib.sha256(buf).hexdigest()
     return request, json.dumps(result, separators=(",", ":"))
 
@@ -52,8 +59,30 @@ def count(request, receipt):
             "receipt_tokens": len(enc.encode_ordinary(receipt))}
 
 
+def extended(binary):
+    # Equal-size POSIX byte arguments. NUL cannot appear in argv.
+    size = 4096
+    random = hashlib.shake_256(b"stratopass-prompt-v1").digest(2 * size).replace(b"\0", b"\x01")
+    cases = {}
+    for name, out, err in (("repeated", b"A" * size, b"B" * size),
+                           ("random", random[:size], random[size:])):
+        argv = ["/bin/sh", "-c", 'printf %s "$1"; printf %s "$2" >&2', "sh", out, err]
+        for tail in (0, 64, 512, size):
+            request, receipt = sample(binary, argv, out, err, tail)
+            cases[f"{name}_tail_{tail}"] = {
+                **count(request, receipt),
+                "argv_compressed": "a=__import__('zlib').decompress(" in request,
+                "receipt_bytes": len(receipt.encode()),
+                "retained_bytes_per_stream": tail,
+                "dropped_bytes_per_stream": size - tail,
+            }
+    return {"cases": cases}
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary", type=Path)
+    parser.add_argument("--extended", action="store_true", help="compare input compression and output limits")
     args = parser.parse_args()
-    print(json.dumps(count(*sample(args.binary.resolve()))))
+    binary = args.binary.resolve()
+    print(json.dumps(extended(binary) if args.extended else count(*sample(binary))))

@@ -76,6 +76,10 @@ void test_receipts() {
 
     const auto other = changed({{"job", "job-10"}});
     malformed(other, "different job");
+    auto escaped = raw;
+    escaped.replace(escaped.find(job.id), job.id.size(), R"(job-\u0031)");
+    check(sf::find_receipt(escaped, job.id) == escaped, "skipped escaped job ID");
+    check(!sf::find_receipt(raw + "\n" + escaped, job.id, true), "normalized a nonidentical echo");
     malformed_match(R"({"exit":1e999,"job":"job-1"})", "overflow before ID");
     malformed_match(std::string(80, '[') + raw + std::string(80, ']'), "excessive nesting");
     malformed(raw.substr(0, raw.size() - 1), "truncated JSON");
@@ -105,7 +109,13 @@ void test_receipts() {
     check(sf::find_receipt(unrelated + "\n" + raw, job.id) == raw, "rejected unrelated object");
     check(sf::find_receipt(raw + "\n" + unrelated + "\n" + raw, job.id, true) == raw,
           "rejected identical Claude echo around unrelated object");
-    malformed(raw + std::string(4 * 1024 * 1024, ' '), "oversize response");
+    {
+        auto padded = raw;
+        padded.resize(4 * 1024 * 1024 + 1, ' ');
+        malformed(padded, "response one byte over the limit");
+        padded.pop_back();
+        check(sf::find_receipt(padded, job.id) == raw, "rejected response at the limit");
+    }
     reject(raw + "\0junk"s, "NUL before trailing data");
     reject(changed({{"stdout_sha256", sf::sha256("other")}}), "bad stdout digest");
     reject(changed({{"stderr_sha256", sf::sha256("other")}}), "bad stderr digest");
@@ -154,6 +164,21 @@ void test_receipts() {
     check(read("stdout").empty() && read("stderr").empty(), "empty streams retained old bytes");
     check(json::parse(read("receipt.json")) == json{{"stdout_dropped", 0}, {"stderr_dropped", 7}},
           "metadata retained old counts");
+
+    // Discovery may discard parsed payloads, but must compare and return the original bytes.
+    job.tail = 64 * 1024;
+    const std::string large_out(job.tail, '\xff'), large_err(job.tail - 2, '\0');
+    const auto large = changed({{"stdout", sf::b64_encode(large_out)}, {"stdout_sha256", sf::sha256(large_out)},
+                                {"stderr", sf::b64_encode(large_err)}, {"stderr_sha256", sf::sha256(large_err)}});
+    check(!sf::find_receipt(large + "\n" + raw, job.id, true), "accepted an echo with different streams");
+    const auto cut = large.find(job.id) + 2;
+    const auto boxed = "│ " + large.substr(0, cut) + " │\r\n│ " + large.substr(cut) + " │";
+    check(!sf::find_receipt(boxed + "\n" + large, job.id), "missed a duplicate split across borders");
+    const auto echoed = sf::find_receipt(boxed + "\n" + large, job.id, true);
+    check(echoed == large, "lost the receipt split inside the job ID");
+    sf::import_receipt(job, *echoed);
+    check(sf::read_file(job.dir / "stdout", job.tail) == large_out &&
+          sf::read_file(job.dir / "stderr", job.tail) == large_err, "large stream bytes changed");
 }
 } // namespace
 

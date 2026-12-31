@@ -17,6 +17,18 @@ from pathlib import Path
 def git(*args):
     return subprocess.check_output(["git", *args], text=True).strip()
 
+# The adapter reports "blocked" for both a rejected login and a failed
+# command. Record every call except harmless initialization for the test.
+if "PREFLIGHT" in os.environ:
+    tool = Path(__file__).name
+    if tool == "git" and sys.argv[1:2] == ["init"]:
+        Path(".git").mkdir()
+        sys.exit(0)
+    with open(os.environ["PREFLIGHT"], "a") as trace:
+        print(json.dumps([tool, sys.argv[1:], Path("stratopass_job.py").exists()]), file=trace)
+    if tool == "git":
+        sys.exit(99)
+
 if sys.argv[1:] == ["auth", "status", "--json"]:
     print(os.environ["AUTH"])
     sys.exit(0)
@@ -54,14 +66,19 @@ print(os.environ["ACK"])
 '''
 
 
-def check(ack, state, session=None, *, missing_git=False, method="claude.ai", large=False):
+def check(ack, state, session=None, *, missing_git=False, method="claude.ai", logged_in=True,
+          large=False, ambiguous=False):
     with tempfile.TemporaryDirectory() as path:
         root = Path(path)
         tools = root / "bin"
         tools.mkdir()
         # Use the test interpreter and selected Git even on Homebrew runners.
         (tools / "python3").symlink_to(sys.executable)
-        if not missing_git:
+        rejected = not logged_in or method == "api_key"
+        if rejected:
+            (tools / "git").write_text(fake)
+            (tools / "git").chmod(0o700)
+        elif not missing_git:
             (tools / "git").symlink_to(Path(git_path).absolute())
         (tools / "claude").write_text(fake)
         (tools / "claude").chmod(0o700)
@@ -75,11 +92,13 @@ def check(ack, state, session=None, *, missing_git=False, method="claude.ai", la
         calls = root / "calls"
         env = dict(PATH=str(tools),
                    HOME=path, STRATO_STATE=str(root / "state"), ACK=ack, CALLS=str(calls),
-                   AUTH=json.dumps({"loggedIn": method != "none", "authMethod": method}),
+                   AUTH=json.dumps({"loggedIn": logged_in, "authMethod": method}),
                    CLAUDE_CODE_REMOTE="true", ANTHROPIC_API_KEY="fake",
                    GIT_DIR=str(root / ".git"), GIT_WORK_TREE=path, GIT_TEMPLATE_DIR=str(template),
                    GIT_INDEX_FILE=str(root / "index"), GIT_CONFIG_COUNT="1",
                    GIT_CONFIG_KEY_0="remote.origin.url", GIT_CONFIG_VALUE_0="caller-private")
+        if rejected:
+            env["PREFLIGHT"] = str(root / "preflight")
 
         def cli(*args, data=""):
             return subprocess.run([binary, *args], cwd=root, env=env, timeout=15, text=True,
@@ -100,6 +119,9 @@ def check(ack, state, session=None, *, missing_git=False, method="claude.ai", la
         assert job["state"] == state and job["exit"] is None, (job, result)
         if state == "blocked":
             assert not calls.exists()
+            if rejected:
+                events = [json.loads(line) for line in (root / "preflight").read_text().splitlines()]
+                assert events == [["claude", ["auth", "status", "--json"], False]], events
         else:
             [workspace] = calls.read_text().splitlines()
             assert not Path(workspace).exists()
@@ -108,7 +130,13 @@ def check(ack, state, session=None, *, missing_git=False, method="claude.ai", la
             assert job["remote_id"] == session
             assert job["url"] == "https://claude.ai/code/" + session
             assert job["url"] in result.stderr and job["id"] in result.stderr
-            collected = cli("collect", job["id"], "-", data=(root / "receipt").read_text())
+            receipt = (root / "receipt").read_text()
+            if ambiguous:
+                conflict = json.dumps(dict(json.loads(receipt), exit=23))
+                refused = cli("collect", job["id"], "-", data=receipt + "\n" + conflict)
+                assert refused.returncode == 125 and not refused.stdout, refused
+                assert json.loads(cli("status", job["id"], "--json").stdout) == job
+            collected = cli("collect", job["id"], "-", data=receipt)
             assert (collected.returncode, collected.stdout, collected.stderr) == (0, "a $b\n", "")
             final = json.loads(cli("status", job["id"], "--json").stdout)
             assert final["state"] == "done" and final["manual"] and final["remote_id"] == session
@@ -119,11 +147,11 @@ def check(ack, state, session=None, *, missing_git=False, method="claude.ai", la
 
 
 check("", "blocked", missing_git=True)
-check("", "blocked", method="none")
+check("", "blocked", logged_in=False)
 check("", "blocked", method="api_key")
 check("sent without a usable identifier", "unknown")
 check("https://claude.ai/code/cse_abcdefgh/../../other", "unknown")
 check("Session ID: session_ABCDEFGH\nhttps://claude.ai/code/cse_abcdefgh", "unknown")
-check("Session ID: session_ABCDEFGH", "awaiting_receipt", "session_ABCDEFGH")
+check("Session ID: session_ABCDEFGH", "awaiting_receipt", "session_ABCDEFGH", ambiguous=True)
 check("Session ID: cse_0123456789abcdef\nView: https://claude.ai/code/cse_0123456789abcdef?untrusted-query",
       "awaiting_receipt", "cse_0123456789abcdef", large=True)

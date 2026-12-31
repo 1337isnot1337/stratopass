@@ -17,8 +17,13 @@ from pathlib import Path
 root = Path(__file__).resolve().parent
 with (root / "calls").open("a") as calls:
     print(Path.cwd(), file=calls)
-assert sys.argv[1:] == ["exec", "--cloud", "--json", "--effort", "low",
-                       "--skip-git-repo-check", "-"]
+mode = os.environ["MODE"]
+argv = sys.argv[1:]
+if mode in ("environment", "account", "no-ack"):
+    i = argv.index("--env")
+    assert i + 2 < len(argv) and argv[i + 1] == os.environ["EXPECTED_ENV_ID"]
+    del argv[i:i + 2]
+assert argv == ["exec", "--cloud", "--json", "--effort", "low", "--skip-git-repo-check", "-"]
 # The adapter canonicalizes the workspace even when /tmp is a symlink.
 cwd = Path.cwd()
 assert not any(cwd.iterdir()) and Path(os.environ["PWD"]) == cwd
@@ -38,9 +43,11 @@ receipt = subprocess.check_output([sys.executable, "-I", "-"], input=packet,
 def event(kind, **fields):
     print(json.dumps(dict(type=kind, **fields)))
 
-mode = os.environ["MODE"]
 print("private-diagnostic", file=sys.stderr)
-event("thread.started", thread_id=os.environ["THREAD"])
+if mode == "no-ack":
+    sys.exit(0)  # The command ran, but no acknowledgement reached the client.
+if mode != "no-thread":
+    event("thread.started", thread_id=os.environ["THREAD"])
 event("turn.started")
 event("item.completed", item=dict(type="command_execution", aggregated_output=receipt))
 if mode == "malformed":
@@ -78,8 +85,11 @@ def check(mode, args, state, code, *, script=None, stdout=b"", stderr=b""):
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
         store = root / "state"
-        (root / "codex").write_text(fake)
-        (root / "codex").chmod(0o700)
+        account = mode in ("account", "no-ack")
+        # For accounts, only the explicit --bin exists. PATH has no default codex.
+        tool = root / ("custom codex" if account else "codex")
+        tool.write_text(fake)
+        tool.chmod(0o700)
         (root / "python3").symlink_to(sys.executable)
         (root / "private").write_text("caller-private")
         # No system PATH fallback can launch an installed provider.
@@ -96,11 +106,36 @@ def check(mode, args, state, code, *, script=None, stdout=b"", stderr=b""):
             return subprocess.run([cli, *argv], env=env, cwd=root, capture_output=True,
                                   stdin=subprocess.DEVNULL, timeout=10)
 
-        result = run("run", "--provider", "codex-agent", *options, "--", *args)
+        if mode == "environment":
+            invalid = run("run", "--provider", "codex-agent", "--env", "--model", "--", *args)
+            assert invalid.returncode == 125 and not (root / "calls").exists(), invalid
+            env["EXPECTED_ENV_ID"] = "env_0123456789abcdef0123456789abcdef"
+            options.extend(["--env", env["EXPECTED_ENV_ID"]])
+
+        if account:
+            env["STRATO_ACCOUNTS"] = str(root / "accounts.json")
+            env["EXPECTED_ENV_ID"] = "env_123456789abcdef0123456789abcdef0"
+            added = run("accounts", "add", "builder", "--provider", "codex-agent",
+                        "--bin", tool, "--env", env["EXPECTED_ENV_ID"])
+            assert added.returncode == 0 and not (root / "calls").exists(), added
+            submitted = run("submit", "--account", "builder", "--json", "--", *args)
+            assert submitted.returncode == 0, submitted
+            job_id = json.loads(submitted.stdout)["id"]
+            for _ in range(2):
+                result = run("wait", job_id, "--json")
+                assert result.returncode == (125 if state == "unknown" else code), result
+                waited = json.loads(result.stdout)
+                assert (waited["id"], waited["account"], waited["provider"], waited["state"]) == (
+                    job_id, "builder", "codex-agent", state), waited
+                assert waited["exit"] == (None if state == "unknown" else code), waited
+                assert len((root / "calls").read_text().splitlines()) == 1
+        else:
+            result = run("run", "--provider", "codex-agent", *options, "--", *args)
         listing = run("list", "--json")
         assert listing.returncode == 0, listing
         [job] = json.loads(listing.stdout)
-        assert job["state"] == state and job["remote_id"] == thread, (mode, job, result)
+        expected_thread = None if mode in ("no-ack", "no-thread") else thread
+        assert job["state"] == state and job.get("remote_id") == expected_thread, (mode, job, result)
         expected = {"job": job["id"], "exit": code}
         for name, data in (("stdout", stdout), ("stderr", stderr)):
             expected[name] = b64encode(data).decode()
@@ -133,10 +168,12 @@ def check(mode, args, state, code, *, script=None, stdout=b"", stderr=b""):
         assert out.read_bytes() == stdout and out.with_name("stderr").read_bytes() == stderr
 
 
-for mode in ("commentary-only", "no-receipt", "corrupt", "failed-turn", "incomplete",
-             "transport-error", "malformed"):
+for mode in ("no-ack", "no-thread", "commentary-only", "no-receipt", "corrupt",
+             "failed-turn", "incomplete", "transport-error", "malformed"):
     check(mode, ["/bin/echo", "unverified"], "unknown", 0, stdout=b"unverified\n")
 
+check("environment", ["/bin/echo", "--env", "literal"], "done", 0, stdout=b"--env literal\n")
+check("account", ["/bin/echo", "account"], "done", 0, stdout=b"account\n")
 literal = ["", "two words", "$HOME", "$(echo expanded)", "*", "a'b", "a\nb", "--provider"]
 check("backfill", ["/usr/bin/printf", "<%s>", *literal], "done", 0,
       stdout="".join(f"<{value}>" for value in literal).encode())

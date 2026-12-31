@@ -9,6 +9,7 @@
 
 #include "sf.hpp"
 
+#include <array>
 #include <climits>
 #include <string_view>
 #ifdef _WIN32
@@ -80,14 +81,24 @@ std::string b64_decode(const std::string& s) {
     if (s.size() % 4 != 0)
         throw std::runtime_error("Invalid Base64 length");
 
-    constexpr std::string_view alphabet =
-        "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    // Validate each byte and recover the final sextet with one lookup per symbol.
+    static constexpr auto values = [] {
+        constexpr std::string_view alphabet =
+            "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        std::array<signed char, UCHAR_MAX + 1> table{};
+        table.fill(-1);
+        signed char index = 0;
+        for (unsigned char c : alphabet) table[c] = index++;
+        return table;
+    }();
     const size_t padding = s.ends_with("==") ? 2 : s.ends_with('=') ? 1 : 0;
     const size_t symbols = s.size() - padding;
-    if (s.find_first_not_of(alphabet) < symbols)
-        throw std::runtime_error("Invalid Base64 character or padding");
+    int last = 0;
+    for (unsigned char c : std::string_view(s).substr(0, symbols)) {
+        last = values[c];
+        if (last < 0) throw std::runtime_error("Invalid Base64 character or padding");
+    }
     // The last symbol must have zero bits where the final byte was padded.
-    const size_t last = alphabet.find(s[symbols - 1]);
     if ((padding == 1 && (last & 3)) || (padding == 2 && (last & 15)))
         throw std::runtime_error("Noncanonical Base64 padding bits");
 

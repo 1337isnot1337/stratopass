@@ -1,0 +1,98 @@
+"""Compare v0.2.0 and candidate list output offline on Linux.
+
+Use one private history for all commands. Discard one warmup per command,
+then rotate the order over three rounds. CPU and peak RSS come from wait4.
+Peak RSS can include inherited launcher memory. Only correctness and the
+strictly greater than 99% stdout reduction are pass/fail criteria.
+"""
+
+import argparse
+import json
+import os
+from pathlib import Path
+from statistics import median
+import tempfile
+import time
+
+
+JOBS = 5000
+LIMIT = 10
+SAMPLES = 3
+
+
+def seed(root):
+    jobs = root / "jobs"
+    jobs.mkdir(mode=0o700)
+    records = []
+    for i in range(JOBS):
+        directory = jobs / f"{i:016x}"
+        directory.mkdir(mode=0o700)
+        # Coprime stride gives unique timestamps unrelated to ID or insertion order.
+        created = (i * 7919) % JOBS
+        row = dict(id=directory.name, provider="local", state="done", exit=0,
+                   created_ms=created, started_ms=created + 1, finished_ms=created + 2)
+        (directory / "meta.json").write_text(json.dumps(row), encoding="utf-8")
+        records.append(row)
+    return sorted(records, key=lambda row: row["created_ms"], reverse=True)
+
+
+def measure(args, env, expected):
+    with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
+        actions = [(os.POSIX_SPAWN_OPEN, 0, os.devnull, os.O_RDONLY, 0),
+                   (os.POSIX_SPAWN_DUP2, out.fileno(), 1),
+                   (os.POSIX_SPAWN_DUP2, err.fileno(), 2)]
+        start = time.perf_counter()
+        pid = os.posix_spawn(args[0], args, env, file_actions=actions)
+        _, status, usage = os.wait4(pid, 0)
+        wall_ms = (time.perf_counter() - start) * 1000
+        if status or err.seek(0, os.SEEK_END):
+            raise RuntimeError(f"{args} failed or wrote stderr (exit {os.waitstatus_to_exitcode(status)})")
+        size = out.seek(0, os.SEEK_END)
+        out.seek(0)
+        if json.load(out) != expected:
+            raise ValueError(f"{args} did not return the newest {len(expected)} records in order")
+        return wall_ms, (usage.ru_utime + usage.ru_stime) * 1000, usage.ru_maxrss, size
+
+
+def summarize(samples):
+    wall, cpu, rss, sizes = zip(*samples)
+    if len(set(sizes)) != 1:
+        raise ValueError("list output size varied across identical requests")
+    return dict(median_wall_ms=round(median(wall), 3), median_cpu_ms=round(median(cpu), 3),
+                peak_rss_kib=max(rss), output_bytes=sizes[0])
+
+
+def compare(baseline, candidate):
+    with tempfile.TemporaryDirectory() as tmp:
+        env = {"HOME": tmp, "STRATO_STATE": tmp, "PATH": os.defpath}
+        history = seed(Path(tmp))
+        cases = [
+            ("baseline_unbounded", [baseline, "list", "--json"], history),
+            ("candidate_unbounded", [candidate, "list", "--json"], history),
+            ("candidate_limited", [candidate, "list", "--limit", str(LIMIT), "--json"], history[:LIMIT]),
+        ]
+        samples = {name: [] for name, _, _ in cases}
+        for trial in range(SAMPLES + 1):
+            for name, args, expected in cases:
+                result = measure(args, env, expected)
+                if trial:
+                    samples[name].append(result)
+            cases = cases[1:] + cases[:1]
+
+    report = {name: summarize(runs) for name, runs in samples.items()}
+    full = report["baseline_unbounded"]["output_bytes"]
+    limited = report["candidate_limited"]["output_bytes"]
+    report.update(jobs=JOBS, limit=LIMIT, samples=SAMPLES,
+                  output_reduction_pct=round(100 * (full - limited) / full, 4),
+                  passed=100 * limited < full)
+    return report
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("baseline", type=Path)
+    parser.add_argument("candidate", type=Path)
+    args = parser.parse_args()
+    report = compare(str(args.baseline.resolve(strict=True)), str(args.candidate.resolve(strict=True)))
+    print(json.dumps(report, separators=(",", ":")))
+    raise SystemExit(0 if report["passed"] else 1)

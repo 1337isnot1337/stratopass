@@ -46,7 +46,10 @@ std::string python_source(const Job& j) {
             if (i) packed += '\0';
             packed += arg;
         }
-        source += "a=" + decoded_bytes(packed) + ".split(b'\\0')\n";
+        const bool single = j.argv.size() == 1;
+        source += single ? "a=[" : "a=";
+        source += decoded_bytes(packed);
+        source += single ? "]\n" : ".split(b'\\0')\n";
     }
     std::string pass;
     if (!j.script.empty()) {
@@ -80,54 +83,72 @@ a[:0]=['/bin/sh',path]
             pass = ",pass_fds=fds";
         }
     }
-    source += "n=" + std::to_string(j.tail) + "\n"
-              "end=now()+" + std::to_string(j.timeout) + "\n";
+    source += "end=now()+" + std::to_string(j.timeout) + "\n";
     const auto cwd = j.cwd.empty() ? std::string{} : ",cwd=b.b64decode('" + b64_encode(j.cwd) + "')";
     // Don't reap the leader while a descendant can still hold either pipe.
     // The process group stays addressable if we hit the deadline first.
+    const auto tail = std::to_string(j.tail);
     source += "size=[0,0]\n";
     if (j.tail <= 4096) {
-        source += "buf=[b'',b'']\ndef keep(i,x):\n size[i]+=len(x)\n";
-        if (j.tail) source += " buf[i]=(buf[i]+x)[-n:]\n";
+        source += "buf=[b'']*2\ndef keep(i,x):\n size[i]+=len(x)\n";
+        if (j.tail) source += " buf[i]=(buf[i]+x)[-" + tail + ":]\n";
     } else {
         source += "buf=[bytearray(),bytearray()]\ndef keep(i,x):\n size[i]+=len(x)\n"
-                  " buf[i]+=x\n del buf[i][:-n]\n";
+                  " buf[i]+=x\n del buf[i][:-" + tail + "]\n";
     }
-    return source + R"py(try:
-    p=sp.Popen(a,stdin=sp.DEVNULL,stdout=-1,stderr=-1,start_new_session=True)py" + cwd + pass + R"py()
+    return source + R"py(try: p=sp.Popen(a,stdin=sp.DEVNULL,stdout=-1,stderr=-1,start_new_session=True)py" + cwd + pass + R"py()
 except OSError as e:
-    keep(1,(e.strerror+'\n').encode())
-    rc=127 if e.errno==2 else 126
+ keep(1,(e.strerror+'\n').encode())
+ rc=127 if e.errno==2 else 126
 else:
-    q={p.stdout:0,p.stderr:1}
-    try:
-        while q:
-            t=end-now()
-            if t<=0: raise TimeoutError
-            for f in select.select(q,[],[],t)[0]:
-                x=f.read1(65536)
-                if x: keep(q[f],x)
-                else: del q[f]
-        rc=p.wait(max(0,end-now()))
-    except (TimeoutError,sp.TimeoutExpired):
-        rc=124
-    finally:
-        if p.returncode is None:
-            try: os.killpg(p.pid,9)
-            except ProcessLookupError: p.kill()
-            p.wait()
+ q={p.stdout:0,p.stderr:1}
+ try:
+  while q:
+   t=end-now()
+   if t<=0: raise TimeoutError
+   for f in select.select(q,[],[],t)[0]:
+    x=f.read1(65536)
+    if x: keep(q[f],x)
+    else: del q[f]
+  rc=p.wait(max(0,end-now()))
+ except (TimeoutError,sp.TimeoutExpired): rc=124
+ finally:
+  if p.returncode is None:
+   try: os.killpg(p.pid,9)
+   except ProcessLookupError: p.kill()
+   p.wait()
 r=dict(job=)py" + json(j.id).dump() + R"py(,exit=rc if rc>=0 else 128-rc)
 for k,x,total in zip(['stdout','stderr'],buf,size):
-    r[k]=b.b64encode(x).decode()
-    r[k+'_dropped']=total-len(x)
-    r[k+'_sha256']=hashlib.sha256(x).hexdigest()
+ r[k]=b.b64encode(x).decode()
+ r[k+'_dropped']=total-len(x)
+ r[k+'_sha256']=hashlib.sha256(x).hexdigest()
 print(json.dumps(r,separators=(',',':')))
 )py";
 }
 
 std::string remote_command(const Job& j) {
-    return "python3 -I -c 'import base64;exec(base64.b64decode(\"" +
-           b64_encode(python_source(j)) + "\"))'";
+    const auto source = python_source(j);
+    // Keep short Gemini pastes unchanged. For larger packets, preserve the
+    // Base64 payload verbatim inside one shell-quoted Python bytes literal.
+    if (source.size() < 2048)
+        return "python3 -I -c 'import base64;exec(base64.b64decode(\"" + b64_encode(source) + "\"))'";
+
+    constexpr char hex[] = "0123456789abcdef";
+    std::string command = "python3 -I -c 'exec(b\"";
+    command.reserve(source.size() + 512);
+    for (unsigned char c : source) {
+        if (c == '\n') {
+            command += "\\n";
+        } else if (c < 32 || c > 126 || c == '\'' || c == '"' || c == '\\') {
+            command += "\\x";
+            command += hex[c >> 4];
+            command += hex[c & 15];
+        } else {
+            command += static_cast<char>(c);
+        }
+    }
+    command += "\")'";
+    return command;
 }
 
 std::string make_prompt(const Job& j) {

@@ -2,15 +2,16 @@
 
 #include <cstdlib>
 #include <set>
+#include <system_error>
 #include <utility>
 
 #ifdef _WIN32
+#include <cwchar>
 #include <memory>
 #else
 #include <cerrno>
 #include <fcntl.h>
 #include <sys/stat.h>
-#include <system_error>
 #include <unistd.h>
 #endif
 
@@ -27,7 +28,7 @@ fs::path env_path(const wchar_t* key) {
     return owner ? owner.get() : L"";
 }
 
-fs::path config_path() {
+fs::path config_path(bool required = true) {
     if (auto path = env_path(L"STRATO_CONFIG"); !path.empty()) return path;
     if (auto xdg = env_path(L"XDG_CONFIG_HOME"); xdg.is_absolute())
         return xdg / "stratopass/config.json";
@@ -35,6 +36,7 @@ fs::path config_path() {
         if (auto home = env_path(key); home.is_absolute())
             return home / ".config/stratopass/config.json";
     }
+    if (!required) return {};
     throw std::runtime_error("set STRATO_CONFIG, XDG_CONFIG_HOME, HOME or USERPROFILE to locate profiles");
 }
 
@@ -42,12 +44,13 @@ std::string read_config(const fs::path& path) {
     return read_file(path, config_limit);
 }
 #else
-fs::path config_path() {
+fs::path config_path(bool required = true) {
     if (const char* path = std::getenv("STRATO_CONFIG"); path && *path) return path;
     if (const char* xdg = std::getenv("XDG_CONFIG_HOME"); xdg && *xdg == '/')
         return fs::path(xdg) / "stratopass/config.json";
     if (const char* home = std::getenv("HOME"); home && *home)
         return fs::path(home) / ".config/stratopass/config.json";
+    if (!required) return {};
     throw std::runtime_error("set STRATO_CONFIG, XDG_CONFIG_HOME or HOME to locate profiles");
 }
 
@@ -83,17 +86,26 @@ json parse_config(const std::string& text) {
     auto validate = [&](int depth, json::parse_event_t event, json& value) {
         using Event = json::parse_event_t;
         if (event == Event::array_start || (event == Event::object_start && depth >= 3))
-            throw std::invalid_argument("invalid profile config structure");
+            throw std::invalid_argument("invalid config structure");
         if (event == Event::object_start) keys[depth].clear();
         if (event == Event::key && !keys[depth - 1].insert(value.get<std::string>()).second)
-            throw std::invalid_argument("duplicate key in profile config");
+            throw std::invalid_argument("duplicate key in config");
         return true;
     };
     auto config = json::parse(text, validate, false);
-    if (text.find('\0') != std::string::npos || !config.is_object() || config.size() != 1 ||
-        !config.contains("profiles") || !config.at("profiles").is_object())
-        throw std::invalid_argument("expected a JSON object containing only a profiles object");
+    if (text.find('\0') != std::string::npos || !config.is_object())
+        throw std::invalid_argument("expected a JSON config object");
     return config;
+}
+
+fs::path absolute_path(const json& value) {
+    if (!value.is_string()) throw std::invalid_argument("expected an absolute path string");
+    const auto& text = value.get_ref<const std::string&>();
+    if (text.find_first_of("\0\r\n", 0, 3) != std::string::npos)
+        throw std::invalid_argument("invalid character in account path");
+    fs::path path(std::u8string(text.begin(), text.end()));
+    if (!path.is_absolute()) throw std::invalid_argument("account paths must be absolute");
+    return path;
 }
 
 void check_name(const std::string& name) {
@@ -141,6 +153,8 @@ Job profile_job(const std::string& name, const json& fields) {
 Job load_profile(const std::string& name) {
     check_name(name);
     const auto config = parse_config(read_config(config_path()));
+    if (config.size() != 1 || !config.contains("profiles") || !config.at("profiles").is_object())
+        throw std::invalid_argument("expected a JSON object containing only a profiles object");
     std::optional<Job> selected;
     for (const auto& [key, fields] : config.at("profiles").items()) {
         auto job = profile_job(key, fields);
@@ -148,5 +162,103 @@ Job load_profile(const std::string& name) {
     }
     if (!selected) throw std::invalid_argument("profile not found: " + name);
     return std::move(*selected);
+}
+
+void check_account_name(const std::string& name) {
+    check_name(name);
+}
+
+fs::path accounts_path() {
+#ifdef _WIN32
+    auto path = env_path(L"STRATO_ACCOUNTS");
+#else
+    fs::path path;
+    if (const char* value = std::getenv("STRATO_ACCOUNTS")) path = value;
+#endif
+    const auto profile = config_path(path.empty());
+    if (path.empty()) path = profile.parent_path() / "accounts.json";
+    if (!path.is_absolute() || !path.has_filename() || path.filename() == "." || path.filename() == "..")
+        throw std::invalid_argument("expected an absolute accounts file path");
+
+    // Compare aliases even before either file exists, and hard links once both do.
+    if (!profile.empty()) {
+        const auto a = fs::weakly_canonical(path);
+        const auto b = fs::weakly_canonical(fs::absolute(profile));
+#ifdef _WIN32
+        const bool same = ::_wcsicmp(a.c_str(), b.c_str()) == 0;
+#else
+        const bool same = a == b;
+#endif
+        std::error_code ec;
+        if (same || fs::equivalent(path, profile, ec))
+            throw std::invalid_argument("accounts and profile config must be separate files");
+    }
+    return path;
+}
+
+Job account_job(const std::string& name, const json& record) {
+    if (!record.is_object()) throw std::invalid_argument("expected an account object");
+    json fields = json::object();
+    for (const auto& [key, value] : record.items()) {
+        if (key == "provider" || key == "workspace" || key == "bin") {
+            fields[key] = value;
+        } else if (key == "disabled") {
+            if (!value.is_boolean()) throw std::invalid_argument("expected a boolean disabled flag");
+        } else if (key == "identity") {
+            if (!value.is_string() || value.get_ref<const std::string&>().size() != 64 ||
+                value.get_ref<const std::string&>().find_first_not_of("0123456789abcdef") != std::string::npos)
+                throw std::invalid_argument("invalid account identity");
+        } else {
+            throw std::invalid_argument("unknown account field");
+        }
+    }
+    Job job = profile_job(name, fields);
+    if (record.contains("bin")) absolute_path(record.at("bin"));
+    if (job.provider == "codex-agent" || job.provider == "claude" || job.provider == "colab") {
+        if (record.contains("workspace"))
+            throw std::invalid_argument("account provider does not take a workspace");
+    } else {
+        constexpr auto allowed = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-:";
+        if (job.workspace.empty() || job.workspace.size() > 255 ||
+            job.workspace.find_first_of("._-:") == 0 ||
+            job.workspace.find_first_not_of(allowed) != std::string::npos)
+            throw std::invalid_argument("invalid or missing account workspace");
+    }
+    job.profile.clear();
+    job.account = name;
+    return job;
+}
+
+json read_accounts(const fs::path& path) {
+    std::string text;
+    try {
+        text = read_config(path);
+    } catch (const fs::filesystem_error& e) {
+        if (e.code() == std::errc::no_such_file_or_directory) return {{"accounts", json::object()}};
+        throw;
+    }
+    auto config = parse_config(text);
+    if (!config.contains("accounts") || !config.at("accounts").is_object())
+        throw std::invalid_argument("expected an accounts object");
+    for (const auto& [key, value] : config.items()) {
+        if (key == "accounts") continue;
+        if (key != "quota_command" && key != "quota_lock_dir")
+            throw std::invalid_argument("unknown accounts config field");
+        const auto target = absolute_path(value);
+        if (key == "quota_lock_dir") {
+            if (!fs::is_directory(target)) throw std::invalid_argument("invalid quota lock directory");
+        } else {
+            if (!fs::is_regular_file(target)) throw std::invalid_argument("invalid quota command");
+#ifdef _WIN32
+            const auto ext = target.extension().native();
+            if (::_wcsicmp(ext.c_str(), L".exe") && ::_wcsicmp(ext.c_str(), L".com"))
+#else
+            if (::access(target.c_str(), X_OK) != 0)
+#endif
+                throw std::invalid_argument("quota command must be executable");
+        }
+    }
+    for (const auto& [name, record] : config.at("accounts").items()) account_job(name, record);
+    return config;
 }
 } // namespace sf

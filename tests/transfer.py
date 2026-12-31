@@ -32,10 +32,18 @@ mode = os.environ["MODE"]
 data = sys.stdin.buffer.read()
 if mode == "cut-input":
     data = data[:-1]
+if mode in ("extra-input", "oversize-input"):
+    # The local reader already enforces the cap. Exercise the remote receiver
+    # with a digest valid for either the allowed prefix or the entire overrun.
+    path = data.partition(b"\0")[0]
+    payload = bytes(16 * 1024 * 1024 + 1)
+    checked = memoryview(payload)[:-1] if mode == "extra-input" else payload
+    data = path + b"\0" + hashlib.sha256(checked).hexdigest().encode() + payload
 os.environ["PATH"] = str(Path(sys.executable).parent) + ":/usr/bin:/bin"
 proc = subprocess.run(["/bin/sh", "-c", args[-1]], input=data, stdout=subprocess.PIPE,
                       cwd=home / "remote")
 if proc.returncode:
+    (home / "called").write_text("rejected")
     sys.exit(proc.returncode)
 if mode == "race":
     (home / "late").write_bytes(b"other writer")
@@ -63,6 +71,8 @@ def run(action, *args, success=False, mode="", no_ssh=False):
     assert (result.returncode == 0) == success and result.returncode >= 0, result
     if no_ssh:
         assert not marker.exists(), result
+    if mode.endswith("-input"):
+        assert marker.read_text() == "rejected", result
     if success:
         assert marker.exists(), result
     assert not list(root.rglob("injected")), result
@@ -95,14 +105,15 @@ with tempfile.TemporaryDirectory() as tmp:
             run(action, *host, bad, "out")
             assert not (dest / "out").exists()
         (dest / "link").symlink_to("absent")
-        run(action, *host, "src", "link")
+        run(action, *host, "src", "link", no_ssh=(action == "pull"))
         assert (dest / "link").is_symlink() and not (dest / "absent").exists()
-        run(action, *host, "src", "src")
+        run(action, *host, "src", "src", no_ssh=(action == "pull"))
         assert (root / "src").read_bytes() == b"local"
         assert (remote / "src").read_bytes() == b"remote"
 
-    run("push", *host, "src", "out", mode="cut-input")
-    assert not (remote / "out").exists()
+    for mode in ("cut-input", "extra-input", "oversize-input"):
+        run("push", *host, "src", "out", mode=mode)
+        assert not (remote / "out").exists()
     for mode in ("corrupt", "extra", "overflow", "disconnect"):
         run("pull", *host, "src", "out", mode=mode)
         assert not (root / "out").exists()
@@ -111,7 +122,11 @@ with tempfile.TemporaryDirectory() as tmp:
     run("push", *host, "src", "unconfirmed", mode="corrupt")
     assert (remote / "unconfirmed").read_bytes() == b"local"
 
-    for data in (b"", bytes(range(256)) * 4096):
+    # Distinct markers expose skipped or repeated chunks at the exact limit.
+    full = bytearray(16 * 1024 * 1024)
+    full[::65536] = bytes(range(256))
+    full[-1] = 0xff
+    for data in (b"", bytes(range(256)) * 4096, full):
         name = f"-UNTRUSTED:{len(data)} '\\\n; touch injected; # $(touch injected) *"
         (root / name).write_bytes(data)
         digest = hashlib.sha256(data).hexdigest().encode()

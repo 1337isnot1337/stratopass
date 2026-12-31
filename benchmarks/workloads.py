@@ -1,0 +1,141 @@
+"""Offline Linux CLI workloads. Supply v0.2.0 and the candidate, in that order.
+
+Each sample sums launch-to-exit wall time and wait4 CPU across serial commands.
+Peak RSS is the largest single-process reading, including any inherited launcher
+memory. State bytes count regular file contents after completion, excluding
+fixtures. Only fidelity failures are fatal. Compare timings on the same host.
+"""
+
+import argparse
+import json
+import os
+from pathlib import Path
+from statistics import median
+import tempfile
+import time
+
+
+RUN = ["run", "--provider", "local", "--timeout", "10"]
+SAMPLES = 3
+BURST = 24
+
+
+def measure(binary, env, args, code, stdout, stderr):
+    with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
+        actions = [(os.POSIX_SPAWN_OPEN, 0, os.devnull, os.O_RDONLY, 0),
+                   (os.POSIX_SPAWN_DUP2, out.fileno(), 1),
+                   (os.POSIX_SPAWN_DUP2, err.fileno(), 2)]
+        start = time.perf_counter()
+        pid = os.posix_spawn(binary, [binary, *args], env, file_actions=actions)
+        _, status, usage = os.wait4(pid, 0)
+        wall = time.perf_counter() - start
+        actual = os.waitstatus_to_exitcode(status)
+        if actual != code:
+            raise ValueError(f"{binary} {args[0]} exited {actual}, expected {code}")
+        out.seek(0)
+        err.seek(0)
+        if err.read() != stderr:
+            raise ValueError(f"{binary} {args[0]} stderr mismatch")
+        if args[0] == "status":
+            job = json.load(out)
+            if type(job["exit"]) is not int or any(job[key] != value for key, value in stdout.items()):
+                raise ValueError(f"{binary} incorrect status for {args[1]}")
+        elif out.read() != stdout:
+            raise ValueError(f"{binary} {args[0]} stdout mismatch")
+        return wall * 1000, (usage.ru_utime + usage.ru_stime) * 1000, usage.ru_maxrss
+
+
+def workloads(root):
+    # Independent invocations model a sequence of quick checks outside batch.
+    commands = []
+    for i in range(BURST):
+        label = f"package {i}"
+        code = 1 if i % 6 == 5 else 0
+        body = r"""printf 'checking %s\n' "$1"; printf 'test %s\n' "$2" >&2; exit "$2" """
+        commands.append((["--", "/bin/sh", "-c", body, "sh", label, str(code)], code,
+                         f"checking {label}\n".encode(), f"test {code}\n".encode()))
+    yield "shell_burst", commands, {}
+
+    # Cross pipe and replay buffer boundaries with distinct, non-UTF-8 streams.
+    stdout = bytes(range(256)) * 4096 + b"\x00end"
+    stderr = bytes(reversed(range(256))) * 512 + b"\xff"
+    (root / "out").write_bytes(stdout)
+    (root / "err").write_bytes(stderr)
+    args = ["--cwd", str(root), "--", "/bin/sh", "-c", "cat out && cat err >&2 && exit 23"]
+    yield "binary", [(args, 23, stdout, stderr)], {"payload_bytes": len(stdout) + len(stderr)}
+
+    for kib in (1, 256):
+        path = root / "check.sh"
+        body = b"""printf '%s\\n' "$1"; printf '%s' "$2" >&2\n"""
+        size = kib * 1024
+        line = b"# generated check\n"
+        padding = (line * (size // len(line) + 1))[:size - len(body) - 1]
+        path.write_bytes(padding + b"\n" + body)
+        args = ["--script", str(path), "--", "two words", "$HOME"]
+        yield f"script_{kib}k", [(args, 0, b"two words\n", b"$HOME")], {"script_bytes": size}
+
+
+def trial(binary):
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        for name, commands, sizes in workloads(root):
+            state = root / name
+            env = {"HOME": tmp, "PATH": os.defpath, "STRATO_STATE": str(state)}
+            runs = [measure(binary, env, [*RUN, *args], code, out, err)
+                    for args, code, out, err in commands]
+            state_bytes = sum(p.stat().st_size for p in state.rglob("*") if p.is_file())
+            yield name, runs, dict(sizes, state_bytes=state_bytes)
+
+            # Every job has unique stdout. Match saved logs without relying on
+            # directory order or timestamp resolution for successive jobs.
+            expected = {out: (code, err) for _, code, out, err in commands}
+            queries = []
+            for job in (state / "jobs").iterdir():
+                out = (job / "stdout").read_bytes()
+                if out not in expected:
+                    raise ValueError(f"{binary} unexpected saved stdout in {name}")
+                code, err = expected.pop(out)
+                if (job / "stderr").read_bytes() != err or (job / "script").exists():
+                    raise ValueError(f"{binary} incorrect saved files in {name}")
+                if name == "shell_burst":
+                    fields = dict(id=job.name, provider="local", state="failed" if code else "done", exit=code)
+                    queries.append(measure(binary, env, ["status", job.name, "--json"], 0, fields, b""))
+                if name == "binary":
+                    for verb, result in (("logs", 0), ("result", code)):
+                        replay = measure(binary, env, [verb, job.name], result, out, err)
+                        yield verb, [replay], sizes
+            if expected:
+                raise ValueError(f"{binary} missing jobs in {name}")
+            if queries:
+                yield "status", queries, {}
+
+
+def summarize(samples):
+    runs, sizes = zip(*samples)
+    return dict(commands=len(runs[0]),
+                median_wall_ms=round(median(sum(wall for wall, _, _ in run) for run in runs), 3),
+                median_cpu_ms=round(median(sum(cpu for _, cpu, _ in run) for run in runs), 3),
+                peak_rss_kib=max(rss for run in runs for _, _, rss in run),
+                **{key: median(size[key] for size in sizes) for key in sizes[0]})
+
+
+def compare(paths):
+    samples = [{} for _ in paths]
+    for iteration in range(SAMPLES + 1):
+        order = range(len(paths))
+        for i in (reversed(order) if iteration % 2 else order):
+            for name, runs, sizes in trial(paths[i]):
+                if iteration:  # discard one warmup per binary
+                    samples[i].setdefault(name, []).append((runs, sizes))
+    for path, cases in zip(paths, samples):
+        yield {"binary": path, "samples": SAMPLES,
+               **{name: summarize(rows) for name, rows in cases.items()}}
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("baseline")
+    parser.add_argument("candidate")
+    options = parser.parse_args()
+    for report in compare([os.path.abspath(options.baseline), os.path.abspath(options.candidate)]):
+        print(json.dumps(report, separators=(",", ":")))

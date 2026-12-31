@@ -1,23 +1,58 @@
-# StratoPass agent setup
+# StratoPass 0.3.0 agent setup
 
-Install and verify StratoPass for the user. Report the version, remote test outcome and any step that needs their attention.
+Report the installed version, remote test result and any missing step. Preserve user files and settings. Never guess hosts, sign in automatically, copy credentials or accept trust prompts. Get explicit approval before any billable action.
 
-1. Use a temporary checkout of https://github.com/1337isnot1337/stratopass. Review the installer. On Linux or macOS (x64 or ARM64), run `bash scripts/install.sh`. On native Windows x64 use `pwsh -NoProfile -File scripts/install.ps1`. Each checks the pinned release’s SHA-256 manifest and binary version. Preserve unrelated files. No admin rights or shell edits needed. For other environments see https://github.com/1337isnot1337/stratopass/blob/main/docs/reference.md#build-from-source.
-2. Use the absolute executable path if outside PATH. The default is `$HOME/.local/bin/stratopass` on Unix or `$env:LOCALAPPDATA\StratoPass\bin\stratopass.exe` in PowerShell. Check `stratopass --version` and `stratopass doctor --json`. Doctor checks local tools only.
-3. Look for a user-authorized direct profile in `$STRATO_CONFIG` or `$XDG_CONFIG_HOME/stratopass/config.json` (default `$HOME/.config/stratopass/config.json`). On Windows, fall back to USERPROFILE if HOME is unset. Skip profiles or executables that untrusted users can modify. Verify the selected provider and workspace. Keep configuration private. If no profile applies, use a known authorized workspace. Never guess an SSH host, accept a trust dialog, copy credentials or allocate paid resources.
-4. Replace `-w WORKSPACE` below with a known Codex SSH alias (`-w ALIAS`), `--profile NAME`, `--provider colab-ssh -w SESSION` or `--provider gemini -w UUID` for an initialized Antigravity session (agy 1.6.4+, tmux, Python 3). Only probe existing workspaces. The `colab` provider allocates a runtime and needs separate approval.
+## Install
 
-```sh
-stratopass run -w WORKSPACE --dry-run --json -- printf stratopass-ok
-stratopass run -w WORKSPACE --timeout 30 -- printf stratopass-ok
+In a new private temporary directory, download and review the installer for your OS (x64 or ARM64). Stop on errors.
+
+Linux or macOS (Bash)
+
+```bash
+curl -q -fsSL --proto '=https' --proto-redir '=https' -o install.sh https://raw.githubusercontent.com/1337isnot1337/stratopass/v0.3.0/scripts/install.sh
+cat install.sh
 ```
 
-Only the second command verifies remote access. Require exactly `stratopass-ok`, empty stderr and exit 0. Without an authorized target, run only the first command with the placeholder. Report “installed, remote access unverified” and the specific missing step. For Codex, the user can select **Set up SSH** in a cloud task and verify the profile. See https://learn.chatgpt.com/docs/environments/cloud-environments#preview-an-app-or-connect-over-ssh.
+After review, run `bash install.sh`. The executable is `$HOME/.local/bin/stratopass`.
 
-Remove temporary checkouts you created. Preserve the user's files and settings.
+Windows (PowerShell)
+
+```powershell
+Invoke-WebRequest -Uri 'https://raw.githubusercontent.com/1337isnot1337/stratopass/v0.3.0/scripts/install.ps1' -OutFile install.ps1
+Get-Content -LiteralPath install.ps1
+```
+
+After review, run `pwsh -NoProfile -File .\install.ps1`. Invoke with `& "$env:LOCALAPPDATA\StratoPass\bin\stratopass.exe"`.
+
+Both installers check the archive against v0.3.0 SHA256SUMS and verify the staged binary's version. No admin rights or shell edits required. Leave and remove your temporary directory. Use the installed path if outside PATH.
+
+## Verify access
+
+Expect `stratopass --version` to print `stratopass 0.3.0`. Run `stratopass doctor --json` and `stratopass accounts --brief` for local checks. Verify provider, workspace and executable. Keep configuration private. Skip entries and binaries writable by untrusted users.
+
+Only probe authorized, existing direct workspaces. To save a verified alias at the user's request, run `stratopass accounts add NAME --provider ssh -w ALIAS`. For Codex, the user can select **Set up SSH** and verify the host key. See https://learn.chatgpt.com/docs/environments/cloud-environments#preview-an-app-or-connect-over-ssh.
+
+Without an authorized target, run only `stratopass run -w WORKSPACE --dry-run --json -- printf stratopass-ok` with the placeholder. Report “installed, remote access unverified” and why.
+
+Otherwise substitute the account name. Confirm the dry run selects the intended target before the live test.
+
+```sh
+stratopass run --account NAME --dry-run --json -- printf stratopass-ok
+stratopass run --account NAME --timeout 30 -- printf stratopass-ok
+```
+
+Require exactly `stratopass-ok`, empty stderr and exit 0 from the live test.
+
+Alternatives to `--account NAME` include `-w ALIAS` for Codex SSH, `--profile NAME`, `--provider colab-ssh -w SESSION` and `--provider gemini -w UUID`. The `colab` provider allocates a runtime and needs separate approval. Gemini requires an initialized Antigravity session, agy 1.6.4+, tmux and Python 3. Use WSL on Windows.
+
+Check profiles at `$STRATO_CONFIG` or `$XDG_CONFIG_HOME/stratopass/config.json` (default `$HOME/.config/stratopass/config.json`). Windows falls back to USERPROFILE when HOME is unset.
 
 ## Run jobs
 
-Prefer direct execution with `stratopass run -w WORKSPACE -- PROGRAM ARG...`. Avoid model calls by using SSH on a connected workspace. For long jobs use `submit` then `wait JOB_ID`. Keep logs short. An unknown result may have executed, so inspect the original job before retrying. Use `codex-agent` or `claude` only when the user wants a model-mediated job. Claude needs Git, a signed-in CLI and cloud uploads. Automatic collection also needs tmux and session attachment on Linux or macOS. If the job returns `awaiting_receipt`, open its session URL and pass the final JSON to `stratopass collect JOB_ID receipt.json`. Use the original local job ID. Native Windows needs manual Claude collection. Use WSL for Gemini on Windows. Never switch to local compute on failure.
+Use `stratopass run --account NAME -- PROGRAM ARG...` with an SSH account to avoid model calls. Providers `ssh` and `codex` save full output by default. Add `--capture N` before `--` to keep only the last N bytes per stream. This requires remote Python 3.
 
-Provider setup, profiles, transfers and batches are documented at https://github.com/1337isnot1337/stratopass/blob/main/docs/reference.md.
+For long jobs use `submit` then `wait JOB_ID`. Review the past day's jobs with `stratopass health --since 86400`. An unknown job may have run. Inspect it before retrying. Never fall back to local compute.
+
+Use `codex-agent` or `claude` only for requested model calls. Claude needs Git, a signed-in CLI and cloud uploads. Automatic collection requires tmux and session attachment on Linux or macOS. Native Windows requires manual collection. For `awaiting_receipt`, open the session URL and import its final JSON with `stratopass collect JOB_ID receipt.json` using the original local job ID.
+
+For source builds, providers, transfers and batches see https://github.com/1337isnot1337/stratopass/blob/v0.3.0/docs/reference.md

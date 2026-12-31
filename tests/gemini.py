@@ -67,7 +67,7 @@ elif args == ["capture-pane", "-p", "-J"]:
         screen = screens[index]
         if (root / "buffer").exists():
             data = (root / "buffer").read_text()
-            screen = screen.replace("$COMMAND", data).replace("$N", str(len(data)))
+            screen = screen.replace("$N", str(len(data))).replace("$COMMAND", data)
         print(screen)
 elif args == ["display-message", "-p", "#{pane_title}"]:
     print("agy idle · remote" if mode == "local" else (root / "title").read_text().strip())
@@ -78,17 +78,17 @@ elif args == ["load-buffer", "-"]:
 elif args == ["send-keys", "Enter"]:
     if mode == "disconnect":
         sys.exit(1)
-    cmd = shlex.split((root / "buffer").read_text())
-    assert cmd[:3] == ["python3", "-I", "-c"] and len(cmd) == 4
-    (root / "receipt").write_bytes(subprocess.check_output(cmd, timeout=3))
+    command = (root / "buffer").read_text()
+    assert shlex.split(command)[:3] == ["python3", "-I", "-c"]
+    (root / "receipt").write_bytes(subprocess.check_output(["/bin/sh", "-c", command], timeout=3))
 '''
 
 probe = r'''
 import json, sys
 from pathlib import Path
 
-with Path(__file__).with_name("runs").open("a") as f:
-    print("ran", file=f)
+with Path(__file__).with_name("runs").open("ab") as f:
+    f.write(b"ran\n" + sys.stdin.buffer.read())
 print(json.dumps(sys.argv[1:]))
 sys.stderr.buffer.write(b"diagnostic\n\x00\xff\x1b[2m\r")
 sys.exit(int(sys.argv[1]))
@@ -117,8 +117,16 @@ def check(mode, screens, actions, code=None, workspace=conversation):
         state = root / "state"
         env = dict(HOME=tmp, STRATO_STATE=str(state), PATH=tmp, TMUX="parent", GEMINI_API_KEY="dummy")
         args = [str(code or 0), "", "two words", "$HOME", "$(echo hi)", "*", "'quoted'", "a\nb", "--"]
+        payload = b""
+        command = ["--", "argv probe", *args]
+        if mode == "compressed-script":
+            # The script alone exceeds the Gemini paste limit. Check every byte after decoding.
+            payload = b"$HOME * $(echo hi) %s\n" * 8192
+            script = root / "large script.sh"
+            script.write_bytes(b"printf '%s' '" + payload + b"' | 'argv probe' \"$@\"\n")
+            command = ["--script", script, "--", *args]
         result = subprocess.run(
-            [cli, "run", "--provider", "gemini", "-w", workspace, "--", "argv probe", *args],
+            [cli, "run", "--provider", "gemini", "-w", workspace, *command],
             cwd=root, env=env, stdin=subprocess.DEVNULL, capture_output=True, timeout=8,
         )
         listing = subprocess.run([cli, "list", "--json"], cwd=root, env=env,
@@ -145,7 +153,9 @@ def check(mode, screens, actions, code=None, workspace=conversation):
         else:
             assert result.returncode == code, result
             assert job["state"] == ("failed" if code else "done"), job
-            assert (root / "runs").read_text() == "ran\n"
+            assert (root / "runs").read_bytes() == b"ran\n" + payload
+            if mode == "compressed-script":
+                assert (root / "buffer").stat().st_size < 128 * 1024 < len(payload)
             [out] = state.rglob("stdout")
             assert json.loads(out.read_bytes()) == args
             assert out.with_name("stderr").read_bytes() == b"diagnostic\n\x00\xff\x1b[2m\r"
@@ -179,6 +189,7 @@ check("disconnect", [remote, bash, collapsed], submit)
 check("damaged", [remote, bash, collapsed], submit)
 check("success", ["Loading conversation", remote, bash, bash, collapsed], submit, 0)
 check("failure", [remote, bash, "! $COMMAND\n" + bash], submit, 23, workspace=conversation.upper())
+check("compressed-script", [remote, bash, collapsed], submit, 37)
 check("expand", [remote, bash, collapsed], [*submit, ["send-keys", "C-o"]], 0)
 
 def compact(prompt):

@@ -1,4 +1,4 @@
-# Install the pinned Windows x64 executable without changing PATH.
+# Install the pinned native Windows executable without changing PATH.
 [CmdletBinding()]
 param(
     [ValidateNotNullOrEmpty()][string]$From,
@@ -6,31 +6,71 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-if ([Environment]::OSVersion.Platform -ne [PlatformID]::Win32NT -or
-    [Runtime.InteropServices.RuntimeInformation]::OSArchitecture -ne 'X64') {
-    throw 'Windows x64 is required'
+if ([Environment]::OSVersion.Platform -ne [PlatformID]::Win32NT) { throw 'Windows is required' }
+# Choose the OS architecture even if pwsh itself runs under emulation.
+$arch = switch ([Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString()) {
+    'X64'   { 'x86_64' }
+    'Arm64' { 'arm64' }
+    default { throw 'Windows x64 or ARM64 is required' }
 }
 
-$version = '0.2.0'
-$archive = 'stratopass-windows-x86_64.zip'
+$version = '0.3.0'
+$archive = "stratopass-windows-$arch.zip"
+# SHA-256 of bin/stratopass.exe in the official v0.2.0 Windows x64 zip.
+$previous = '820ac9f4f64f79d5c2a0dffbb6c3072f50703eaa49ac9c5e954ce3be6739fd6a'
 $base = "https://github.com/1337isnot1337/stratopass/releases/download/v$version"
 if (-not $Prefix) { $Prefix = Join-Path $env:LOCALAPPDATA 'StratoPass' }
 $Prefix = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Prefix)
 $bin = Join-Path $Prefix 'bin'
 $dest = Join-Path $bin 'stratopass.exe'
+$receipt = ':StratoPass.Verified'
+$context = [Text.Encoding]::UTF8.GetBytes("$base/$archive")
 
 function Assert-StratoPassInstallPaths {
-    foreach ($path in $Prefix, $bin, $dest) {
+    # Check each ancestor before inspecting any path beneath it.
+    $paths = [Collections.Generic.Stack[string]]::new()
+    for ($path = $dest; $path; $path = [IO.Path]::GetDirectoryName($path)) {
+        $paths.Push($path)
+    }
+    foreach ($path in $paths) {
         # Read the link's own attributes, even if its target is missing.
         try { $attributes = [IO.File]::GetAttributes($path) }
         catch [IO.FileNotFoundException], [IO.DirectoryNotFoundException] { continue }
         if ($attributes -band [IO.FileAttributes]::ReparsePoint) {
             throw "Refusing a link at $path"
         }
+        if ($path -eq $dest -and ($attributes -band [IO.FileAttributes]::Directory)) {
+            throw "Refusing to replace $path"
+        }
     }
 }
 
+# Only a previous verified download for this user, version and architecture
+# can skip the network. Never run the installed file to identify it.
+function Test-StratoPassReceipt {
+    try {
+        $reader = [IO.BinaryReader]::new([IO.File]::OpenRead($dest + $receipt))
+        try { $blob = $reader.ReadBytes(4097) } finally { $reader.Dispose() }
+        if ($blob.Length -gt 4096) { return $false }
+        Add-Type -AssemblyName System.Security.Cryptography.ProtectedData
+        $bytes = [Security.Cryptography.ProtectedData]::Unprotect($blob, $context, 'CurrentUser')
+        return [Text.Encoding]::ASCII.GetString($bytes) -ceq (Get-FileHash -LiteralPath $dest -Algorithm SHA256).Hash
+    } catch { return $false }
+}
+
+function Write-StratoPassInstallResult {
+    Write-Output "Installed stratopass $version at $dest"
+    $dirs = $env:PATH -split ';' | ForEach-Object {
+        [Environment]::ExpandEnvironmentVariables($_.Trim().Trim('"')).Replace('/', '\').TrimEnd('\')
+    }
+    if ($dirs -notcontains $bin) { Write-Output "Add $bin to PATH." }
+}
+
 Assert-StratoPassInstallPaths
+if (-not $From -and [IO.File]::Exists($dest) -and (Test-StratoPassReceipt)) {
+    Write-StratoPassInstallResult
+    return
+}
 $null = [IO.Directory]::CreateDirectory($bin)
 $stage = Join-Path $bin ('.stratopass-' + [guid]::NewGuid().ToString('N'))
 $null = New-Item -ItemType Directory -Path $stage
@@ -70,20 +110,32 @@ try {
         throw "Expected stratopass $version"
     }
 
-    # Allow an identical reinstall. Never run or overwrite an existing executable.
+    # Keep the receipt on the staged file, so moving it publishes both together.
+    # Without DPAPI or named streams, future installs verify the download again.
+    $incoming = (Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash
+    if (-not $From) {
+        try {
+            Add-Type -AssemblyName System.Security.Cryptography.ProtectedData
+            $bytes = [Text.Encoding]::ASCII.GetBytes($incoming)
+            $blob = [Security.Cryptography.ProtectedData]::Protect($bytes, $context, 'CurrentUser')
+            [IO.File]::WriteAllBytes($exe + $receipt, $blob)
+        } catch { Write-Verbose 'Could not store the optional download receipt.' }
+    }
+
+    # Only the pinned release may be replaced. A receipt never authorizes upgrades.
     Assert-StratoPassInstallPaths
     if ([IO.File]::Exists($dest)) {
-        if ((Get-FileHash -LiteralPath $dest).Hash -ne (Get-FileHash -LiteralPath $exe).Hash) {
-            throw "Refusing to replace $dest"
+        $current = (Get-FileHash -LiteralPath $dest -Algorithm SHA256).Hash
+        if ($current -ne $incoming) {
+            if ($current -ne $previous) { throw "Refusing to replace $dest" }
+            Assert-StratoPassInstallPaths
+            try { [IO.File]::Replace($exe, $dest, [NullString]::Value) }
+            catch [IO.IOException] { throw "Cannot upgrade $dest. $($_.Exception.Message)" }
         }
     } else {
         [IO.File]::Move($exe, $dest)
     }
-    Write-Output "Installed stratopass $version at $dest"
-    $dirs = $env:PATH -split ';' | ForEach-Object {
-        [Environment]::ExpandEnvironmentVariables($_.Trim().Trim('"')).Replace('/', '\').TrimEnd('\')
-    }
-    if ($dirs -notcontains $bin) { Write-Output "Add $bin to PATH." }
+    Write-StratoPassInstallResult
 } finally {
     Remove-Item -LiteralPath $stage -Recurse -Force
 }

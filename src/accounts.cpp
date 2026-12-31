@@ -1,0 +1,214 @@
+#include "accounts.hpp"
+#include <iostream>
+#ifndef _WIN32
+#include <sys/stat.h>
+#endif
+
+namespace sf {
+namespace {
+using Error = std::runtime_error;
+
+void check_directory(const fs::path &dir) {
+    if (!fs::is_directory(fs::symlink_status(dir))) throw Error("unsafe accounts directory");
+#ifndef _WIN32
+    struct stat st{};
+    if (::lstat(dir.c_str(), &st) || st.st_uid != ::geteuid() || (st.st_mode & 0022))
+        throw Error("accounts directory must belong to you and be writable only by you");
+#endif
+}
+
+fs::path slot_path(const json &config, const std::string &name) {
+    auto root = accounts_path().parent_path() / ".slots";
+    if (config.contains("quota_lock_dir"))
+        root = config.at("quota_lock_dir").get<std::string>();
+    else
+        fs::create_directory(root);
+    check_directory(root);
+    return root / (name + ".lock");
+}
+
+json snapshot(const json &config) {
+    return config.contains("quota_command")
+               ? quota_snapshot(config.at("quota_command").get<std::string>())
+               : json::object();
+}
+
+json describe(const Job &job, const json &config, const json &quota) {
+    const auto &record = config.at("accounts").at(job.account);
+    const auto &provider = job.provider;
+    bool checked = config.contains("quota_command");
+    json info = {{"provider", provider}, {"quota_checked", checked}, {"state", "ready"}};
+    if (checked) {
+        auto it = quota.find(job.account);
+        if (it == quota.end())
+            info["state"] = "unavailable";
+        else {
+            for (auto key : {"age_s", "remaining_pct", "state"})
+                info[key] = it->at(key);
+            if (record.contains("identity") && record.at("identity") != it->value("identity", ""))
+                info["state"] = "identity-changed";
+        }
+    } else if (record.contains("identity"))
+        info["state"] = "unavailable";
+    if (!executable(job.bin.empty() ? provider_bin(provider) : job.bin) ||
+        (provider == "claude" && !executable("git")))
+        info["state"] = "unavailable";
+#ifdef _WIN32
+    if (provider == "gemini") info["state"] = "unavailable";
+#else
+    if (provider == "gemini" && (!executable("tmux") || !executable("python3")))
+        info["state"] = "unavailable";
+#endif
+    if (record.value("disabled", false)) info["state"] = "disabled";
+    return info;
+}
+
+void inventory(const json &config, bool machine, bool brief) {
+    const auto quota = snapshot(config);
+    json rows = json::object();
+    for (const auto &[name, fields] : config.at("accounts").items()) {
+        const auto job = account_job(name, fields);
+        auto row = describe(job, config, quota);
+        bool busy = row.at("state") == "busy";
+        try {
+            Lock slot(slot_path(config, name));
+            busy |= !slot.held;
+        } catch (const std::exception &) {
+            row["state"] = "unavailable";
+        }
+        if (busy && row.at("state") == "ready") row["state"] = "busy";
+        row["busy"] = busy;
+        if (machine)
+            rows[name] = std::move(row);
+        else {
+            std::cout << name << '\t' << job.provider << '\t' << row.at("state").get<std::string>();
+            if (row.contains("remaining_pct"))
+                for (const auto &[window, value] : row.at("remaining_pct").items())
+                    std::cout << '\t' << window << '=' << value.get<double>() << '%';
+            if (!row.at("quota_checked").get<bool>()) std::cout << "\tquota unchecked";
+            std::cout << '\n';
+        }
+    }
+    if (machine)
+        std::cout << rows.dump() << '\n';
+    else if (!brief)
+        std::cout << "Check authorization and capacity before use. No sign-in or VM probe.\n";
+}
+
+void configure_quota(json &config, const Args &args) {
+    auto &rows = config.at("accounts");
+    if (rows.empty()) throw Error("add an account first");
+    if (args.size() == 2 && args[1] == "off") {
+        config.erase("quota_command");
+        config.erase("quota_lock_dir");
+        for (auto &record : rows)
+            record.erase("identity");
+        return;
+    }
+    if (args.size() < 2 || !fs::path(args[1]).is_absolute() || !executable(args[1]))
+        throw Error("expected an absolute quota executable path or off");
+    bool pin = false;
+    std::string locks;
+    for (size_t i = 2; i < args.size(); ++i) {
+        if (args[i] == "--pin" && !pin)
+            pin = true;
+        else if (args[i] == "--lock-dir" && locks.empty() && i + 1 < args.size()) {
+            locks = args[++i];
+            if (!fs::path(locks).is_absolute()) throw Error("expected an absolute lock directory");
+            check_directory(locks);
+        } else
+            throw Error("unexpected quota option");
+    }
+    config["quota_command"] = args[1];
+    if (!locks.empty()) config["quota_lock_dir"] = locks;
+    if (pin) {
+        auto quota = snapshot(config);
+        for (auto &[name, row] : rows.items()) {
+            if (!quota.contains(name) || !quota.at(name).contains("identity"))
+                throw Error("cannot pin every configured account");
+            row["identity"] = quota.at(name).at("identity");
+            account_job(name, row);
+        }
+    }
+}
+
+// A worker must use the same alias, launcher, workspace and quota policy as the caller.
+std::string revision(const json &config, const std::string &name) {
+    return sha256(json::array({config.at("accounts").at(name), config.value("quota_command", ""),
+                               config.value("quota_lock_dir", "")})
+                      .dump());
+}
+} // namespace
+
+Job load_account(const std::string &name) {
+    check_account_name(name);
+    const auto config = read_accounts(accounts_path());
+    const auto &rows = config.at("accounts");
+    if (!rows.contains(name) || rows.at(name).value("disabled", false))
+        throw Error("unknown or disabled account");
+    Job j = account_job(name, rows.at(name));
+    j.account_revision = revision(config, name);
+    return j;
+}
+
+std::unique_ptr<Lock> claim_account(const Job &job) {
+    const auto config = read_accounts(accounts_path());
+    if (revision(config, job.account) != job.account_revision) throw Error("account changed");
+    auto slot = std::make_unique<Lock>(slot_path(config, job.account));
+    if (!slot->held || describe(job, config, snapshot(config)).at("state") != "ready")
+        throw Error("account unavailable");
+    return slot;
+}
+
+int accounts(const Args &args) {
+    auto path = accounts_path();
+    if (args.empty() || (args.size() == 1 && (args[0] == "--brief" || args[0] == "--json"))) {
+        inventory(read_accounts(path), !args.empty() && args[0] == "--json",
+                  !args.empty() && args[0] == "--brief");
+        return 0;
+    }
+    if (args.size() < 2) throw Error("expected accounts add, enable, disable, remove or quota");
+    const auto &action = args[0], &name = args[1];
+    fs::create_directories(path.parent_path());
+    check_directory(path.parent_path());
+    auto guard_path = path;
+    guard_path += ".lock";
+    Lock guard(guard_path);
+    if (!guard.held) throw Error("another process is updating accounts");
+    auto config = read_accounts(path);
+    auto &rows = config.at("accounts");
+    if (action == "quota")
+        configure_quota(config, args);
+    else {
+        check_account_name(name);
+        if (action == "add") {
+            if (rows.contains(name)) throw Error("account already exists");
+            json record = json::object();
+            for (size_t i = 2; i < args.size(); i += 2) {
+                const auto &arg = args[i];
+                const std::string key = arg == "-w" || arg == "--workspace" ? "workspace"
+                                        : arg == "--provider"               ? "provider"
+                                        : arg == "--bin"                    ? "bin"
+                                                                            : "";
+                if (key.empty() || record.contains(key) || i + 1 == args.size() || args[i + 1].empty())
+                    throw Error("invalid, missing or duplicate account option");
+                record[key] = args[i + 1];
+            }
+            account_job(name, record);
+            rows[name] = std::move(record);
+        } else {
+            if (args.size() != 2 || !rows.contains(name)) throw Error("expected one existing account");
+            if (action == "remove")
+                rows.erase(name);
+            else if (action == "disable" || action == "enable")
+                rows[name]["disabled"] = (action == "disable");
+            else
+                throw Error("unknown account command");
+        }
+    }
+    auto data = config.dump(2) + "\n";
+    if (data.size() > 1024 * 1024) throw Error("account configuration exceeds 1 MiB");
+    atomic_write(path, data);
+    return 0;
+}
+} // namespace sf

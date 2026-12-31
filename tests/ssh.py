@@ -57,26 +57,30 @@ def check_profile(root):
         assert line in settings, line
 
 
+def ssh_env(root, disconnect=None):
+    remote = root / "remote"
+    remote.mkdir()
+    (remote / "timeout").symlink_to(Path(gnu_timeout).absolute())
+    ssh = root / "ssh"
+    ssh.write_text(fake)
+    ssh.chmod(0o700)
+    # Only the stand-in is reachable on the client's PATH.
+    return dict(HOME=str(root), PATH=str(root), STRATO_STATE=str(root / "state"),
+                DISCONNECT=str(disconnect) if disconnect else "")
+
+
 def check(argv, *, host="build", script=None, cwd=None, code=0, disconnect=None, profile=False,
           stdout=b"", stderr=b""):
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
         store = root / "state"
-        remote = root / "remote"
-        remote.mkdir()
-        (remote / "timeout").symlink_to(Path(gnu_timeout).absolute())
-        ssh = root / "ssh"
-        ssh.write_text(fake)
-        ssh.chmod(0o700)
-        # Only the stand-in is reachable on the client's PATH.
-        env = dict(HOME=tmp, PATH=tmp, STRATO_STATE=str(store),
-                   DISCONNECT=str(disconnect) if disconnect else "")
+        env = ssh_env(root, disconnect)
         args = [cli, "run", "--provider", "ssh", "-w", host]
         if script is not None:
             (root / "local script").write_text(script)
             args.extend(["--script", "local script"])
         if cwd is not None:
-            (remote / cwd).mkdir()
+            (root / "remote" / cwd).mkdir()
             args.extend(["--cwd", cwd])
 
         result = subprocess.run([*args, "--", *argv], cwd=root, env=env,
@@ -102,6 +106,38 @@ def check(argv, *, host="build", script=None, cwd=None, code=0, disconnect=None,
         assert out.with_name("stderr").read_bytes() == stderr, result
 
 
+def check_batch():
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        env = ssh_env(root)
+        # A retry could overwrite both job logs. Record each execution separately.
+        program = r'''
+printf '%s\n' "$1" >> runs
+printf '%s\000' "$@"
+printf '%s\000' "$2" "$1" >&2
+if [ "$1" = slow ]; then exec sleep 5; fi
+'''
+        literal = ["雪 '🚀' e\u0301", "", "a\nb", r"two\\slashes", "$(touch injected)"]
+        labels = ["slow", "next"]
+        rows = [["--provider", "ssh", "-w", "build", "--timeout", "1", "--tail", "1",
+                 "--", "/bin/sh", "-c", program, "sh", label, *literal] for label in labels]
+        manifest = root / "batch.json"
+        manifest.write_text(json.dumps(rows, ensure_ascii=False), encoding="utf-8")
+        result = subprocess.run([cli, "batch", manifest, "--jobs", "1", "--json"],
+                                cwd=root, env=env, capture_output=True, timeout=10)
+        assert result.returncode == 124, result
+        jobs = json.loads(result.stdout)
+        assert [(j["state"], j["exit"]) for j in jobs] == [("failed", 124), ("done", 0)], jobs
+        assert (root / "remote" / "runs").read_text().splitlines() == labels, jobs
+        assert not list(root.rglob("injected")), jobs
+        for job, label in zip(jobs, labels):
+            folder = root / "state" / "jobs" / job["id"]
+            assert (folder / "stdout").read_bytes() == b"".join(
+                arg.encode() + b"\0" for arg in [label, *literal]), job
+            assert (folder / "stderr").read_bytes() == f"{literal[0]}\0{label}\0".encode(), job
+
+
+check_batch()
 check(["true"], host="-oProxyCommand=touch injected")
 args = ["", "two words", "a'b", "a\nb", r"two\\slashes", "$HOME", "*", "--provider",
         "$(touch injected)", "'; touch injected; #"]

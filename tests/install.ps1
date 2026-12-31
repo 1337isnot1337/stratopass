@@ -4,27 +4,53 @@ param([Parameter(Mandatory)][string]$ArchiveDir)
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $false
 $installer = Join-Path $PSScriptRoot '..\scripts\install.ps1'
-$archive = 'stratopass-windows-x86_64.zip'
+$arch = switch ([Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString()) {
+    'X64'   { 'x86_64' }
+    'Arm64' { 'arm64' }
+    default { throw 'Unsupported test architecture' }
+}
+$archive = "stratopass-windows-$arch.zip"
 $root = [IO.Directory]::CreateTempSubdirectory('stratopass-install-').FullName
 $release = Join-Path $root 'local release'
 $prefix = Join-Path $root 'custom prefix'
 $exe = Join-Path $prefix 'bin\stratopass.exe'
 $savedEnv = @{}
 
-function Invoke-InstallCheck([string]$Target, [string]$ExpectedError, [string]$PathEntry) {
+function Invoke-InstallCheck([string]$Target, [string]$ExpectedError, [string]$PathEntry,
+                             [string]$FixtureHash, [string]$Mode = 'offline') {
     $output = pwsh -NoProfile -NonInteractive -Command {
-        param($Path, $Source, $Destination, $Entry)
-        function Invoke-WebRequest { throw 'Unexpected download in offline installer' }
+        param($Path, $Source, $Destination, $Entry, $SampleHash, $Mode)
+        function Invoke-WebRequest {
+            param([switch]$UseBasicParsing, [string]$Uri, [string]$OutFile, [int]$TimeoutSec)
+            if ($Mode -ne 'download') { throw 'Unexpected download' }
+            $name = [IO.Path]::GetFileName($OutFile)
+            if ($Uri -cne "https://github.com/1337isnot1337/stratopass/releases/download/v0.3.0/$name") {
+                throw "Unexpected URL $Uri"
+            }
+            [IO.File]::Copy((Join-Path $Source $name), $OutFile)
+        }
+        if ($SampleHash) {
+            # Simulate only the old executable's digest, never the release archive or new exe.
+            function Get-FileHash {
+                param([string]$LiteralPath, [IO.Stream]$InputStream, [string]$Algorithm)
+                $actual = Microsoft.PowerShell.Utility\Get-FileHash @PSBoundParameters
+                if ($actual.Hash -eq $SampleHash) {
+                    return [pscustomobject]@{Hash = '820ac9f4f64f79d5c2a0dffbb6c3072f50703eaa49ac9c5e954ce3be6739fd6a'}
+                }
+                return $actual
+            }
+        }
         try {
             if ($Entry) { $env:PATH += ";$Entry" }
             $before = $env:PATH
-            & $Path -From $Source -Prefix $Destination
+            if ($Mode -eq 'offline') { & $Path -From $Source -Prefix $Destination }
+            else { & $Path -Prefix $Destination }
             if ($env:PATH -cne $before) { throw 'Installer changed PATH' }
         } catch {
             Write-Output $_.Exception.Message
             exit 1
         }
-    } -Args $installer, $release, $Target, $PathEntry
+    } -Args $installer, $release, $Target, $PathEntry, $FixtureHash, $Mode
     if ($ExpectedError) {
         if ($LASTEXITCODE -eq 0 -or ($output -join ' ') -notmatch $ExpectedError) {
             throw "Expected '$ExpectedError' when installing into $Target. Got $output"
@@ -67,18 +93,57 @@ try {
     $others = foreach ($platform in 'linux-arm64', 'linux-x86_64', 'macos-arm64', 'macos-x86_64') {
         ('0' * 64) + "  stratopass-$platform.tar.gz"
     }
+    $otherArch = if ($arch -eq 'arm64') { 'x86_64' } else { 'arm64' }
+    $others += ('0' * 64) + "  stratopass-windows-$otherArch.zip"
     [IO.File]::WriteAllLines($sums, [string[]]($others + "$digest *$archive"))
-    $messages = Invoke-InstallCheck $prefix -PathEntry '  "%LOCALAPPDATA%/CUSTOM PREFIX/BIN/"  '
+    # Check the PE machine field, since ARM64 Windows can also launch x64 programs.
+    # Deny writes and replacement throughout the identical reinstall.
+    $reader = [IO.BinaryReader]::new([IO.File]::OpenRead($exe))
+    try {
+        $reader.BaseStream.Position = 0x3c
+        $pe = $reader.ReadInt32()
+        $reader.BaseStream.Position = $pe + 4
+        $machine = if ($arch -eq 'arm64') { 0xaa64 } else { 0x8664 }
+        if ($reader.ReadUInt16() -ne $machine) { throw "Expected native $arch executable" }
+        $messages = Invoke-InstallCheck $prefix -PathEntry '  "%LOCALAPPDATA%/CUSTOM PREFIX/BIN/"  '
+    } finally { $reader.Dispose() }
     if ($messages -contains $hint) { throw 'Redundant PATH hint for equivalent directory' }
     if ((Get-FileHash -LiteralPath $exe).Hash -ne $hash) { throw 'Reinstall changed the executable' }
     $reported = @(& $exe --version)
-    if ($LASTEXITCODE -ne 0 -or $reported.Count -ne 1 -or $reported[0] -cne 'stratopass 0.2.0') {
+    if ($LASTEXITCODE -ne 0 -or $reported.Count -ne 1 -or $reported[0] -cne 'stratopass 0.3.0') {
         throw "Unexpected installed version. Got $reported"
     }
 
     [IO.File]::WriteAllText($exe, 'unrelated executable')
     Invoke-InstallCheck $prefix 'Refusing to replace'
     if ([IO.File]::ReadAllText($exe) -cne 'unrelated executable') { throw 'Existing file was changed' }
+
+    # The same non-executable bytes now stand in for the pinned v0.2.0 x64 release.
+    $fixture = (Get-FileHash -LiteralPath $exe).Hash
+    $busy = [IO.File]::OpenRead($exe)
+    try {
+        Invoke-InstallCheck $prefix -FixtureHash $fixture -ExpectedError 'Cannot upgrade'
+    } finally { $busy.Dispose() }
+    if ((Get-FileHash -LiteralPath $exe).Hash -ne $fixture) { throw 'Failed upgrade changed the old file' }
+    $null = Invoke-InstallCheck $prefix -FixtureHash $fixture
+    if ((Get-FileHash -LiteralPath $exe).Hash -ne $hash) { throw 'Upgrade did not install the new release' }
+    if (Get-ChildItem -LiteralPath $bin -Filter '.stratopass-*' -Force) { throw 'Left a staging directory' }
+
+    # Offline sources must not prime the verified-download cache.
+    Invoke-InstallCheck $prefix 'Unexpected download' -Mode cached
+    $online = Join-Path $root 'downloaded'
+    $onlineExe = Join-Path $online 'bin\stratopass.exe'
+    $null = Invoke-InstallCheck $online -Mode download
+    $messages = Invoke-InstallCheck $online -Mode cached
+    if ($messages -notcontains "Installed stratopass 0.3.0 at $onlineExe") { throw 'Missing cached install result' }
+    if ((Get-FileHash -LiteralPath $onlineExe).Hash -ne $hash) { throw 'Cached installation changed' }
+
+    # Even the correct plaintext hash cannot substitute for the protected receipt.
+    $receipt = $onlineExe + ':StratoPass.Verified'
+    $verified = [IO.File]::ReadAllBytes($receipt)
+    [IO.File]::WriteAllText($receipt, $hash)
+    Invoke-InstallCheck $online 'Unexpected download' -Mode cached
+    [IO.File]::WriteAllBytes($receipt, $verified)
 
     # Junctions need no symlink privilege. Include a dangling prefix as well
     # as live links at both remaining installation boundaries.
@@ -89,13 +154,18 @@ try {
         $null = [IO.Directory]::CreateDirectory($redirect)
         $null = New-Item -ItemType Junction -Path $link -Target $redirect
         try {
-            if ($link -eq $linked) { [IO.Directory]::Delete($redirect) }
+            if ($link -eq $linked) {
+                Invoke-InstallCheck (Join-Path $linked 'nested') 'Refusing a link at'
+                [IO.Directory]::Delete($redirect)
+            }
             Invoke-InstallCheck $linked 'Refusing a link at'
         } finally {
             [IO.Directory]::Delete($link)
         }
     }
     if (Get-ChildItem -LiteralPath $redirect -Force) { throw 'Wrote through a junction' }
+    $null = [IO.Directory]::CreateDirectory((Join-Path $linked 'bin\stratopass.exe'))
+    Invoke-InstallCheck $linked 'Refusing to replace'
 
     $bad = Join-Path $root 'bad checksum'
     [IO.File]::AppendAllText($sums, "$digest  $archive`n")
@@ -105,6 +175,13 @@ try {
     [IO.File]::WriteAllText($sums, ('0' * 64) + "  $archive`n")
     Invoke-InstallCheck $bad 'SHA-256 mismatch'
     if (Test-Path -LiteralPath (Join-Path $bad 'bin\stratopass.exe')) { throw 'Installed unverified file' }
+    # Explicit sources always get checked, even for an already verified installation.
+    Invoke-InstallCheck $online 'SHA-256 mismatch'
+    [IO.File]::WriteAllLines($sums, [string[]]("$digest  $archive"))
+    [IO.File]::AppendAllText($onlineExe, 'changed')
+    $changed = (Get-FileHash -LiteralPath $onlineExe).Hash
+    Invoke-InstallCheck $online 'Refusing to replace' -Mode download
+    if ((Get-FileHash -LiteralPath $onlineExe).Hash -ne $changed) { throw 'Replaced a modified executable' }
 } finally {
     foreach ($key in $savedEnv.Keys) {
         [Environment]::SetEnvironmentVariable($key, $savedEnv[$key])

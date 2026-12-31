@@ -2,6 +2,7 @@
 
 #include <limits>
 #include <string_view>
+#include <utility>
 #ifdef _WIN32
 #ifndef NOMINMAX
 #define NOMINMAX
@@ -9,6 +10,7 @@
 #include <windows.h>
 #else
 #include <fcntl.h>
+#include <sys/stat.h>
 #include <unistd.h>
 #endif
 
@@ -17,15 +19,13 @@ namespace {
 // OpenSSH uses exit 255 for connection errors. Remap *both* high exits to
 // 254 and append one fixed-width record, so arbitrary user stderr (even an
 // identical suffix) survives. A missing record is an inconclusive result.
-// Keep the wrapper's own signal diagnostics out of the program's stderr.
-constexpr auto wrapper = R"sh(if [ -n "$1" ]; then CDPATH= cd -P -- "$1" || exit 126; fi
-shift
-exec 3>&2 2>/dev/null
-/bin/sh -c 'exec 2>&3 3>&-; exec "$@"' sh "$@"
+// A subshell restores the program's stderr without loading a second /bin/sh.
+// The waiting shell sends its own signal diagnostics to /dev/null.
+constexpr auto wrapper = R"sh(exec 3>&2 2>/dev/null
+(exec 2>&3 3>&-; exec "$@")
 rc=$?
-exec 2>&3 3>&-
 case "$rc" in
-    254|255) printf 'stratopass-status=%s' "$rc" >&2 && exit 254; exit 255 ;;
+    254|255) printf "stratopass-status=%s" "$rc" >&3 && exit 254; exit 255 ;;
 esac
 exit "$rc")sh";
 
@@ -58,21 +58,20 @@ int take_status(const fs::path &path) {
     const int fd = ::open(path.c_str(), O_RDWR | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
     if (fd < 0) return -1;
     int code = -1;
-    const auto end = ::lseek(fd, 0, SEEK_END);
-    if (end >= length && ::pread(fd, bytes, sizeof(bytes), end - length) == length) {
+    struct stat info{};
+    if (::fstat(fd, &info) == 0 && S_ISREG(info.st_mode) && info.st_nlink == 1 &&
+        info.st_size >= length && ::pread(fd, bytes, sizeof(bytes), info.st_size - length) == length) {
         const std::string_view record(bytes, sizeof(bytes));
         if (record == "stratopass-status=254") code = 254;
         if (record == "stratopass-status=255") code = 255;
-        if (code >= 0 && ::ftruncate(fd, end - length) != 0) code = -1;
+        if (code >= 0 && ::ftruncate(fd, info.st_size - length) != 0) code = -1;
     }
-    ::close(fd);
-    return code;
+    return ::close(fd) == 0 ? code : -1;
 #endif
 }
-} // namespace
 
-std::string shell_quote(const std::string &s) {
-    std::string result = "'";
+void append_quoted(std::string &result, std::string_view s) {
+    result += '\'';
     for (char c : s) {
         if (c == '\0') throw std::invalid_argument("NUL in shell argument");
         // Escape backslashes outside quotes too, for login shells such as fish.
@@ -85,15 +84,25 @@ std::string shell_quote(const std::string &s) {
         }
     }
     result += '\'';
+}
+
+void append_args(std::string &result, const Args &args) {
+    for (const auto &arg : args) {
+        if (!result.empty()) result += ' ';
+        append_quoted(result, arg);
+    }
+}
+} // namespace
+
+std::string shell_quote(const std::string &s) {
+    std::string result;
+    append_quoted(result, s);
     return result;
 }
 
 std::string shell_join(const Args &args) {
     std::string result;
-    for (const auto &arg : args) {
-        if (!result.empty()) result += ' ';
-        result += shell_quote(arg);
-    }
+    append_args(result, args);
     return result;
 }
 
@@ -120,9 +129,6 @@ Outcome run_ssh(const Job &j, const Save &save) {
     Proc p;
     p.timeout = j.timeout + grace;
     p.cancel_file = j.dir / "cancel";
-    p.out_file = j.dir / "stdout";
-    p.err_file = j.dir / "stderr";
-    p.limit = 0;
     try {
 #ifdef _WIN32
         // Leave bare names such as "ssh" to the process launcher's PATH search.
@@ -135,18 +141,44 @@ Outcome run_ssh(const Job &j, const Save &save) {
 #endif
         if (fs::exists(p.cancel_file)) return {"unknown", {}, "SSH cancelled before launch"};
 
-        // GNU timeout manages a process group by default. Deliver one quoted
-        // command string to the login shell since SSH joins extra arguments.
-        Args command{"/bin/sh", "-c", wrapper, "stratopass", j.cwd,
-                     "timeout", "-k", "5s",    "--",         std::to_string(j.timeout) + "s"};
-        if (!j.script.empty()) {
-            p.input = read_file(j.script, 1024 * 1024);
-            if (p.input.find('\0') != std::string::npos) return {"blocked", {}, "NUL in shell script"};
-            command.insert(command.end(), {"/bin/sh", "-s", "--"});
+        std::string remote;
+        if (j.capture) {
+            // Only the receipt importer writes job logs in bounded mode.
+            remote = "exec python3 -I -";
+            p.input = python_source(j);
+            p.limit = 4 * 1024 * 1024;
+        } else {
+            p.out_file = j.dir / "stdout";
+            p.err_file = j.dir / "stderr";
+            p.limit = 0;
+
+            // SSH joins remote arguments. Cache only the constant, quoted prefixes
+            // and leave cwd handling off the wire when no directory was requested.
+            remote.reserve(256);
+            if (j.cwd.empty()) {
+                static const auto prefix = "exec " + shell_join({"/bin/sh", "-c", wrapper, "stratopass"});
+                remote += prefix;
+            } else {
+                static const auto prefix = "exec " + shell_join({
+                    "/bin/sh", "-c", std::string("CDPATH= cd -P -- \"$1\" || exit 126\nshift\n") + wrapper,
+                    "stratopass"});
+                remote += prefix;
+                remote += ' ';
+                append_quoted(remote, j.cwd);
+            }
+            // GNU timeout manages the remote process group.
+            remote += " 'timeout' '-k' '5s' '--' '";
+            remote += std::to_string(j.timeout);
+            remote += "s'";
+            if (!j.script.empty()) {
+                p.input = read_file(j.script, 1024 * 1024);
+                if (p.input.find('\0') != std::string::npos) return {"blocked", {}, "NUL in shell script"};
+                remote += " '/bin/sh' '-s' '--'";
+            }
+            append_args(remote, j.argv);
+            if (remote.size() >= 128 * 1024)
+                return {"blocked", {}, "quoted command too long, use --script"};
         }
-        command.insert(command.end(), j.argv.begin(), j.argv.end());
-        const auto remote = "exec " + shell_join(command);
-        if (remote.size() >= 128 * 1024) return {"blocked", {}, "quoted command too long, use --script"};
         // Preserve the profile's proxy, identity and host-key settings. Replace
         // its interactive login command with our own non-interactive session.
         p.args = {j.bin.empty() ? "ssh" : j.bin,
@@ -174,8 +206,8 @@ Outcome run_ssh(const Job &j, const Save &save) {
                   "-o",
                   "StdinNull=no",
                   "--",
-                  j.workspace,
-                  remote};
+                  j.workspace};
+        p.args.push_back(std::move(remote));
         save({{"state", "submitting"}});
     } catch (const std::exception &e) {
         return {"blocked", {}, e.what()};
@@ -185,15 +217,26 @@ Outcome run_ssh(const Job &j, const Save &save) {
     try {
         result = execute(p);
 #ifdef _WIN32
-        if (result.launch_failed) return {"blocked", {}, "Could not start SSH on Windows"};
+        if (result.launch_failed && !j.capture) return {"blocked", {}, "Could not start SSH on Windows"};
     } catch (const std::invalid_argument &e) {
-        return {"blocked", {}, e.what()};
+        return {j.capture ? "unknown" : "blocked", {}, e.what()};
 #endif
     } catch (const std::exception &e) {
         return {"unknown", {}, e.what()};
     }
     if (result.cancelled) return {"unknown", {}, "SSH cancelled, remote status unknown"};
     if (result.timed_out) return {"unknown", {}, "SSH timed out awaiting remote status"};
+    if (j.capture) {
+        // The SSH status belongs to Python. Only an intact, standalone receipt
+        // on stdout can confirm the program's exit, including 254 and 255.
+        if (result.launch_failed || result.code != 0 || result.truncated)
+            return {"unknown", {}, "SSH did not deliver a complete capture receipt"};
+        try {
+            return import_receipt(j, result.out);
+        } catch (const std::exception &) {
+            return {"unknown", {}, "Could not verify or save SSH capture receipt"};
+        }
+    }
     if (result.code == 254) {
         const int code = take_status(p.err_file);
         if (code >= 0) return {"failed", code, {}};

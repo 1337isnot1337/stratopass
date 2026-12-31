@@ -2,9 +2,14 @@
 
 #include <algorithm>
 #include <cerrno>
+#include <charconv>
 #include <cstdio>
 #include <fcntl.h>
-#include <random>
+#ifdef __APPLE__
+#include <cstdlib>
+#else
+#include <sys/random.h>
+#endif
 #include <sys/stat.h>
 #include <system_error>
 #include <unistd.h>
@@ -72,13 +77,20 @@ void atomic_write(const fs::path& p, const std::string& data) {
     Fd dir(::open(parent.c_str(), access_mode | O_DIRECTORY | O_CLOEXEC));
     if (dir.value < 0) fail("open directory", parent, errno);
 
-    std::random_device entropy;
-    std::string temp;
+    // One entropy request and a stack buffer for the prefix, 16 hex digits and NUL.
+    std::uint64_t nonce;
+    char temp[sizeof(".sf-") + 2 * sizeof(nonce)] = ".sf-";
     Fd file(-1);
     for (int attempt = 0; attempt < 128; ++attempt) {
-        temp = ".sf-" + std::to_string(entropy()) + "-" + std::to_string(entropy());
+#ifdef __APPLE__
+        ::arc4random_buf(&nonce, sizeof(nonce));
+#else
+        if (::getentropy(&nonce, sizeof(nonce)) != 0) fail("generate temporary name", p, errno);
+#endif
+        const auto suffix = std::to_chars(temp + 4, temp + sizeof(temp) - 1, nonce, 16);
+        *suffix.ptr = '\0';
         if (temp == name.native()) continue;
-        file.value = ::openat(dir.value, temp.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
+        file.value = ::openat(dir.value, temp, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
         if (file.value >= 0) break;
         if (errno != EEXIST) fail("create temporary file", p, errno);
     }
@@ -98,10 +110,10 @@ void atomic_write(const fs::path& p, const std::string& data) {
             if (errno != EINTR) fail("fsync", p, errno);
         }
         if (::close(std::exchange(file.value, -1)) < 0) fail("close", p, errno);
-        if (::renameat(dir.value, temp.c_str(), dir.value, name.c_str()) < 0)
+        if (::renameat(dir.value, temp, dir.value, name.c_str()) < 0)
             fail("rename", p, errno);
     } catch (...) {
-        ::unlinkat(dir.value, temp.c_str(), 0);
+        ::unlinkat(dir.value, temp, 0);
         throw;
     }
 }

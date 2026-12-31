@@ -2,6 +2,7 @@
 
 #include <iostream>
 #include <random>
+#include <vector>
 
 namespace {
 using namespace std::string_literals;
@@ -12,7 +13,8 @@ void expect_rejection(const std::string& encoded) {
     } catch (const std::runtime_error&) {
         return;
     }
-    throw std::runtime_error("accepted invalid Base64 " + sf::json(encoded).dump());
+    const std::vector<unsigned char> bytes(encoded.begin(), encoded.end());
+    throw std::runtime_error("accepted invalid Base64 bytes " + sf::json(bytes).dump());
 }
 
 void test_invalid_base64() {
@@ -20,6 +22,9 @@ void test_invalid_base64() {
                               "AA=A", "Zg==Zm9v", "AA!A", "AA-A", "AA_A", "AA A", "AAA\n"})
         expect_rejection(input);
     expect_rejection("AA\0A"s);
+    // Exercise the full upper half of the lookup table even when char is signed.
+    for (int byte = 0x80; byte <= 0xff; ++byte)
+        expect_rejection("AAA"s + static_cast<char>(byte));
 
     // Nonzero pad bits in variants of Zg==, Zm8= and Zm9vYmE=.
     for (const auto* input : {"Zh==", "Zo==", "Zm9=", "Zm+=", "Zm9vYmF="})

@@ -22,11 +22,12 @@ constexpr size_t digest_size = 64;
 // Stdin starts with a NUL-terminated path. The sender then transmits the
 // SHA-256 hex digest and raw file bytes. A push gets just the digest back.
 constexpr auto helper = R"py(
-import hashlib, os, secrets, stat, sys
+import hashlib, os, stat, sys
 
 action, limit = sys.argv[1], int(sys.argv[2])
-request_limit = 4096 + (64 + limit if action == "push" else 0)
-request = sys.stdin.buffer.read(request_limit + 1)
+stream = sys.stdin.buffer
+# Cover the longest path and digest, retaining any payload read with them.
+request = stream.read(4096 + (64 if action == "push" else 1))
 end = request.find(b"\0", 0, 4096)
 if end <= 0:
     sys.exit(1)
@@ -34,21 +35,40 @@ path = request[:end]
 body = memoryview(request)[end + 1:]
 
 if action == "push":
-    if not 64 <= len(body) <= 64 + limit:
-        sys.exit(1)
-    data = body[64:]
-    digest = hashlib.sha256(data).hexdigest().encode()
-    if body[:64] != digest:
+    if len(body) < 64:
         sys.exit(1)
     parent, name = os.path.split(path)
     os.chdir(parent or b".")
+    if os.path.lexists(name):
+        sys.exit(17)
+    import secrets
     temp = ".sf-" + secrets.token_hex(16)
     fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     try:
         with os.fdopen(fd, "wb") as dst:
-            dst.write(data)
+            checksum = hashlib.sha256()
+            block = memoryview(bytearray(128 * 1024))
+            chunk = body[64:]
+            left = limit
+            while True:
+                if len(chunk) > left:
+                    sys.exit(1)
+                checksum.update(chunk)
+                dst.write(chunk)
+                left -= len(chunk)
+                # Probe one byte past the cap, even at an exact block boundary.
+                n = stream.readinto(block[:left + 1])
+                if n is None:
+                    sys.exit(1)
+                if n == 0:
+                    break
+                chunk = block[:n]
+            digest = checksum.hexdigest().encode()
+            if body[:64] != digest:
+                sys.exit(1)
             dst.flush()
             os.fsync(dst.fileno())
+        # Link without replacing a destination created during the upload.
         os.link(temp, name)
     except FileExistsError:
         sys.exit(17)
@@ -61,9 +81,13 @@ else:
     fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOCTTY)
     with os.fdopen(fd, "rb") as src:
         info = os.fstat(fd)
-        if not stat.S_ISREG(info.st_mode) or info.st_size > limit:
+        if not stat.S_ISREG(info.st_mode) or not 0 <= info.st_size <= limit:
             sys.exit(3)
-        data = src.read(limit + 1)
+        # The digest goes first, so keep a single snapshot. Usually the
+        # reported size suffices, but files may grow or report size zero.
+        data = src.read(info.st_size + 1)
+        if len(data) > info.st_size:
+            data += src.read(limit + 1 - len(data))
     if len(data) > limit:
         sys.exit(3)
     sys.stdout.buffer.write(hashlib.sha256(data).hexdigest().encode())
@@ -127,19 +151,21 @@ int transfer(const std::string& action, const Args& args) {
         if (args[i].empty() || args[i].size() >= 4096 || args[i].find('\0') != std::string::npos)
             throw std::invalid_argument("invalid transfer path");
     }
-#ifdef _WIN32
     // Decode only the local UTF-8 path. Remote names still use POSIX separators.
     const auto& arg = args[push ? 2 : 3];
+#ifdef _WIN32
     const fs::path local{std::u8string(arg.begin(), arg.end())};
+#else
+    const fs::path local{arg};
+#endif
     const auto invalid = [](const auto& name) {
         return name.empty() || name == "." || name == "..";
     };
     if (push ? invalid(args[3].substr(args[3].rfind('/') + 1)) : invalid(local.filename()))
-#else
-    const auto name = fs::path(args[3]).filename();
-    if (name.empty() || name == "." || name == "..")
-#endif
         throw std::invalid_argument("expected a destination filename");
+    // Avoid downloading an unusable file. Publication still refuses replacement.
+    if (!push && fs::exists(fs::symlink_status(local)))
+        throw std::runtime_error("local destination already exists");
 
     // Let OpenSSH resolve the explicit alias. No file name reaches a shell.
     Proc p;
@@ -154,11 +180,7 @@ int transfer(const std::string& action, const Args& args) {
     p.input = args[push ? 3 : 2] + '\0';
     std::string digest;
     if (push) {
-#ifdef _WIN32
         auto data = read_file(local, limit);
-#else
-        auto data = read_file(args[2], limit);
-#endif
         digest = sha256(data);
         p.input += digest;
         // Reuse the file buffer when the header fits without growing it.
@@ -185,7 +207,7 @@ int transfer(const std::string& action, const Args& args) {
 #ifdef _WIN32
         write_new_file(local, result.out);
 #else
-        publish(args[3], result.out);
+        publish(local, result.out);
 #endif
     }
     std::cout << digest << '\n';
