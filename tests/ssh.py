@@ -32,7 +32,12 @@ if [ -n "${CHECK_STDIN:-}" ]; then
         [ -d "$job" ] && [ ! -e "$job/script" ] || exit 91
     done
     cat > "$HOME/received"
-    exec < "$HOME/received"
+    if [ "$CHECK_STDIN" = truncate ]; then
+        head -n 1 "$HOME/received" > "$HOME/truncated"
+        exec < "$HOME/truncated"
+    else
+        exec < "$HOME/received"
+    fi
 fi
 exec /bin/sh -c "$3"
 '''
@@ -78,7 +83,7 @@ def ssh_env(root, disconnect=None):
 
 
 def check(argv, *, host="build", script=None, cwd=None, code=0, disconnect=None, profile=False,
-          stdin=None, stdout=b"", stderr=b""):
+          stdin=None, truncate=False, stdout=b"", stderr=b""):
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
         store = root / "state"
@@ -89,7 +94,7 @@ def check(argv, *, host="build", script=None, cwd=None, code=0, disconnect=None,
             args.extend(["--script", "local script"])
         if stdin is not None:
             args.extend(["--script", "-"])
-            env["CHECK_STDIN"] = "1"
+            env["CHECK_STDIN"] = "truncate" if truncate else "1"
         if cwd is not None:
             (root / "remote" / cwd).mkdir()
             args.extend(["--cwd", cwd])
@@ -109,11 +114,14 @@ def check(argv, *, host="build", script=None, cwd=None, code=0, disconnect=None,
             assert result.returncode == code, result
         if stdin is not None:
             assert (root / "received").read_bytes() == stdin, result
+            if truncate:
+                assert (root / "truncated").read_bytes() == stdin.splitlines(keepends=True)[0]
         listing = subprocess.run([cli, "list", "--json"], cwd=root, env=env,
                                  capture_output=True, check=True, timeout=5)
         [job] = json.loads(listing.stdout)
         state = "unknown" if disconnect else "failed" if code else "done"
         assert job["state"] == state, job
+        assert job["exit"] == (None if disconnect else code), job
         [out] = store.rglob("stdout")
         assert out.read_bytes() == stdout, result
         assert out.with_name("stderr").read_bytes() == stderr, result
@@ -169,6 +177,8 @@ printf 'café\r\n' >&2""".encode(), stdout=expected, stderr="café\r\n".encode()
 # A command reading stdin must not eat the remaining script.
 check([], script="cat\nprintf '%s' reached\n", stdout=b"reached")
 check([], stdin=b"read line && exit 99\nprintf '%s' reached\n", stdout=b"reached")
+# A clean EOF after a complete command must fail before that command creates the marker.
+check([], stdin=b"printf partial > injected\nexit 0\n", truncate=True, code=125)
 # Keep large scripts off the command line and literal here-doc contents intact.
 check(args, script="#" * (160 * 1024) + """
 cat <<'LITERAL'

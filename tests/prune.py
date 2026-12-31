@@ -127,6 +127,8 @@ with tempfile.TemporaryDirectory() as tmp, ExitStack() as lock:
     for action in ("logs", "result", "wait"):
         result = cli(action, job["id"], expected=125)
         assert "pruned" in result.stderr and not result.stdout, result
+    tail = cli("logs", job["id"], "--tail", "1", expected=125)
+    assert "pruned" in tail.stderr and not tail.stdout, tail
     assert not (target / "stdout").exists() and not (target / "stderr").exists()
     assert (target / "artifact").read_bytes() == b"keep"
     assert (target / "receipt.json").read_bytes() == b"{}"
@@ -140,7 +142,10 @@ with tempfile.TemporaryDirectory() as tmp, ExitStack() as lock:
 
     # Simulate interruptions after marking the job and after removing one stream.
     partial = fixture(logs_pruned=True)
-    assert "pruned" in cli("logs", partial.name, expected=125).stderr
+    plain = cli("logs", partial.name, expected=125)
+    assert "pruned" in plain.stderr
+    remaining = cli("logs", partial.name, "--tail", "1", expected=125)
+    assert (remaining.stdout, remaining.stderr) == ("", plain.stderr), remaining
     assert prune() == dict(preview, bytes=6)
     (partial / "stdout").unlink()
     assert prune() == dict(preview, files=1, bytes=3)

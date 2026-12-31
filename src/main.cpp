@@ -55,7 +55,9 @@ constexpr auto usage = R"(StratoPass 0.3.2  |  Run programs on cloud workspaces 
   stratopass run     [options] -- PROGRAM [ARG ...]
   stratopass submit  [options] -- PROGRAM [ARG ...]
   stratopass batch   FILE [--jobs N] [--dry-run] [--json]
-  stratopass status|wait|result|logs|cancel ID [--json]
+  stratopass run|submit [options] --script FILE [-- ARG ...]
+  stratopass status|wait|result|cancel ID [--json]
+  stratopass logs ID [--tail BYTES|--json]
   stratopass collect ID FILE [--json]     use - for standard input
   stratopass push|pull -w SSH_ALIAS SOURCE DEST
   stratopass doctor|stats [--json]
@@ -64,7 +66,8 @@ constexpr auto usage = R"(StratoPass 0.3.2  |  Run programs on cloud workspaces 
   stratopass accounts add NAME --provider NAME [-w WORKSPACE] [--bin PATH]
                         [--env ID] [--launcher-dir DIR]
   stratopass accounts enable|disable|remove NAME
-  stratopass accounts quota ABSOLUTE_PATH|off [--pin] [--lock-dir DIR]
+  stratopass accounts quota ABSOLUTE_PATH [--pin] [--lock-dir DIR]
+  stratopass accounts quota off
   stratopass health [--since SECONDS] [--brief|--json]
   stratopass prune --older-than SECONDS [--apply] [--json]
 
@@ -453,20 +456,26 @@ json history() {
 }
 
 #ifndef _WIN32
-void replay(const fs::path &path, int dest) {
+void replay(const fs::path &path, int dest, int tail) {
     int fd = ::open(path.c_str(), O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK);
     if (fd < 0 && errno == ENOENT) return;
     struct stat info{};
-    if (fd < 0 || ::fstat(fd, &info) || !S_ISREG(info.st_mode)) throw Error("cannot open job log");
+    if (fd < 0) throw Error("cannot open job log");
     struct Close {
         int fd;
         ~Close() { ::close(fd); }
     } close{fd};
+    if (::fstat(fd, &info) || !S_ISREG(info.st_mode)) throw Error("cannot open job log");
     struct stat target{};
     if (!::fstat(dest, &target) && info.st_dev == target.st_dev && info.st_ino == target.st_ino)
         throw Error("cannot replay a log onto itself");
-    std::array<char, 65536> buf{};
-    for (off_t left = info.st_size; left > 0;) {
+    off_t left = info.st_size;
+    if (tail >= 0 && left > tail) {
+        if (::lseek(fd, left - tail, SEEK_SET) < 0) throw Error("cannot seek job log");
+        left = tail;
+    }
+    std::array<char, 65536> buf;
+    while (left > 0) {
         auto n = ::read(fd, buf.data(), std::min<off_t>(buf.size(), left));
         if (n < 0 && errno == EINTR) continue;
         if (n < 0) throw Error("cannot read job log");
@@ -482,7 +491,8 @@ void replay(const fs::path &path, int dest) {
 }
 
 #endif
-int report(const fs::path &dir, const json &m, bool machine, bool logs = false, bool previous = false) {
+int report(const fs::path &dir, const json &m, bool machine, bool logs = false, bool previous = false,
+           int tail = -1) {
     if (machine)
         std::cout << m.dump() << '\n';
     else {
@@ -499,8 +509,8 @@ int report(const fs::path &dir, const json &m, bool machine, bool logs = false, 
                 }
                 if (metadata(dir).value("logs_pruned", false)) throw Error("job logs were pruned");
             }
-            replay(dir / "stdout", STDOUT_FILENO);
-            replay(dir / "stderr", STDERR_FILENO);
+            replay(dir / "stdout", STDOUT_FILENO, tail);
+            replay(dir / "stderr", STDERR_FILENO, tail);
             if (previous && logs && !replay_lock && metadata(dir).value("logs_pruned", false))
                 throw Error("job logs were pruned");
         }
@@ -815,6 +825,12 @@ int command(const std::string &action, Args args) {
     }
     const std::set<std::string> verbs{"wait", "status", "logs", "result", "cancel", "collect"};
     if (!verbs.contains(action)) throw Error("unknown command, see --help");
+    int tail = -1;
+    if (action == "logs" && args.size() == 3 && args[1] == "--tail") {
+        if (machine) throw Error("logs --tail prints raw bytes and cannot be combined with --json");
+        tail = number(args[2], 0, 1048576);
+        args.resize(1);
+    }
     if (args.size() != (action == "collect" ? 2U : 1U) || !valid_id(args[0]))
         throw Error("expected job ID and, for collect, receipt file");
     auto dir = job_root() / args[0];
@@ -866,7 +882,7 @@ int command(const std::string &action, Args args) {
         m["manual"] = true;
         finish(dir, m, outcome);
     }
-    return report(dir, m, machine, action == "logs", true);
+    return report(dir, m, machine, action == "logs", true, tail);
 }
 } // namespace
 } // namespace sf

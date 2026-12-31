@@ -191,6 +191,10 @@ _stratopass() {
                     (( COMP_CWORD == 3 )) || return 0
                 fi
                 words='--json'
+                if [[ $cmd == logs ]]; then
+                    [[ $prev =~ ^[0-9a-f]{16}$ && ${#COMP_WORDS[@]} -le 4 ]] || return 0
+                    words+=' --tail'
+                fi
                 ;;
             *) return 0 ;;
         esac

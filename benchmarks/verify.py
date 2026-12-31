@@ -12,7 +12,7 @@ import statistics
 import subprocess
 import tempfile
 import time
-from typing import NamedTuple
+from typing import NamedTuple, Optional
 
 
 DIRECT = ("codex", "ssh", "local", "dock", "raft", "colab", "colab-ssh", "gemini")
@@ -25,6 +25,17 @@ class Case(NamedTuple):
     stdout: bytes = b""
     stderr: bytes = b""
     code: int = 0
+    stdin: Optional[bytes] = None
+
+
+STDIN_SCRIPT = Case(
+    "stdin-script", ["--script", "-", "--", "two words", "", "$HOME", "--flag"],
+    b"<two words><><$HOME><--flag>", b"argc=4\n", 23,
+    stdin=br'''if IFS= read -r line; then exit 99; fi
+printf '<%s>' "$@"
+printf 'argc=%s\n' "$#" >&2
+exit 23
+''')
 
 
 def cases(script):
@@ -55,15 +66,16 @@ def edge_cases():
                  b64decode(d["err"], validate=True), d["exit"]) for d in data]
 
 
-def invoke(args):
-    return subprocess.run(args, stdin=subprocess.DEVNULL, capture_output=True, timeout=960)
+def invoke(args, stdin=None):
+    source = {"stdin": subprocess.DEVNULL} if stdin is None else {"input": stdin}
+    return subprocess.run(args, capture_output=True, timeout=960, **source)
 
 
 def run_case(command, case, iteration, account=None, provider=None):
     row = {"case": case.name, "iteration": iteration, "state": "unknown", "usage": {}}
     started = time.monotonic()
     try:
-        result = invoke(command + case.args)
+        result = invoke(command + case.args, case.stdin)
         row["elapsed_ms"] = round((time.monotonic() - started) * 1000, 2)
         job = json.loads(result.stdout)
     except (OSError, ValueError, subprocess.TimeoutExpired):
@@ -129,7 +141,7 @@ def main():
     parser.add_argument("-w", "--workspace")
     parser.add_argument("--extended", action="store_true", help="add 40 edge cases")
     parser.add_argument("--case", action="append", dest="names", metavar="NAME",
-                        help="run only this case, repeat for multiple names")
+                        help="run only this case, repeat for multiple names (stdin-script is opt-in)")
     parser.add_argument("--limit", type=int, help="maximum cases per repeat")
     parser.add_argument("--repeat", type=int, default=1)
     args = parser.parse_args()
@@ -155,6 +167,7 @@ def main():
             suite += edge_cases()
         if args.names:
             by_name = {case.name: case for case in suite}
+            by_name[STDIN_SCRIPT.name] = STDIN_SCRIPT
             unknown = set(args.names) - by_name.keys()
             if unknown:
                 parser.error("unknown case(s) in selected suite: " + ", ".join(sorted(unknown)))

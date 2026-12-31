@@ -2,6 +2,9 @@
 
 The CLI's rchar counts all logical read bytes, including the manifest and
 startup reads. Report null if procfs does not expose the counter.
+Wall time covers launch through exit. CPU sums user and system time from
+wait4. Omit RSS because wait4 can include Python's memory before exec and
+the exited process no longer exposes VmHWM in /proc/<pid>/status.
 """
 import argparse
 import json
@@ -41,7 +44,7 @@ def sample(binary, root, expected):
             raise ValueError(f"{binary} returned an unexpected batch plan (exit {cli.returncode})")
     if (root / "ran").exists() or (root / "state").exists():
         raise ValueError(f"{binary} executed a script or wrote job state during preflight")
-    return wall, reads, (usage.ru_utime + usage.ru_stime) * 1000, usage.ru_maxrss
+    return wall, reads, (usage.ru_utime + usage.ru_stime) * 1000
 
 
 def compare(paths):
@@ -62,9 +65,9 @@ def compare(paths):
                     runs[name].append(result)
     report = dict(samples=SAMPLES, rows=ROWS, script_bytes=SIZE)
     for name, samples in runs.items():
-        wall, reads, cpu, rss = zip(*samples)
+        wall, reads, cpu = zip(*samples)
         report[name] = dict(binary=str(paths[name]), median_wall_ms=round(median(wall), 3),
-                            median_cpu_ms=round(median(cpu), 3), median_rss_kib=median(rss),
+                            median_cpu_ms=round(median(cpu), 3),
                             median_cli_rchar_bytes=median(reads) if None not in reads else None)
     old, new = (report[k]["median_cli_rchar_bytes"] for k in ("baseline", "candidate"))
     if old and new and old >= ROWS * SIZE and new > 2 * SIZE + len(json.dumps(rows)):

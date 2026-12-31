@@ -104,7 +104,7 @@ Without an adapter, `accounts --brief` reports local availability and labels quo
 
 Only fresh, ready entries with positive capacity can run. At least one recognized percentage must be present. An age over 900 seconds, a missing alias, a busy or reserved account, malformed output or a failed adapter blocks dispatch. Other states are `stale`, `unavailable`, `busy`, `depleted/reserved` and `disabled`.
 
-Add `--pin` to bind each currently registered alias to its adapter-supplied `identity` (64 hexadecimal characters). Use an opaque, stable identifier. Pinning refuses stale entries and changes to existing identities. To replace a pin, verify the new identity before removing and re-adding that alias and pinning again. Add `--lock-dir DIR` to coordinate with another dispatcher using the same private directory and `NAME.lock` files. The adapter runs inside the dispatch lock, so it must not count that lock as another user's activity. Use `accounts quota off` to explicitly remove the adapter, pins and shared lock directory.
+Add `--pin` to bind each currently registered alias to its adapter-supplied `identity` (64 hexadecimal characters). Use an opaque, stable identifier. Aliases pinned to the same identity share one dispatch slot. This also works across StratoPass registries that share a lock directory. Pinning refuses stale entries and changes to existing identities. To replace a pin, verify the new identity before removing and re-adding that alias and pinning again. Add `--lock-dir DIR` to coordinate with another dispatcher using the same private directory and `NAME.lock` files. The adapter runs inside the dispatch lock, so it must not count that lock as another user's activity. Use `accounts quota off` to explicitly remove the adapter, pins and shared lock directory.
 
 ## Run and collect
 
@@ -118,6 +118,8 @@ stratopass stats --json
 ```
 
 `submit` leaves a local worker running. Keep the machine online. `wait` replays output after the worker finishes. `logs` prints the output saved so far. `result` replays it with the program exit code. Use `cancel` to request cancellation. A provider may keep working after local cancellation.
+
+For long builds, use `stratopass logs JOB_ID --tail 512` to read the last 512 bytes of each saved stream. This leaves the files intact. Choose 0 to 1,048,576 bytes. A cut can split a UTF-8 character. Use `--json` separately for metadata. To reduce network traffic, choose `--capture` when starting an SSH job.
 
 `run --json` prints metadata and still returns the program status. A nonzero program exit is `failed`. A deadline normally returns 124. The Codex agent adapter allows up to 120 extra seconds for VM startup and receipt delivery. Status 125 can also indicate a CLI problem. Check the JSON state to distinguish a program that exited 125 from an unconfirmed run. A `blocked` run stopped before dispatch. An `unknown` run may have executed. Check the original workspace before retrying. When Codex explicitly reports a decline, health shows `reason=provider_declined`. The `health --json` field `reason_counts.provider_declined` includes all such jobs in the reporting window, even those outside the ten most recent failures. The job stays `unknown` without a verified result. Honor refusals and do not retry automatically.
 

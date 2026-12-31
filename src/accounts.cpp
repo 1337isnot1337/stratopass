@@ -162,11 +162,23 @@ Job load_account(const std::string &name, json *preflight) {
 
 // Changing the external quota directory must not release an active alias.
 AccountSlot::AccountSlot(const json &config, const std::string &name) : local(slot_path(name)) {
-    if (!local.held || !config.contains("quota_lock_dir")) return;
-    const fs::path root = config.at("quota_lock_dir").get<std::string>();
-    check_directory(root);
-    if (!fs::equivalent(root, accounts_path().parent_path() / ".slots"))
-        shared.emplace(root / (name + ".lock"));
+    const auto &record = config.at("accounts").at(name);
+    if (!local.held || (!config.contains("quota_lock_dir") && !record.contains("identity"))) return;
+    const auto slots = accounts_path().parent_path() / ".slots";
+    fs::path root;
+    if (config.contains("quota_lock_dir")) {
+        root = config.at("quota_lock_dir").get<std::string>();
+        check_directory(root);
+        if (!fs::equivalent(root, slots)) shared.emplace(root / (name + ".lock"));
+    }
+    if (held() && record.contains("identity")) {
+        // Aliases for different workspaces can use one subscription. Keep the
+        // adapter's identifier out of filenames and outside the alias namespace.
+        const auto key = ".pin-" + sha256("stratopass-slot-v1:" +
+                                          record.at("identity").get<std::string>()) + ".lock";
+        pinned.emplace(slots / key);
+        if (pinned->held && shared) shared_pin.emplace(root / key);
+    }
 }
 
 std::unique_ptr<AccountSlot> claim_account(const Job &job) {

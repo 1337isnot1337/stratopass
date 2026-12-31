@@ -22,7 +22,7 @@ if sys.argv[-3:-1] != ["--", "my-host"]:
     sys.exit(90)
 if first:
     with socket.socket(socket.AF_UNIX) as gate:
-        gate.settimeout(15)
+        gate.settimeout(40)
         gate.connect(str(root / "gate"))
         if gate.recv(1) != b"x":
             sys.exit(91)
@@ -58,7 +58,7 @@ with tempfile.TemporaryDirectory(dir="/tmp") as tmp, socket.socket(socket.AF_UNI
         config = json.loads(Path(env["STRATO_ACCOUNTS"]).read_text())
         assert directory.samefile(config["quota_lock_dir"])
 
-    def check_worker(new_locks=None):
+    def check_worker(new_locks=None, *, pinned=False):
         calls = root / "calls"
         calls.write_bytes(b"")
         command = ["--account", "edge", "--", "probe"]
@@ -80,6 +80,18 @@ with tempfile.TemporaryDirectory(dir="/tmp") as tmp, socket.socket(socket.AF_UNI
                     check_state("busy")
                 blocked = json.loads(invoke("run", "--json", *command, code=125))
                 assert blocked["state"] == "blocked" and blocked["exit"] is None, blocked
+                if pinned:
+                    # Two names can share a subscription even in separate registries.
+                    original = env["STRATO_ACCOUNTS"]
+                    for registry in (original, str(other)):
+                        env["STRATO_ACCOUNTS"] = registry
+                        inventory = json.loads(invoke("accounts", "--json"))
+                        assert inventory["alias"]["state"] == "busy", inventory
+                        assert inventory["separate"]["state"] == "ready", inventory
+                        blocked = json.loads(invoke("run", "--json", "--account", "alias",
+                                                    "--", "probe", code=125))
+                        assert blocked["state"] == "blocked" and blocked["exit"] is None, blocked
+                    env["STRATO_ACCOUNTS"] = original
                 assert calls.read_bytes() == b"x"
                 check_state("busy")
             finally:
@@ -87,6 +99,8 @@ with tempfile.TemporaryDirectory(dir="/tmp") as tmp, socket.socket(socket.AF_UNI
                 output = invoke("wait", job["id"])
         assert output == b"finished\n", output
         check_state("ready")
+        if pinned:
+            command[1] = "alias"
         output = invoke("run", *command)
         assert output == b"finished\n", output
         assert calls.read_bytes() == b"xx"
@@ -103,3 +117,20 @@ echo '{"edge":{"state":"ready","busy":false,"age_s":1,"remaining_pct":{"weekly":
     adapter.chmod(0o700)
     set_locks(root / "old locks")
     check_worker(root / "new locks")
+
+    # Pin the same identity under two aliases and a distinct one under a third.
+    rows = {}
+    for name, digit in (("edge", "a"), ("alias", "A"), ("separate", "b")):
+        if name != "edge":
+            invoke("accounts", "add", name, "--provider", "ssh", "--bin", ssh, "-w", "my-host")
+        rows[name] = dict(state="ready", age_s=1, busy=False, remaining_pct={"weekly": 50},
+                          identity=digit * 64)
+    adapter.write_text("#!/bin/sh\necho '" + json.dumps(rows) + "'\n")
+    invoke("accounts", "quota", adapter, "--pin")
+    other = root / "other" / "accounts.json"
+    other.parent.mkdir(mode=0o700)
+    other.write_bytes(Path(env["STRATO_ACCOUNTS"]).read_bytes())
+    other.chmod(0o600)
+    check_worker(pinned=True)
+    for directory in (root / ".slots", root / "new locks"):
+        assert not any("a" * 64 in item.name for item in directory.iterdir())

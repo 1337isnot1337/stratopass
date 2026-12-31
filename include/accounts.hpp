@@ -41,9 +41,12 @@ int accounts(const Args &args);
 Job load_account(const std::string &name, json *preflight);
 struct AccountSlot {
     Lock local;
-    std::optional<Lock> shared;
+    std::optional<Lock> shared, pinned, shared_pin;
     AccountSlot(const json &config, const std::string &name);
-    bool held() const { return local.held && (!shared || shared->held); }
+    bool held() const {
+        return local.held && (!shared || shared->held) && (!pinned || pinned->held) &&
+               (!shared_pin || shared_pin->held);
+    }
 };
 std::unique_ptr<AccountSlot> claim_account(const Job &job);
 } // namespace sf

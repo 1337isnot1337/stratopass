@@ -63,7 +63,9 @@ jobs:
         run: ctest --test-dir build --output-on-failure --no-tests=error
       - name: Run local benchmark
         if: matrix.target != 'sanitizers'
-        run: python3 benchmarks/verify.py build/stratopass --provider local --extended
+        run: |
+          python3 benchmarks/verify.py build/stratopass --provider local --extended
+          python3 benchmarks/verify.py build/stratopass --provider local --case stdin-script
       - name: Package and verify
         if: matrix.target != 'sanitizers'
         env:
@@ -172,7 +174,7 @@ jobs:
           echo "8314edbd01143804740773ab1a7664d0da26ca1f2621bea8a871f0a57f30be82  $RUNNER_TEMP/previous.tar.gz" | sha256sum -c -
           mkdir -p "$RUNNER_TEMP/previous"
           tar -xzf "$RUNNER_TEMP/previous.tar.gz" -C "$RUNNER_TEMP/previous" bin/stratopass
-          for bench in collect scripts transfer batch_scripts; do
+          for bench in collect scripts transfer batch_scripts log_tail; do
             python3 "benchmarks/$bench.py" "$RUNNER_TEMP/previous/bin/stratopass" "$PWD/stage/bin/stratopass"
           done
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9

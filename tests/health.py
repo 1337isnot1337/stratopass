@@ -231,8 +231,9 @@ with tempfile.TemporaryDirectory() as tmp:
     store = Path(tmp) / "declines"
     env["STRATO_STATE"] = str(store)
     health("--json")
-    record(1, "unknown", 1, provider="codex-agent", message=declined)
-    for i in range(2, 11):
+    record(1, "unknown", 1, provider="codex-agent", message=declined, exit=None)
+    record(2, "failed", 2, provider="codex-agent", exit=125)
+    for i in range(3, 11):
         record(i, "failed", i, exit=1)
     record(11, "unknown", 3600, provider="codex-agent", message=declined)
     record(12, "unknown", 90000, provider="codex-agent", message=declined)
@@ -240,7 +241,11 @@ with tempfile.TemporaryDirectory() as tmp:
     assert declined not in raw
     history = json.loads(raw)
     assert history["reason_counts"] == {"provider_declined": 2}, history
+    agent = history["providers"]["codex-agent"]
+    assert agent["jobs"] == 3 and agent["unknown"] == 2 and agent["program_failed"] == 1
     assert history["recent_failures_truncated"]
     recent = history["recent_failures"]
     assert [row["id"] for row in recent] == [f"{i:016x}" for i in range(1, 11)]
-    assert [row["reason"] for row in recent if "reason" in row] == ["provider_declined"]
+    assert recent[0]["kind"] == "unknown" and recent[0]["exit"] is None
+    assert recent[1]["kind"] == "program_failed" and recent[1]["exit"] == 125
+    assert [row.get("reason") for row in recent] == ["provider_declined"] + [None] * 9

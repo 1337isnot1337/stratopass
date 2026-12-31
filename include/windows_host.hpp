@@ -164,7 +164,7 @@ struct Lock : windows_host::Handle {
     }
 };
 
-inline void replay(const fs::path &path, int dest) {
+inline void replay(const fs::path &path, int dest, int tail) {
     windows_host::Handle file;
     file.handle = ::CreateFileW(path.c_str(), GENERIC_READ,
                                 FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
@@ -185,7 +185,15 @@ inline void replay(const fs::path &path, int dest) {
             info.nFileIndexHigh == target.nFileIndexHigh && info.nFileIndexLow == target.nFileIndexLow)
             throw std::runtime_error("cannot replay a log onto itself");
     }
-    std::uint64_t left = (std::uint64_t(info.nFileSizeHigh) << 32) | info.nFileSizeLow;
+    const std::uint64_t size = (std::uint64_t(info.nFileSizeHigh) << 32) | info.nFileSizeLow;
+    auto left = tail < 0 ? size : std::min(size, static_cast<std::uint64_t>(tail));
+    if (!left) return;
+    if (left < size) {
+        LARGE_INTEGER offset{};
+        offset.QuadPart = static_cast<LONGLONG>(size - left);
+        if (!::SetFilePointerEx(file.handle, offset, nullptr, FILE_BEGIN))
+            throw std::runtime_error("cannot seek job log");
+    }
     std::array<char, 65536> buffer{};
     while (left) {
         const DWORD count = static_cast<DWORD>(std::min<std::uint64_t>(left, buffer.size()));
