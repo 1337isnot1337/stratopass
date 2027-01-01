@@ -137,6 +137,25 @@ The [Linux x86-64 check](https://github.com/1337isnot1337/stratopass/actions/run
 
 With `--one-per-account`, the second worker starts on the other account. [The benchmark](https://github.com/1337isnot1337/stratopass/blob/v0.3.18/benchmarks/batch_accounts.py) checks that jobs on each account run in file order and that results come back in the original order. These timings exclude network and provider startup.
 
+### Comparing 13 accounts in one pass
+
+The [Linux benchmark](https://github.com/1337isnot1337/stratopass/actions/runs/53140301863/job/164558277428) used 5,000 synthetic jobs across 13 accounts. Version 0.3.30 ran `stats --account NAME --json` once per account. Version 0.3.31 ran `stats --by-account --json` once. Every account’s totals matched. The benchmark checked the combined totals separately.
+
+| Median of three runs | Separate queries | Grouped query |
+| --- | ---: | ---: |
+| CPU | 842.7 ms | 67.2 ms |
+| Elapsed | 856.7 ms | 67.4 ms |
+| Bytes read | 23,906,376 | 1,838,952 |
+| Output | 12,315 B | 6,543 B |
+
+The grouped query used 92.0% less CPU. Timings include GNU time. Bytes read come from the Linux `rchar` counter and include cached reads. Run `python3 -I benchmarks/history.py V0330 CANDIDATE --accounts` to repeat the comparison.
+
+### Rerunning the installer
+
+The [Linux x86-64 check](https://github.com/1337isnot1337/stratopass/actions/runs/53140301863/job/164558277428) served the release through a local `curl` stand-in. The first install requested 638,707 bytes. When the manifest listed only archive hashes, reinstalling requested 638,253 bytes. With the executable digest in the manifest, reinstalling fetched 1,031 bytes and kept the existing binary. That saved 99.84% of the repeat download.
+
+The byte counts exclude the installer script and HTTP headers. The [fixture](https://github.com/1337isnot1337/stratopass/blob/v0.3.31/benchmarks/install_download.py) checks the installed binary after each run.
+
 ### Running 16 jobs with the same input
 
 When several batch jobs use the same files, StratoPass can reuse the bytes it compressed during the initial size check. It still builds a separate command for each job.
