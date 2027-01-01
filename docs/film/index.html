@@ -3,11 +3,11 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>StratoPass — Use the cloud compute in your ChatGPT plan</title>
-<meta name="description" content="Give your coding agent the cloud compute included in your ChatGPT plan. Run builds, tests and scripts in Codex Cloud and get the results in your terminal.">
+<title>StratoPass | Use the cloud compute in your AI plan</title>
+<meta name="description" content="Let your coding agent use the cloud compute in your Claude, ChatGPT or Gemini plan for builds, tests and scripts.">
 <meta name="color-scheme" content="dark">
-<meta property="og:title" content="StratoPass — Use the cloud compute in your ChatGPT plan">
-<meta property="og:image" content="https://itsdavis.com/stratopass/poster.webp?v=3">
+<meta property="og:title" content="StratoPass | Use the cloud compute in your AI plan">
+<meta property="og:image" content="https://itsdavis.com/stratopass/poster.webp?v=4">
 <meta property="og:url" content="https://itsdavis.com/stratopass/">
 <style>
 *{box-sizing:border-box}body{margin:0;background:#030713;color:#f6f9ff;font-family:system-ui,sans-serif;display:grid;min-height:100svh;place-items:center}
@@ -24,26 +24,30 @@ button:hover{background:#cbf3ff}#prompt{font-size:1rem;user-select:all}footer a{
 <body>
 <main>
 <header><h1>StratoPass</h1><a href="https://github.com/1337isnot1337/stratopass">View on GitHub ↗</a></header>
-<video controls playsinline preload="metadata" poster="https://itsdavis.com/stratopass/poster.webp?v=3" aria-label="How StratoPass gives your coding agent access to the cloud compute in your ChatGPT plan">
-<source src="https://itsdavis.com/stratopass/StratoPass.mp4?v=3" type="video/mp4">
-<track kind="captions" label="English" srclang="en" src="https://itsdavis.com/stratopass/StratoPass.vtt?v=3">
-<a href="https://itsdavis.com/stratopass/StratoPass.mp4?v=3">Download the film</a>
+<video controls playsinline preload="metadata" poster="https://itsdavis.com/stratopass/poster.webp?v=4" aria-label="How StratoPass runs your commands with Claude, ChatGPT or Gemini">
+<source src="https://itsdavis.com/stratopass/StratoPass.mp4?v=4" type="video/mp4">
+<track kind="captions" label="English" srclang="en" src="https://itsdavis.com/stratopass/StratoPass.vtt?v=4">
+<a href="https://itsdavis.com/stratopass/StratoPass.mp4?v=4">Download the film</a>
 </video>
 <footer>
 <button id="copy" type="button" hidden aria-live="polite">Copy setup prompt</button>
-<span>20 seconds</span>
-<a download="StratoPass.mp4" href="https://itsdavis.com/stratopass/StratoPass.mp4?v=3">Download MP4 ↓</a>
+<span>16 seconds</span>
+<a download="StratoPass.mp4" href="https://itsdavis.com/stratopass/StratoPass.mp4?v=4">Download MP4 ↓</a>
 </footer>
 <p id="prompt"><code>Set up https://github.com/1337isnot1337/stratopass using llms.txt</code></p>
 <details><summary>Film description</summary>
-<p>Your ChatGPT plan includes cloud compute. StratoPass connects your coding agent to Codex Cloud.</p>
-<p>A terminal shows how to run a build, a test suite and a script. Your agent gets the results back and your laptop stays free. The film ends with a link to set up StratoPass. Instrumental music plays throughout.</p>
+<p>“Your Claude plan includes cloud compute. Let your agents use it.” The name changes to ChatGPT, then Gemini. An arrow connects your laptop to Claude Code on the web, Codex Cloud and Google Antigravity in turn.</p>
+<p>The terminal shows a build, a test run and a Python script. The results travel back to your agent. Instrumental music plays throughout.</p>
 </details>
 <details><summary>Try the commands</summary>
-<p>After <a href="https://github.com/1337isnot1337/stratopass/blob/main/llms.txt">setup</a>, use the name of your <a href="https://learn.chatgpt.com/docs/environments/cloud-environments#preview-an-app-or-connect-over-ssh">Codex SSH profile</a> in place of <code>codex</code>. Choose a command that works in your cloud checkout.</p>
-<p><code>stratopass run -w codex -- npm run build</code></p>
-<p><code>stratopass run -w codex -- pytest</code></p>
-<p><code>stratopass run -w codex -- python job.py</code></p>
+<p>After <a href="https://github.com/1337isnot1337/stratopass/blob/main/llms.txt">setup</a>, replace the example account names with your own. Run <code>stratopass accounts --brief</code> to see them.</p>
+<p>Send a local build script to Claude Code.</p>
+<p><code>stratopass run --account claude --script build.sh</code></p>
+<p>Run the tests in your Codex Cloud checkout.</p>
+<p><code>stratopass run --account chatgpt -- pytest</code></p>
+<p>Send a local Python script to an Antigravity session.</p>
+<p><code>stratopass run --account gemini --python export.py</code></p>
+<p>The Claude and Gemini adapters are <a href="https://github.com/1337isnot1337/stratopass/blob/main/docs/reference.md#choose-where-a-program-runs">experimental</a>.</p>
 </details>
 </main>
 <script>
