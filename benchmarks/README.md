@@ -125,6 +125,21 @@ The [v0.3.14 release check](https://github.com/1337isnot1337/stratopass/actions/
 
 Run [slot_order.py](https://github.com/1337isnot1337/stratopass/blob/v0.3.14/benchmarks/slot_order.py) with the v0.3.12 and v0.3.14 binaries in that order. The check measures which jobs start first when workers share a local registry and alias. It makes no network requests.
 
+### Gemini title updates
+
+The Gemini CLI runs a shell command each time it updates the terminal title. StratoPass reads that title to check which session is active and whether the user has input queued. Starting with v0.3.15, StratoPass handles these updates itself. Python 3 runs on the VM.
+
+| Time per update | v0.3.14 | v0.3.15 |
+| --- | ---: | ---: |
+| CPU on the Linux CI runner | 18.64 ms | 2.18 ms |
+| Elapsed on the Linux CI runner | 18.85 ms | 2.29 ms |
+| CPU on a Linux laptop | 22.19 ms | 2.69 ms |
+| Elapsed on the laptop | 24.35 ms | 4.22 ms |
+
+The [CI run](https://github.com/1337isnot1337/stratopass/actions/runs/53095336267/job/164418055495) and laptop used the same offline test. Run [title_cost.py](https://github.com/1337isnot1337/stratopass/blob/v0.3.15/benchmarks/title_cost.py) with the v0.3.14 and v0.3.15 binaries in that order. After one warmup, the test alternates idle and queued input. Each figure is the median of five groups of eight updates, including the shell and the title command.
+
+In two separate live checks, the same VM workload triggered 11 updates on v0.3.14 and 10 on v0.3.15. Both jobs took about 15 seconds. Both returned the expected 400 bytes from each stream, the omitted byte counts and exit code 23.
+
 ### Gemini terminal size
 
 The same release check ran [terminal_cost.py](https://github.com/1337isnot1337/stratopass/blob/v0.3.14/benchmarks/terminal_cost.py) with `--compact` and a simulated terminal. Both Linux builds sent commands of the same length and returned identical output. The table counts character cells in the initial terminal. It measures screen size only.
