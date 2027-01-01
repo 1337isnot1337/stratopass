@@ -115,10 +115,13 @@ with tempfile.TemporaryDirectory() as tmp, ExitStack() as lock:
         locked = lock.enter_context(lock_path.open("r+b"))
         fcntl.flock(locked, fcntl.LOCK_EX)
 
+    # A preview preserves the log checksum. Pruning removes it with the bytes.
+    checked = dict(job, logs_sha256="a" * 64)
+    (target / "meta.json").write_text(json.dumps(checked))
     preview = dict(dry_run=True, older_than=60, jobs=1, files=2, bytes=size)
     assert prune() == preview
     assert "--apply" in cli("prune", "--older-than", "60").stdout
-    assert json.loads(cli("status", job["id"], "--json").stdout) == job
+    assert json.loads(cli("status", job["id"], "--json").stdout) == checked
     assert cli("result", job["id"]).stderr == "oops\n"
     assert prune("--apply") == dict(preview, dry_run=False)
     status = dict(job, logs_pruned=True)

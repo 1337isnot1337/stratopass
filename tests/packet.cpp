@@ -29,11 +29,12 @@ struct TempDir {
     }
 };
 
-void check_gemini_output() {
+void check_compressed_output(const std::string& provider) {
     TempDir temp;
     sf::Job job;
-    job.id = "gemini-output";
-    job.provider = "gemini";
+    job.id = "compressed-output";
+    job.provider = provider;
+    job.capture = provider != "gemini";
     job.dir = temp.path;
     job.tail = 8192;
     job.timeout = 5;
@@ -46,13 +47,13 @@ void check_gemini_output() {
         p.cwd = job.dir;
         p.timeout = 10;
         const auto result = sf::execute(p);
-        if (result.code || !result.err.empty()) throw std::runtime_error("Gemini output wrapper failed");
+        if (result.code || !result.err.empty()) throw std::runtime_error(provider + " output wrapper failed");
         const auto reply = sf::json::parse(result.out);
         if (!reply.contains(missing ? "stdout" : "stdout_zlib") || !reply.contains("stderr") ||
             reply.at("stdout_dropped") != 808 || sf::import_receipt(job, result.out).code != 23 ||
             sf::read_file(job.dir / "stdout", 8192) != std::string(8192, 'x') ||
             sf::read_file(job.dir / "stderr", 8192) != "ok")
-            throw std::runtime_error("Gemini output changed with optional zlib");
+            throw std::runtime_error(provider + " output changed with optional zlib");
     }
 }
 
@@ -214,7 +215,8 @@ exit 37
     if (outcome.state != "failed" || outcome.code != 37 ||
         sf::read_file(j.dir / "stdout", 4) != std::string("\0\xffok", 4) ||
         sf::read_file(j.dir / "stderr", 4) != "err\n" ||
-        !outcome.dropped || outcome.dropped->out != 4 || outcome.dropped->err != 6)
+        !outcome.receipt || !outcome.receipt->logs_sha256.empty() ||
+        outcome.receipt->out_dropped != 4 || outcome.receipt->err_dropped != 6)
         throw std::runtime_error("Claude compact receipt changed the result");
 
     // Only the wrapper gets input. Empty stdout must stay distinct from truncated stderr.
@@ -234,7 +236,7 @@ exit 37
 
 int main() try {
     check_claude_packet();
-    check_gemini_output();
+    for (const auto* provider : {"gemini", "codex", "ssh"}) check_compressed_output(provider);
 
     // Match the fixed shell-hello workload in benchmarks/prompt_size.py.
     sf::Job hello;

@@ -260,9 +260,9 @@ for k,x,n in zip('oe',buf,s):r[k],r[k+'d']=B(x),n-len(x)
 r['h']=B()py" + digest + ")\n";
         }
     } else {
-        // Keep default requests byte-for-byte unchanged. Also leave space
-        // for the Base64 fallback near Linux's 128 KiB argument limit.
-        const bool pack = j.provider == "gemini" && j.tail >= 8192 && source.size() < 95 * 1024;
+        // SSH streams the wrapper to Python. Gemini needs room for the
+        // Base64 fallback near the 128 KiB argument limit.
+        const bool pack = j.tail >= 8192 && (j.capture || (j.provider == "gemini" && source.size() < 95 * 1024));
         source += "for k,x,total in zip(['stdout','stderr'],buf,s):\n";
         if (pack) {
             source += R"py( try: y=__import__('zlib').compress(x,1) if len(x)>=1024 else x

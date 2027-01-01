@@ -171,7 +171,9 @@ Redirect replay to a separate file. If stdout or stderr points to either saved l
 
 `stratopass result JOB_ID --require-complete` requires a job in `done` or `failed`, both saved logs and no recorded drops. It returns 125 if these checks fail, including after pruning. Use it without `--tail` or `--json`.
 
-When the check passes, `result` returns the recorded exit code. A timed-out job can pass and return 124 with only the output saved before the timeout. A program can also return 124 itself. The check cannot detect edits made outside StratoPass.
+When the check passes, `result` returns the recorded exit code. A timed-out job can pass and return 124 with only the output saved before the timeout. A program can also return 124 itself.
+
+Starting with v0.3.32, StratoPass saves a SHA-256 checksum when a receipt reports no dropped bytes. `--require-complete` checks both streams before printing either one and returns 125 if the bytes changed. It buffers up to 1 MiB per stream for this check. Older jobs and direct streams without receipts keep the checks above. Anyone who can edit both logs and metadata can replace the checksum.
 
 `run --json` prints metadata and still returns the program status. A nonzero program exit is `failed`. A deadline normally returns 124. The Codex agent adapter allows up to 120 extra seconds for VM startup and receipt delivery. Status 125 can also indicate a CLI problem. Check the JSON state to distinguish a program that exited 125 from an unconfirmed run. A `blocked` run stopped before dispatch. An `unknown` run may have executed. Check the original workspace before retrying. When Codex explicitly reports a decline, health shows `reason=provider_declined`. The `health --json` field `reason_counts.provider_declined` includes all such jobs in the reporting window, even those outside the ten most recent failures. The job stays `unknown` without a verified result. Honor refusals and do not retry automatically. For Gemini, `reason_counts.remote_precondition_failed` counts remote terminal precondition failures. These jobs also stay `unknown`. Check the original session before deciding what to do next.
 
@@ -281,7 +283,7 @@ With `--capture`, SSH sends scripts, stdin and `--file` data as binary streams. 
 
 Receipts carry the job ID, exit status, Base64 output and dropped-byte counts. Codex agent and Claude jobs use one SHA-256 digest for all six values, including the exit status and counts. The fields `job`, `exit`, `o`, `od`, `e` and `ed` represent the ID, exit, stdout, bytes dropped from stdout, stderr and bytes dropped from stderr. The digest in `h` is standard padded Base64 of SHA-256 over those ASCII values in that order, separated by LF with no final separator. Numbers use decimal notation. Older receipts with a separate SHA-256 for each retained stream remain valid. Other providers use that original format.
 
-For Gemini jobs with `--tail 8192` or more, the VM can compress each output stream separately before Base64 encoding. A compressed stream uses `stdout_zlib` or `stderr_zlib` in place of its usual field. StratoPass limits decompression to the requested number of bytes, then checks the digest of the original bytes. The terminal output, saved logs and dropped-byte counts stay the same.
+For Codex Cloud and other SSH hosts with `--capture 8192` or more, and Gemini with `--tail 8192` or more, the VM can compress stdout and stderr separately before Base64 encoding. It skips compression if Python lacks zlib or the compressed stream would save 128 bytes or less. A compressed stream uses `stdout_zlib` or `stderr_zlib` in place of its usual field. StratoPass limits decompression to the requested number of bytes, then checks the digest of the original bytes. The terminal output, saved logs and dropped-byte counts stay the same.
 
 Checksums detect transcription errors. A remote endpoint or agent can fabricate a receipt, so independently verify consequential results.
 

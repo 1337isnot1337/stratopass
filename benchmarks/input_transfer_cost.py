@@ -1,7 +1,7 @@
-"""Compare SSH input delivery on Linux with two trusted builds, offline.
+"""Compare SSH input and output delivery on Linux with two trusted builds, offline.
 
 Run input_transfer_cost.py BASELINE CANDIDATE. Add --framed to check SSH
-capture with source files, scripts and binary input. Discard one warmup per build
+capture with source files, scripts and binary input. Use --output for large captures. Discard one warmup per build
 and alternate their order for three trials. Wall and child CPU times cover
 the CLI, a local SSH shim that buffers the request, and the real wrapper and
 workload. Wire counts include the remote command, stdin and both reply streams
@@ -72,12 +72,18 @@ def sample(binary, data, mode):
         env = dict(HOME=tmp, TMPDIR=tmp, PATH=tmp, STRATO_STATE=str(root / "state"), CLI=str(binary))
         args = [binary, "run", "--provider", "ssh", "-w", "synthetic", "--timeout", "10"]
         program = ["python3", "-I", "-c", PROGRAM]
-        capture = mode in ("capture", "script", "duplex", "files")
+        capture = mode in ("capture", "script", "duplex", "files", "output")
         if capture:
-            args.extend(["--capture", "64"])
+            args.extend(["--capture", str(SIZE) if mode == "output" else "64"])
         else:
             (root / "timeout").symlink_to("/usr/bin/timeout")
-        if mode == "files":
+        if mode == "output":
+            # The file is already on the stand-in VM. Only its bytes come back.
+            (root / "build.out").write_bytes(data)
+            program = "import sys;sys.stdout.buffer.write(open('build.out','rb').read());sys.exit(23)"
+            args.extend(["--", "python3", "-I", "-c", program])
+            payload = b""
+        elif mode == "files":
             (root / "source.cpp").write_bytes(data)
             reader = PROGRAM.replace("sys.stdin.buffer.read()", "open('source.cpp', 'rb').read()")
             args.extend(["--file", "source.cpp", "--", "python3", "-I", "-c", reader])
@@ -109,6 +115,8 @@ def sample(binary, data, mode):
         cpu = child_cpu_ms() - before
 
         expected = (23, b"out\0" + sha256(data).digest(), b"err\xff" + len(data).to_bytes(8, "little"))
+        if mode == "output":
+            expected = (23, data, b"")
         if (result.returncode, result.stdout, result.stderr) != expected:
             raise ValueError("incorrect program result")
         job, = (root / "state" / "jobs").iterdir()
@@ -154,8 +162,9 @@ def compare(builds, data, mode="capture"):
 
 if __name__ == "__main__":
     framed = sys.argv[3:] == ["--framed"]
-    if sys.platform != "linux" or not (len(sys.argv) == 3 or framed):
-        sys.exit("Linux usage: input_transfer_cost.py BASELINE CANDIDATE [--framed]")
+    output = sys.argv[3:] == ["--output"]
+    if sys.platform != "linux" or not (len(sys.argv) == 3 or framed or output):
+        sys.exit("Linux usage: input_transfer_cost.py BASELINE CANDIDATE [--framed|--output]")
     os.umask(0o077)
     try:
         base, new = (Path(arg).resolve(strict=True) for arg in sys.argv[1:3])
@@ -163,11 +172,25 @@ if __name__ == "__main__":
             sys.exit("Use two distinct builds")
         builds = dict(baseline=base, candidate=new)
         binary = shake_256(b"stratopass-stdin").digest(SIZE)
-        if framed:
+        if framed or output:
             src = Path(__file__).resolve().parents[1] / "src"
             code = b"".join(p.read_bytes() for p in sorted(src.glob("*.cpp")))
             if not 100000 <= len(code) < SIZE:
                 raise ValueError("expected a StratoPass source checkout")
+        if output:
+            report = dict(transport="mock_ssh", samples=SAMPLES, capture_bytes=SIZE, cpp_bytes=len(code),
+                          sources=compare(builds, code, "output"),
+                          random_1m=compare(builds, binary, "output"),
+                          zeros_1m=compare(builds, bytes(SIZE), "output"))
+            for case, ratio in (("sources", 2), ("zeros_1m", 100)):
+                if report[case]["candidate"]["response_bytes"] * ratio >= report[case]["baseline"]["response_bytes"]:
+                    raise ValueError("expected smaller reply for " + case)
+            raw = report["random_1m"]
+            if raw["candidate"]["response_bytes"] != raw["baseline"]["response_bytes"] or raw["wire_bytes_saved"] < -256:
+                raise ValueError("unexpected binary overhead")
+            print(json.dumps(report, separators=(",", ":")))
+            sys.exit(0)
+        if framed:
             # A generated Python script containing a lookup table.
             table = binary[:256 * 1024]
             report = dict(transport="mock_ssh", samples=SAMPLES, capture_bytes=64,
@@ -197,7 +220,7 @@ if __name__ == "__main__":
         report["capture_by_input_bytes"] = {n: compare(builds, probe[:n]) for n in (1, 512, 513, 65536)}
         report["uncaptured_65536"] = {mode: compare(builds, probe, mode) for mode in ("bash_argv", "stdin")}
     except (OSError, ValueError, KeyError, TypeError, RuntimeError, subprocess.SubprocessError):
-        sys.exit("SSH input benchmark failed")
+        sys.exit("SSH benchmark failed")
     print(json.dumps(report, separators=(",", ":")))
     # Check deterministic byte counts only. CPU and wall time vary with runner load.
     for case, minimum in (("random", 300000), ("mixed", 140000), ("compressible", -512)):

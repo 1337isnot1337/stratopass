@@ -461,6 +461,16 @@ jobs:
           python3 -I benchmarks/install_download.py scripts/install.sh "$PWD/dist"
           bash scripts/install.sh --from "$PWD/dist" --prefix "$RUNNER_TEMP/v0330"
           cmp "$RUNNER_TEMP/v0330/bin/stratopass" "$PWD/stage/bin/stratopass"
+      - name: Verify SSH output, replay and upgrades from v0.3.31
+        run: |
+          curl --proto '=https' --proto-redir '=https' -fsSL --retry 2 https://github.com/1337isnot1337/stratopass/releases/download/v0.3.31/stratopass-linux-x86_64.tar.gz -o "$RUNNER_TEMP/v0331.tar.gz"
+          echo "00701a74c21d6bfd89aafc8c3f775bb7ac4333cce7a536d99d7d0f7daeef4a88  $RUNNER_TEMP/v0331.tar.gz" | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/v0331"
+          tar -xzf "$RUNNER_TEMP/v0331.tar.gz" -C "$RUNNER_TEMP/v0331" bin/stratopass
+          python3 -I benchmarks/replay_check.py "$RUNNER_TEMP/v0331/bin/stratopass" "$PWD/stage/bin/stratopass"
+          python3 -I benchmarks/input_transfer_cost.py "$RUNNER_TEMP/v0331/bin/stratopass" "$PWD/stage/bin/stratopass" --output
+          bash scripts/install.sh --from "$PWD/dist" --prefix "$RUNNER_TEMP/v0331"
+          cmp "$RUNNER_TEMP/v0331/bin/stratopass" "$PWD/stage/bin/stratopass"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: verified-release

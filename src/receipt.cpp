@@ -320,6 +320,11 @@ ClaudeObservation observe_claude(const Capture& frame, const std::string& id, Cl
     return result;
 }
 
+std::string logs_digest(const std::string& id, int code, const std::string& out_hash,
+                        const std::string& err_hash) {
+    return sha256(id + "\n" + std::to_string(code) + "\n" + out_hash + "\n" + err_hash);
+}
+
 Outcome import_receipt(const Job& j, const std::string& response) {
     if (auto outcome = try_import_receipt(j, response)) return std::move(*outcome);
     throw std::runtime_error("Invalid or mismatched receipt");
@@ -331,7 +336,7 @@ std::optional<Outcome> try_import_receipt(const Job& j, std::string_view respons
     const auto limit = static_cast<size_t>(j.tail);
     const bool compact = r.contains("h");
     if (compact) verify_compact(j, r, limit);
-    if (j.provider != "gemini" && (r.contains("stdout_zlib") || r.contains("stderr_zlib")))
+    if (!j.capture && j.provider != "gemini" && (r.contains("stdout_zlib") || r.contains("stderr_zlib")))
         throw std::runtime_error("Unexpected compressed receipt");
     const auto out = decode_tail(r, compact ? "o" : "stdout", limit, compact);
     const auto err = decode_tail(r, compact ? "e" : "stderr", limit, compact);
@@ -340,12 +345,19 @@ std::optional<Outcome> try_import_receipt(const Job& j, std::string_view respons
     const auto err_dropped = r.at(compact ? "ed" : "stderr_dropped").get<std::uint64_t>();
     if ((out_dropped > 0 && out.size() != limit) || (err_dropped > 0 && err.size() != limit))
         throw std::runtime_error("Receipt reports dropped bytes without a full tail");
+    Outcome::Receipt receipt{out_dropped, err_dropped, {}};
+    if (!out_dropped && !err_dropped) {
+        // Full receipts already verified the hashes of the decoded bytes.
+        const auto out_hash = compact ? sha256(out) : r.at("stdout_sha256").get<std::string>();
+        const auto err_hash = compact ? sha256(err) : r.at("stderr_sha256").get<std::string>();
+        receipt.logs_sha256 = logs_digest(j.id, code, out_hash, err_hash);
+    }
     try {
         atomic_write(j.dir / "stdout", out);
         atomic_write(j.dir / "stderr", err);
     } catch (const std::exception&) {
         throw std::runtime_error("Unable to store receipt files");
     }
-    return Outcome{code == 0 ? "done" : "failed", code, {}, Outcome::Dropped{out_dropped, err_dropped}};
+    return Outcome{code == 0 ? "done" : "failed", code, {}, std::move(receipt)};
 }
 } // namespace sf

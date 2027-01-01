@@ -74,6 +74,7 @@ int prune(const Args &args, ScanLockedJobs scan, bool as_json) {
         // letting a partial replay look like a complete successful result.
         if (!marked) {
             // The visitor owns this row. Preview and apply use the same size check.
+            job.erase("logs_sha256");
             job["logs_pruned"] = true;
             const auto record = job.dump() + "\n";
             if (record.size() > 65536) return; // Preserve the metadata reader's size limit.

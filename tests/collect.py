@@ -7,6 +7,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import zlib
 
 
 binary = Path(sys.argv[1]).resolve()
@@ -62,7 +63,52 @@ def interrupted_collection(job, initial, cli, collect):
         assert json.loads(cli("logs", "--json").stdout) == initial
 
 
-def check(provider, state, code, *, stdin, compact=False):
+def check_complete(job, cli, collect, provider, code, compact):
+    out, err = bytes(range(256)) * 300, b"diagnostic\xff\x00\n"
+    if compact:
+        packet = dict(job=job_id, exit=code, o=b64encode(out).decode("ascii"), od=0,
+                      e=b64encode(err).decode("ascii"), ed=0)
+        fields = "\n".join(map(str, packet.values())).encode("ascii")
+        packet["h"] = b64encode(sha256(fields).digest()).decode("ascii")
+    else:
+        packet = dict(receipt(code, out, err), stdout_dropped=0)
+        if provider == "gemini":
+            packet.pop("stdout")
+            packet["stdout_zlib"] = b64encode(zlib.compress(out)).decode("ascii")
+    saved = json.loads(collect(packet, code).stdout)
+    digest = "\n".join((job_id, str(code), sha256(out).hexdigest(), sha256(err).hexdigest()))
+    assert saved["logs_sha256"] == sha256(digest.encode("ascii")).hexdigest()
+    meta, stdout, stderr = (job / name for name in ("meta.json", "stdout", "stderr"))
+    original = meta.read_bytes()
+
+    def replay():
+        result = cli("result", "--require-complete", expected=code)
+        assert result.stdout == out and result.stderr == err
+
+    def reject():
+        result = cli("result", "--require-complete", expected=125)
+        assert not result.stdout and b"log" in result.stderr and b"diagnostic" not in result.stderr
+
+    replay()
+    # A discrepancy in either stream must stop even the first byte of stdout.
+    for stream, data in ((stdout, out), (stderr, err)):
+        for changed in (data[:-1], data + b"x", data[:-1] + b"x", b""):
+            stream.write_bytes(changed)
+            reject()
+            assert stream.read_bytes() == changed and meta.read_bytes() == original
+        stream.write_bytes(data)
+    replay()
+    for change in (dict(logs_sha256=None), dict(logs_sha256=0), dict(logs_sha256="0" * 64),
+                   dict(exit=0 if code else 1, state="done" if code else "failed")):
+        meta.write_text(json.dumps(dict(saved, **change)))
+        reject()
+    # Older records have no checksum. Keep the prior checks for those records.
+    del saved["logs_sha256"]
+    meta.write_text(json.dumps(saved))
+    replay()
+
+
+def check(provider, state, code, *, stdin, compact=False, complete=False):
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp).resolve()
         store = root / "state"
@@ -77,7 +123,7 @@ def check(provider, state, code, *, stdin, compact=False):
         job = store / "jobs" / job_id
         job.mkdir(mode=0o777 if os.name == "nt" else 0o700)
         initial = dict(id=job_id, provider=provider, mode="agent", state=state, exit=None,
-                       tail=4, message="Waiting for manual collection")
+                       tail=100000 if complete else 4, message="Waiting for manual collection")
         (job / "meta.json").write_text(json.dumps(initial))
 
         def cli(action, *args, expected=0, data=b""):
@@ -102,6 +148,10 @@ def check(provider, state, code, *, stdin, compact=False):
             path = root / "manual “receipt” 雪.json"
             path.write_bytes(data)
             return cli("collect", path, "--json", expected=expected)
+
+        if complete:
+            check_complete(job, cli, collect, provider, code, compact)
+            return
 
         def reject(payload, *, size=0):
             refused = collect(payload, 125, size=size)
@@ -150,7 +200,7 @@ def check(provider, state, code, *, stdin, compact=False):
         accepted = json.loads(collect(payload, code, size=padded).stdout)
         assert accepted["id"] == job_id and accepted["manual"] is True, accepted
         assert accepted["state"] == ("failed" if code else "done") and accepted["exit"] == code
-        assert accepted["stdout_dropped"] == 3
+        assert accepted["stdout_dropped"] == 3 and "logs_sha256" not in accepted
         assert accepted["stderr_dropped"] == (valid["ed"] if compact else 0)
         assert "message" not in accepted
         legacy = job / "receipt.json"
@@ -178,3 +228,6 @@ check("claude", "submitting", 0, stdin=False, compact=True)
 check("claude", "unknown", 0, stdin=False, compact=True)
 check("claude", "awaiting_receipt", 23, stdin=True, compact=True)
 check("gemini", "unknown", 0, stdin=False, compact=True)
+check("codex-agent", "unknown", 0, stdin=True, compact=True, complete=True)
+check("claude", "awaiting_receipt", 23, stdin=False, complete=True)
+check("gemini", "unknown", 0, stdin=True, complete=True)
