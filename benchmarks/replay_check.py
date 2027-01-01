@@ -28,7 +28,55 @@ def cpu():
     return usage.ru_utime + usage.ru_stime
 
 
-def check(binary, candidate, payload, checked):
+def save_files(root, env, job, before, after):
+    destination = root / "artifact.zip"
+    metrics = root / "rss"
+    stats = {}
+    for name, binary in (("redirect", before), ("save", after)):
+        args = ["/usr/bin/time", "-o", metrics, "-f", "%M", binary, "result", JOB]
+        args += ["--require-complete"] if name == "redirect" else ["--save-stdout", destination]
+        samples = []
+        for _ in range(4):
+            # Use a new file for every sample. Discard legacy diagnostics so
+            # the terminal's speed does not influence either measurement.
+            # Use the same blocking wait for both. A timed wait can sleep
+            # longer than the whole command when no pipe needs draining.
+            with (destination.open("xb") if name == "redirect" else tempfile.TemporaryFile(dir=root)) as stream:
+                start_cpu = cpu()
+                start = time.perf_counter()
+                result = subprocess.run(args, cwd=root, env=env, stdin=subprocess.DEVNULL,
+                                        stdout=stream, stderr=subprocess.DEVNULL)
+                elapsed = (time.perf_counter() - start) * 1000
+                used = (cpu() - start_cpu) * 1000
+                assert stream.tell() == (len(OUT) if name == "redirect" else 0)
+            assert result.returncode == 0 and destination.read_bytes() == OUT
+            samples.append((used, elapsed, int(metrics.read_text())))
+            destination.unlink()
+        used, elapsed, rss = map(median, zip(*samples[1:]))
+        stats[name] = dict(median_cli_and_launcher_cpu_ms=round(used, 3), median_wall_ms=round(elapsed, 3),
+                           median_cli_peak_kib=rss)
+
+    # The caller's redirection takes effect before verification. Use only a
+    # disposable sentinel file to demonstrate the difference on a bad receipt.
+    sentinel = b"keep"
+    destination.write_bytes(sentinel)
+    args = [after, "result", JOB, "--save-stdout", destination]
+    failed = subprocess.run(args, env=env, cwd=root, capture_output=True, timeout=10)
+    assert failed.returncode == 125 and not failed.stdout and destination.read_bytes() == sentinel
+    (job / "stderr").write_bytes(b"!" + ERR[1:])
+    with destination.open("wb") as stream:
+        failed = subprocess.run([before, "result", JOB, "--require-complete"], cwd=root, env=env,
+                                stdout=stream, stderr=subprocess.PIPE, timeout=10)
+    assert failed.returncode == 125 and destination.read_bytes() == b""
+    destination.unlink()
+    failed = subprocess.run(args, env=env, cwd=root, capture_output=True, timeout=10)
+    assert failed.returncode == 125 and not failed.stdout and not destination.exists()
+    assert not list(root.glob(".sf-*"))
+    return dict(stdout_bytes=len(OUT), stderr_bytes=len(ERR), samples=3, kept_existing=True,
+                rejected_changed=True, **stats)
+
+
+def check(binary, candidate, payload, checked, save=False):
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
         job = root / "jobs" / JOB
@@ -52,6 +100,8 @@ def check(binary, candidate, payload, checked):
             hashes = "\n".join((JOB, "0", sha256(OUT).hexdigest(), sha256(ERR).hexdigest()))
             assert row["logs_sha256"] == sha256(hashes.encode()).hexdigest()
 
+        if save:
+            return save_files(root, env, job, binary, candidate)
         args = [binary, "result", JOB, "--require-complete"]
         # The candidate must also replay completed jobs saved by v0.3.31.
         result = run([candidate, *args[1:]])
@@ -91,8 +141,13 @@ def check(binary, candidate, payload, checked):
 
 
 if __name__ == "__main__":
-    baseline, candidate = [Path(arg).resolve(strict=True) for arg in sys.argv[1:]]
+    if not __debug__ or sys.argv[3:] not in ([], ["--save"]):
+        sys.exit("Run replay_check.py BASELINE CANDIDATE [--save] with assertions enabled")
+    baseline, candidate = [Path(arg).resolve(strict=True) for arg in sys.argv[1:3]]
     packet = receipt()
+    if sys.argv[3:]:
+        print(json.dumps(check(baseline, candidate, packet, True, save=True)))
+        sys.exit(0)
     before = check(baseline, candidate, packet, False)
     after = check(candidate, candidate, packet, True)
     assert before["files"] == after["files"]
