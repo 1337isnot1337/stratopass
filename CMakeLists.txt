@@ -111,9 +111,9 @@ if(BUILD_TESTING)
       # Start this long suite early in parallel runs. Hundreds of short
       # Python launches can exceed three minutes on Intel macOS runners.
       set_tests_properties(cli_${name} PROPERTIES COST 120 TIMEOUT 300)
-    elseif(APPLE AND name STREQUAL "claude_attach")
-      # Repeated Python launches across all cases can exceed a minute on
-      # Intel macOS. Each CLI invocation still times out after eight seconds.
+    elseif(APPLE AND (name STREQUAL "claude_attach" OR name STREQUAL "ssh"))
+      # Launching the Python fixtures across all cases can take over a minute
+      # on Intel macOS. Each CLI invocation still has its own short timeout.
       set_tests_properties(cli_${name} PROPERTIES TIMEOUT 180)
     else()
       set_tests_properties(cli_${name} PROPERTIES TIMEOUT 60)
