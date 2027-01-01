@@ -45,6 +45,8 @@ complete -c stratopass -n "$top" -a prune -d 'Preview or remove old job logs'
 complete -c stratopass -n "$top" -a list -d 'List jobs'
 complete -c stratopass -n "$top" -a stats -d 'Show provider statistics'
 complete -c stratopass -n "$top" -a doctor -d 'Check provider setup'
+complete -c stratopass -n "$top" -a completion -d 'Print the shell completion script'
+complete -c stratopass -n '__stratopass_command completion; and test (count (commandline -opc)) -eq 2' -a 'bash fish'
 complete -c stratopass -n "$top" -a batch -d 'Run jobs from a JSON file'
 complete -c stratopass -n "$top" -a wait -d 'Wait for a job'
 complete -c stratopass -n "$top" -a status -d 'Check job status'
@@ -204,6 +206,7 @@ complete -c stratopass -n '__stratopass_command prune; and not contains -- --app
 complete -c stratopass -n '__stratopass_command batch; and test (count (commandline -opc)) -eq 2' -F
 set -l batch '__stratopass_command batch; and test (count (commandline -opc)) -ge 3'
 complete -c stratopass -n "$batch; and not contains -- --jobs (commandline -opc)[4..-2]" -l jobs -x -a '1 2 3 4 5 6 7 8 9 10' -d 'Maximum concurrent jobs'
+complete -c stratopass -n "$batch; and not contains -- --one-per-account (commandline -opc)[4..-1]" -l one-per-account -d 'Run one job at a time per account'
 set -l batch_output "$batch; and not contains -- --check (commandline -opc)[4..-1]"
 complete -c stratopass -n "$batch_output" -l json -d 'Print JSON'
 complete -c stratopass -n "$batch_output" -l dry-run -d 'Validate without running'

@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(stratopass VERSION 0.3.18 LANGUAGES CXX)
+project(stratopass VERSION 0.3.19 LANGUAGES CXX)
 include(GNUInstallDirs)
 include(CTest)
 find_package(Threads REQUIRED)
@@ -34,7 +34,17 @@ else()
   target_link_libraries(strato_core PUBLIC OpenSSL::Crypto)
 endif()
 target_precompile_headers(strato_core PRIVATE <nlohmann/json.hpp>)
+# The quick installers copy just the executable. Embed the same scripts we
+# install under share, and regenerate the header when either script changes.
+foreach(shell IN ITEMS bash fish)
+  set(script "${CMAKE_CURRENT_SOURCE_DIR}/completions/stratopass.${shell}")
+  set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${script}")
+  string(TOUPPER "${shell}" key)
+  file(READ "${script}" SP_${key})
+endforeach()
+configure_file(src/completions.hpp.in generated/completions.hpp @ONLY NEWLINE_STYLE UNIX)
 add_executable(stratopass src/main.cpp)
+target_include_directories(stratopass PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
 target_link_libraries(stratopass PRIVATE strato_core)
 if(MSVC)
   target_link_options(stratopass PRIVATE "/MANIFEST:EMBED" "/MANIFESTINPUT:${CMAKE_CURRENT_SOURCE_DIR}/src/windows/stratopass.manifest")
@@ -100,6 +110,10 @@ if(BUILD_TESTING)
       # Start this long suite early in parallel runs. Hundreds of short
       # Python launches can exceed three minutes on Intel macOS runners.
       set_tests_properties(cli_${name} PROPERTIES COST 120 TIMEOUT 300)
+    elseif(APPLE AND name STREQUAL "claude_attach")
+      # Repeated Python launches across all cases can exceed a minute on
+      # Intel macOS. Each CLI invocation still times out after eight seconds.
+      set_tests_properties(cli_${name} PROPERTIES TIMEOUT 180)
     else()
       set_tests_properties(cli_${name} PROPERTIES TIMEOUT 60)
     endif()

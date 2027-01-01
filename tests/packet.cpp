@@ -294,6 +294,17 @@ sys.stderr.buffer.write(os.getcwdb())
     j.argv.insert(j.argv.end(), odd.begin(), odd.end());
     check(j, 0, exact, j.cwd);
 
+    auto echoed = j;
+    echoed.id = "0f12ab34cd56ef78";
+    echoed.provider = "gemini";
+    const auto wire = sf::remote_command(echoed);
+    if (wire.find(echoed.id) != std::string::npos)
+        throw std::runtime_error("Gemini command echo contains the full receipt ID");
+    check(echoed, 0, exact, j.cwd);
+    echoed.provider = "raft";
+    if (wire.size() != sf::remote_command(echoed).size())
+        throw std::runtime_error("splitting the Gemini receipt ID changed command length");
+
     j.id = "packed";
     j.argv.push_back(std::string(4000, 'x'));
     if (sf::python_source(j).find("decompress(") == std::string::npos)

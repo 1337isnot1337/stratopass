@@ -2,6 +2,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <functional>
+#include <iosfwd>
 #include <map>
 #include <memory>
 #include <optional>
@@ -133,6 +134,8 @@ int stats(ScanJobs scan, bool as_json);
 using JobFilter = std::function<bool(const json &)>;
 using ScanMatchingJobs = void (*)(const JobFilter &, const JobVisitor &);
 int health(ScanMatchingJobs scan, const Args &args);
+std::string job_summary(const json &row);
+void write_history(ScanJobs scan, bool as_json, std::ostream &out);
 // A projection runs only on rows entering the heap and must preserve created_ms and id.
 json latest(ScanJobs scan, size_t limit, void (*project)(json &) = nullptr);
 using LockedJobVisitor = std::function<void(const fs::path &, json)>;

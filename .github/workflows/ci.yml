@@ -335,6 +335,17 @@ jobs:
           python3 -I benchmarks/batch_accounts.py "$RUNNER_TEMP/v0317/bin/stratopass" "$PWD/stage/bin/stratopass"
           bash scripts/install.sh --from "$PWD/dist" --prefix "$RUNNER_TEMP/v0317"
           cmp "$RUNNER_TEMP/v0317/bin/stratopass" "$PWD/stage/bin/stratopass"
+      - name: Check terminal reuse, job history and upgrades from v0.3.18
+        run: |
+          curl --proto '=https' --proto-redir '=https' -fsSL --retry 2 https://github.com/1337isnot1337/stratopass/releases/download/v0.3.18/stratopass-linux-x86_64.tar.gz -o "$RUNNER_TEMP/v0318.tar.gz"
+          echo "9c1c823f66387275f54d0cd4cc6160fd4e2cff3437e3e748c2cb4394f156c9ca  $RUNNER_TEMP/v0318.tar.gz" | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/v0318"
+          tar -xzf "$RUNNER_TEMP/v0318.tar.gz" -C "$RUNNER_TEMP/v0318" bin/stratopass
+          python3 -I benchmarks/terminal_cost.py "$RUNNER_TEMP/v0318/bin/stratopass" "$PWD/stage/bin/stratopass" --reuse
+          python3 -I benchmarks/history.py "$RUNNER_TEMP/v0318/bin/stratopass" "$PWD/stage/bin/stratopass" --remote
+          python3 -I benchmarks/terminal_cost.py "$RUNNER_TEMP/v0318/bin/stratopass" "$PWD/stage/bin/stratopass" --startup
+          bash scripts/install.sh --from "$PWD/dist" --prefix "$RUNNER_TEMP/v0318"
+          cmp "$RUNNER_TEMP/v0318/bin/stratopass" "$PWD/stage/bin/stratopass"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: verified-release

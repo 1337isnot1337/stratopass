@@ -22,7 +22,12 @@ macOS binaries link OpenSSL statically. The Windows client uses native executabl
 
 ### Shell completion
 
-The installers copy only the executable. From the root of a trusted checkout matching your version, run `source "$PWD/completions/stratopass.bash"` in Bash 4 or later, or `source "$PWD/completions/stratopass.fish"` in fish. This enables completion for the current session. The Linux and macOS archives also include both scripts under `share`. On macOS, use a recent Bash or fish. StratoPass ships no native zsh or PowerShell completions. In any shell, `stratopass --help` lists the options.
+Enable tab completion for the current session using your installed copy of StratoPass.
+
+- In Bash 4 or later, run `source <(stratopass completion bash)`.
+- In fish, run `stratopass completion fish | source`.
+
+The command prints the matching script offline. It leaves shell startup files alone. The Linux and macOS archives also include both scripts under `share`.
 
 ### Build from source
 
@@ -245,7 +250,7 @@ When a saved message gives no more detail, health uses `submission_unconfirmed` 
 
 For Codex agent jobs, `health --json` groups reported token counts by alias under `account_codex_usage`. Each field shows the total and mean across measured jobs, plus counts of jobs with a reading (`known`) and without one (`unknown`). This includes program failures and unconfirmed executions. Missing, all-zero or inconsistent readings count as unknown. Fields without any measurements are omitted. Overflow sets both values to null and adds `overflow`. These are recorded turns only. Billing may include other activity.
 
-The limited list keeps only the newest requested records in memory. It still checks every local job. Pruning previews how many bytes old successful logs occupy. Add `--apply` to remove those output files. Metadata, failures and unconfirmed jobs remain. A pruned job keeps its original exit in JSON and reports unavailable output on text replay.
+`list` shows the newest jobs first. If jobs share a creation time, the higher job ID comes first. `--limit` uses the same order and keeps only the requested records in memory. It still checks every local job. Pruning previews how many bytes old successful logs occupy. Add `--apply` to remove those output files. Metadata, failures and unconfirmed jobs remain. A pruned job keeps its original exit in JSON and reports unavailable output on text replay.
 
 ## Output, files and privacy
 

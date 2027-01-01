@@ -16,7 +16,9 @@ _stratopass() {
     COMPREPLY=()
 
     if (( COMP_CWORD == 1 )); then
-        words='run submit accounts health prune list stats doctor batch wait status result logs cancel collect push pull help -h --help --version'
+        words='run submit accounts health prune list stats doctor completion batch wait status result logs cancel collect push pull help -h --help --version'
+    elif [[ $cmd == completion && COMP_CWORD -eq 2 ]]; then
+        words='bash fish'
     elif [[ $cmd == accounts && COMP_CWORD -eq 2 ]]; then
         words='--json --brief --ready add remove enable disable quota'
     elif [[ $cmd == accounts && ${COMP_WORDS[2]} == quota ]]; then
@@ -158,10 +160,11 @@ _stratopass() {
                 elif (( COMP_CWORD > 3 )) && [[ $prev == --jobs ]]; then
                     words='1 2 3 4 5 6 7 8 9 10'
                 else
-                    words='--jobs --json --dry-run --check'
+                    words='--jobs --one-per-account --json --dry-run --check'
                     for ((i = 3; i < COMP_CWORD; ++i)); do
                         case ${COMP_WORDS[i]} in
                             --jobs) words=${words/--jobs/} ;;
+                            --one-per-account) words=${words/--one-per-account/} ;;
                             --check) words=${words%%--json*} ;;
                             --dry-run|--json) words=${words/--check/} ;;
                         esac

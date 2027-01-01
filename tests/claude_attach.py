@@ -247,4 +247,5 @@ for case in ("valid", "wrapped-id", "escaped-id", "wrapped-help", "echo", "legac
              "login", "mixed-help", "unrelated-help", "no-tmux", "failed-submit", "transient-capture",
              "persistent-capture", "trust-first", "login-last", "stderr-prompt", "conflict-scroll",
              "third-copy", "history"):
+    print(f"Claude attachment case {case}", flush=True)
     check(case)

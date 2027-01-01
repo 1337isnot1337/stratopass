@@ -155,6 +155,22 @@ To reproduce the [CI measurements](https://github.com/1337isnot1337/stratopass/a
 
 In one live run per version, a test hook spotted the job’s reply in the terminal 1,793 ms before v0.3.15 read it and 89 ms before v0.3.16 read it. Both runs returned the expected 400 bytes from each stream, omitted byte counts and exit code 23. The hook adds overhead. These timings measure collection delay only.
 
+### Gemini startup and long scripts
+
+After five loading screens, a simulated client reported that the workspace was ready. In the [Linux check](https://github.com/1337isnot1337/stratopass/actions/runs/53106451239/job/164453083384), the time from that notification to the Bash keypress fell from 818 ms to 270 ms. This interval excludes cloud startup.
+
+The terminal can now reuse the space occupied by a verified command as its reply arrives.
+
+| Initial terminal, columns × rows | v0.3.18 | v0.3.19 |
+| --- | ---: | ---: |
+| Short command, 4,500-byte limit per stream | 160 × 56 | 160 × 44 |
+| Long command, 1,750-byte limit per stream | 320 × 80 | 256 × 76 |
+| Long command, 44,500-byte limit per stream | 448 × 76 | 256 × 76 |
+
+[terminal_cost.py](https://github.com/1337isnot1337/stratopass/blob/v0.3.19/benchmarks/terminal_cost.py) checks the command arguments, both output streams and the exit code. Pass the two binaries in version order and run it once with `--startup` and once with `--reuse`. A full reply that needs a redraw keeps the same final dimensions.
+
+On a live Gemini workspace, we ran the same 12,584-byte command three times per version, v0.3.18 first. While the script slept, the local Gemini client used a median of 55.2 ms of CPU per second on v0.3.18 and 48.4 ms on v0.3.19. Median time for the whole job increased from 17.13 to 18.03 seconds. All six runs returned the expected binary output, omitted byte counts and exit code 23. We ran the two versions in sequence, so changes in workspace load may have affected these timings.
+
 ### Gemini title updates
 
 The Gemini CLI runs a shell command each time it updates the terminal title. StratoPass reads that title to check which session is active and whether the user has input queued. Starting with v0.3.15, StratoPass handles these updates itself. Python 3 runs on the VM.
@@ -230,6 +246,17 @@ The [v0.3.11 release check](https://github.com/1337isnot1337/stratopass/actions/
 Column counts describe screen size only. Run [terminal_cost.py](https://github.com/1337isnot1337/stratopass/blob/v0.3.11/benchmarks/terminal_cost.py) with both binaries in version order and append `--viewport` to reproduce the comparison.
 
 In a separate live VM check, StratoPass sent one command, widened the original terminal once and verified the last 44,500 bytes of both stdout and stderr. It reported 32 omitted bytes on stdout, 64 on stderr and exit code 23. The [tmux tests](https://github.com/1337isnot1337/stratopass/blob/v0.3.11/tests/gemini_disconnect.py) also check that a changed session or conflicting reply leaves the job unconfirmed.
+
+### Listing 5,000 jobs
+
+StratoPass v0.3.19 formats each job before sorting. The [Linux check](https://github.com/1337isnot1337/stratopass/actions/runs/53106451239/job/164453083384) compared the full text and JSON listings byte for byte using 5,000 simulated remote jobs with account names, timestamps and output limits.
+
+| Command | v0.3.18 peak RSS | Elapsed | v0.3.19 peak RSS | Elapsed |
+| --- | ---: | ---: | ---: | ---: |
+| `list` | 10.5 MiB | 92 ms | 6.8 MiB | 81 ms |
+| `list --json` | 15.3 MiB | 109 ms | 8.1 MiB | 90 ms |
+
+Each value is the median of three runs after warmup. For a short list, `list --limit 10 --json` returned 3,322 bytes out of 1,660,002. It still inspects all jobs. Run [history.py](https://github.com/1337isnot1337/stratopass/blob/v0.3.19/benchmarks/history.py) with both binaries in version order and `--remote`. The fixture runs offline.
 
 ### Account checks and result collection
 

@@ -1,0 +1,6 @@
+#pragma once
+
+namespace sf::completions {
+inline constexpr char bash[] = R"SP_BASH(@SP_BASH@)SP_BASH";
+inline constexpr char fish[] = R"SP_FISH(@SP_FISH@)SP_FISH";
+} // namespace sf::completions

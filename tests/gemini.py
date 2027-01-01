@@ -107,6 +107,13 @@ if args[0] == "new-session":
 elif args[:3] == ["capture-pane", "-p", "-J"]:
     screens = json.loads((root / "screens").read_text())
     index = sum(c[0] == "capture-pane" for c in calls)
+    if mode == "title-wake" and index < 2:
+        # A notification during loading cannot authorize a keypress.
+        assert not any(c[0] == "send-keys" for c in calls)
+        if not index:
+            import socket
+            with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as sender:
+                sender.sendto(b".", str(socket_path.with_name("title")))
     # Scripted history may remain visible after Enter, before the receipt appears.
     if index >= len(screens) and (root / "receipt").exists():
         text = (root / "receipt").read_text()
@@ -152,6 +159,14 @@ elif args[:3] == ["capture-pane", "-p", "-J"]:
                 print(text, end="")
             print("private-terminal-canary", file=sys.stderr)
             sys.exit(2 if mode == "read-error" else 1)
+        if mode == "clipped-echo":
+            # The first visible row can start halfway through an expression
+            # above the result. Use the actual submitted wrapper as the echo.
+            wire = (root / "buffer").read_text()
+            cut = wire.rindex("]", 0, wire.index("r=dict(job="))
+            print(wire[cut:])
+            print(text, end="")
+            sys.exit()
         if mode == "visible-conflict":
             # Two top-level claims remain ambiguous even if just one uses compact JSON.
             if index > len(screens):
@@ -624,7 +639,7 @@ check("precondition-wrong-id", [remote, bash, collapsed, rejected], submit)
 check("precondition-busy", [remote, bash, collapsed, rejected, rejected], submit)
 check("stale-before-receipt", [remote, bash, collapsed, "● ! $COMMAND old" + error + "\n● ! $COMMAND"], submit, 0)
 check("success", ["Loading conversation", remote, bash, bash, collapsed], submit, 0)
-check("title-wake", [remote, bash, collapsed, "running", "running"], submit, 23)
+check("title-wake", ["Loading conversation", remote, bash, collapsed, "running", "running"], submit, 23)
 check("small-script", [remote, bash, "! $COMMAND\n" + bash], submit, 23)
 check("python-stdin", [remote, bash, "! $COMMAND\n" + bash], submit, 23, workspace=conversation.upper())
 check("binary-stdin", [remote, bash, collapsed], submit, 23)
@@ -636,6 +651,7 @@ check("scrollback-conflict", [remote, bash, collapsed, collapsed], submit, redra
 check("receipt-output", [remote, bash, collapsed], submit, 17)
 check("scrollback-history-only", [remote, bash, collapsed, collapsed], submit)
 check("scrollback-nested", [remote, bash, collapsed, collapsed], submit, 17)
+check("clipped-echo", [remote, bash, collapsed], submit, 23)
 check("visible-conflict", [remote, bash, collapsed], submit)
 
 # Keep the idle pane available past the UUID grace period, before fake tmux disconnects.

@@ -25,6 +25,9 @@ with tempfile.TemporaryDirectory() as tmp:
     # Let the CLI create the private state and jobs directories, including Windows ACLs.
     empty = listing("--limit", "1", "--json")
     assert empty.returncode == 0 and json.loads(empty.stdout) == [], empty
+    for mode, expected_bytes in (((), b""), (("--json",), b"[]\n")):
+        result = listing(*mode)
+        assert result.returncode == 0 and result.stdout == expected_bytes and not result.stderr, result
 
     # Newest first. Limits 2 and 3 split the tie. Incomplete timestamps rank as zero.
     fixtures = [(2, 2**64 - 1), (13, 101), (9, 101), (1, 101), (15, 100),
@@ -42,6 +45,18 @@ with tempfile.TemporaryDirectory() as tmp:
     for limit in (1, 2, 3, 5, len(expected), 100000):
         result = listing("--json", "--limit", str(limit))
         assert result.returncode == 0 and json.loads(result.stdout) == expected[:limit], result
+
+    # Ties and invalid timestamps must sort identically with and without
+    # a limit, including when the cutoff falls in the middle of a tie.
+    for mode in ((), ("--json",)):
+        full = listing(*mode)
+        bounded = listing(*mode, "--limit", str(len(expected)))
+        assert full.returncode == bounded.returncode == 0 and full.stdout == bounded.stdout
+        if mode:
+            assert json.loads(full.stdout) == expected
+        else:
+            assert [line.split()[0] for line in full.stdout.decode().splitlines()] == [
+                row["id"] for row in expected]
 
     text = listing("--limit", "2")
     assert text.returncode == 0, text
