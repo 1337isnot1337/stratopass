@@ -137,6 +137,20 @@ The [Linux x86-64 check](https://github.com/1337isnot1337/stratopass/actions/run
 
 With `--one-per-account`, the second worker starts on the other account. [The benchmark](https://github.com/1337isnot1337/stratopass/blob/v0.3.18/benchmarks/batch_accounts.py) checks that jobs on each account run in file order and that results come back in the original order. These timings exclude network and provider startup.
 
+### Saving binary output to a new file
+
+The [Linux comparison](https://github.com/1337isnot1337/stratopass/actions/runs/53151329709/job/164593986433) saved 1 MiB of stdout from a completed job that also had 1 MiB of stderr. Both commands verified the same receipt and wrote identical files.
+
+| Median of three runs after warmup | v0.3.33, `--require-complete` with redirection | v0.3.34, `--save-stdout` |
+| --- | ---: | ---: |
+| Peak RSS | 10.00 MiB | 8.52 MiB |
+| CPU | 4.62 ms | 4.16 ms |
+| Elapsed | 4.72 ms | 4.47 ms |
+
+The baseline discarded stderr. The new command checked both streams in chunks and flushed the temporary file to disk before publishing it. CPU includes GNU time.
+
+After a one-byte change to stderr, both commands refused the result. Redirection had already emptied the test destination. The new command left no output file. In a separate check with intact logs, it preserved an existing destination. Run `python3 -I benchmarks/replay_check.py V0333 CANDIDATE --save` on Linux to reproduce these checks.
+
 ### Selecting build inputs with Git
 
 The [file list check](https://github.com/1337isnot1337/stratopass/actions/runs/53147070344/job/164580188726) previewed the same 49 build files twice. Repeating `--file` used 1,257 bytes of command arguments. The `--files0-from -` option used 16 argument bytes and read 914 bytes from Git on stdin. The file contents sent to a provider are the same either way.

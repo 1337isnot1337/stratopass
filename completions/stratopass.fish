@@ -239,6 +239,7 @@ complete -c stratopass -n "__stratopass_command status wait result; and $after_i
 set -l logs "__stratopass_command logs wait result; and $after_id"
 complete -c stratopass -n "$logs" -l json -d 'Print JSON'
 complete -c stratopass -n "$logs; and __stratopass_command result" -l require-complete -d 'Reject incomplete saved output'
+complete -c stratopass -n "$logs; and __stratopass_command result" -l save-stdout -x -d 'Save complete stdout to a new file after success'
 complete -c stratopass -n "$logs" -l tail -x -d 'Replay the last N bytes of each stream (0 to 1048576)'
 
 # Avoid invoking completions for the wrapped program, which may query a provider.

@@ -90,11 +90,31 @@ def check_complete(job, cli, collect, provider, code, compact):
         assert not result.stdout and b"log" in result.stderr and b"diagnostic" not in result.stderr
 
     replay()
+    export = job.parent.parent / "test output 雪.bin"
+    option = ("--save-stdout", export)
+
+    def no_file():
+        result = cli("result", *option, expected=125)
+        assert not result.stdout and err not in result.stderr
+        assert not export.exists() and not list(export.parent.glob(".sf-*"))
+
+    if code:
+        no_file()
+    else:
+        result = cli("result", *option)
+        assert not result.stdout and not result.stderr and export.read_bytes() == out
+        export.write_bytes(b"existing file")
+        result = cli("result", *option, expected=125)
+        assert not result.stdout and export.read_bytes() == b"existing file"
+        export.unlink()
+        assert not list(export.parent.glob(".sf-*"))
+
     # A discrepancy in either stream must stop even the first byte of stdout.
     for stream, data in ((stdout, out), (stderr, err)):
         for changed in (data[:-1], data + b"x", data[:-1] + b"x", b""):
             stream.write_bytes(changed)
             reject()
+            no_file()
             assert stream.read_bytes() == changed and meta.read_bytes() == original
         stream.write_bytes(data)
     replay()
@@ -102,6 +122,7 @@ def check_complete(job, cli, collect, provider, code, compact):
                    dict(exit=0 if code else 1, state="done" if code else "failed")):
         meta.write_text(json.dumps(dict(saved, **change)))
         reject()
+        no_file()
     # Older records have no checksum. Keep the prior checks for those records.
     del saved["logs_sha256"]
     meta.write_text(json.dumps(saved))

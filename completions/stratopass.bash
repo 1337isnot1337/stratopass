@@ -267,7 +267,7 @@ _stratopass() {
                     logs|result)
                         [[ $prev =~ ^[0-9a-f]{16}$ && ${#COMP_WORDS[@]} -le 4 ]] || return 0
                         words+=' --tail'
-                        [[ $cmd != result ]] || words+=' --brief --require-complete'
+                        [[ $cmd != result ]] || words+=' --brief --require-complete --save-stdout'
                         ;;
                 esac
                 ;;

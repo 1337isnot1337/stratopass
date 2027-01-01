@@ -120,12 +120,14 @@ with tempfile.TemporaryDirectory() as tmp:
             check(shell, action + " 0123456789abcdef --", {"--brief", "--json"})
             check(shell, action + " 0123456789abcdef --brief --", (), {"--json", "--tail", "--require-complete"})
         check(shell, "logs 0123456789abcdef --", {"--tail"}, {"--brief"})
-        check(shell, f"result {first} --", {"--tail", "--require-complete"})
+        check(shell, f"result {first} --", {"--tail", "--require-complete", "--save-stdout"})
+        check(shell, f"result {first} --save-stdout ", (), {"--brief", "--tail", "--json", "--require-complete"})
+        check(shell, f"result {first} --save-stdout out --", (), {"--save-stdout", "--tail", "--json"})
         check(shell, f"wait {first} --", {"--tail"})
         check(shell, f"status {first} --", {"--brief", "--json"}, {"--tail", "--require-complete"})
         check(shell, f"cancel {first} --", {"--json"}, {"--brief", "--tail"})
         for action in ("status", "wait"):
-            flags = {"--brief", "--json", "--tail", "--require-complete", "--many"}
+            flags = {"--brief", "--json", "--tail", "--require-complete", "--save-stdout", "--many"}
             check(shell, f"{action} ", {first, second, third}, {"not-a-job", "aaaaaaaaaaaaaaaa"})
             check(shell, f"{action} {first} 0123", {second}, {first, third})
             pair = f"{action} {first} {second}"

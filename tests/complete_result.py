@@ -28,7 +28,7 @@ with tempfile.TemporaryDirectory(prefix="stratopass complete ") as tmp:
         run = cli("run", "--provider", "local", "--json", "--", sys.executable, "-I", "-S", "-c",
                   child, expected=code)
         saved = json.loads(run.stdout)
-        assert (saved["state"], saved["exit"]) == ("failed", code), saved
+        assert (saved["state"], saved["exit"]) == ("failed" if code else "done", code), saved
         return saved
 
     job = run_job(23)
@@ -49,6 +49,40 @@ with tempfile.TemporaryDirectory(prefix="stratopass complete ") as tmp:
         replay("--require-complete", saved=run_job(code))
     reject("--json")
     reject("--tail", "1")
+
+    # Saving never opens a final destination until a successful job has passed
+    # the complete-output checks. Neither raw stream goes through the caller.
+    destination = root / "new output.bin"
+    option = ("--save-stdout", destination)
+
+    def no_save(record, *suffix):
+        result = cli("result", record["id"], *option, *suffix, expected=125)
+        assert not result.stdout and err not in result.stderr
+        assert not destination.exists() and not list(root.glob(".sf-*"))
+
+    no_save(job)
+    good = run_job(0)
+    good_meta = store / "jobs" / good["id"] / "meta.json"
+    for other in (("--json",), ("--tail", "1"), ("--brief",), ("--require-complete",)):
+        no_save(good, *other)
+    for name in ("", "-", "--brief", "--tail", "--require-complete"):
+        cli("result", good["id"], "--save-stdout", name, expected=125)
+    assert not list(root.glob("-*"))
+    for fields in (dict(state="unknown", exit=None), dict(stdout_dropped=1),
+                   dict(stderr_dropped=1), dict(logs_pruned=True), dict(state="failed", exit=0)):
+        good_meta.write_text(json.dumps(dict(good, **fields)))
+        no_save(good)
+    good_meta.write_text(json.dumps(good))
+    destination.symlink_to("absent")
+    no_save(good)
+    assert destination.is_symlink() and not (root / "absent").exists()
+    destination.unlink()
+    saved = cli("result", good["id"], *option, expected=0)
+    assert not saved.stdout and not saved.stderr and destination.read_bytes() == out
+    assert destination.stat().st_mode & 0o077 == 0
+    destination.unlink()
+    (good_meta.parent / "stderr").unlink()
+    no_save(good)
 
     # Append through hard links so opening the destinations cannot truncate the evidence.
     stdout, stderr = meta.parent / "stdout", meta.parent / "stderr"
