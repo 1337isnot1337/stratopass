@@ -31,6 +31,28 @@ bool thread_uuid(std::string_view id) {
     return true;
 }
 
+// A duplicate field can hide a failed turn or a previous answer. Compare
+// decoded key counts with each finished object before using any of its data.
+json parse_event(std::string_view line) {
+    if (line.find('\0') != line.npos) return nullptr;
+    struct Invalid {};
+    size_t keys[32]{};
+    auto validate = [&](int depth, json::parse_event_t kind, json& value) {
+        using Event = json::parse_event_t;
+        if ((kind == Event::object_start || kind == Event::array_start) && depth >= 32)
+            throw Invalid{};
+        if (kind == Event::object_start) keys[depth] = 0;
+        if (kind == Event::key) ++keys[depth - 1];
+        if (kind == Event::object_end && keys[depth] != value.size()) throw Invalid{};
+        return true;
+    };
+    try {
+        return json::parse(line.begin(), line.end(), validate, false);
+    } catch (const Invalid&) {
+        return nullptr;
+    }
+}
+
 // Accept only a whole JSON answer, optionally inside one exact Markdown fence.
 // Leave the contents untouched for duplicate-key and receipt verification.
 std::string_view answer_json(std::string_view text) {
@@ -220,7 +242,7 @@ Outcome run_codex(const Job& j, const Save& save) {
             const auto line = events.substr(0, nl);
             events.remove_prefix(nl == events.npos ? events.size() : nl + 1);
             if (line.find_first_not_of(" \t\r") == line.npos) continue;
-            auto event = json::parse(line.begin(), line.end(), nullptr, false);
+            auto event = parse_event(line);
             const auto kind = event.find("type");
             if (kind == event.end() || !kind->is_string())
                 return {"unknown", {}, delivery_error ? delivery_error : "Codex CLI returned an invalid event"};

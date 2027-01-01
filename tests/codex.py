@@ -79,6 +79,15 @@ if mode == "declined-earlier-turn":
     event("turn.completed", usage=dict(input_tokens=11, output_tokens=5))
     event("turn.started")
 event("item.completed", item=dict(type="command_execution", aggregated_output=receipt))
+# Last-key-wins parsing or treating NUL as EOF would hide a failure.
+if mode == "duplicate-event":
+    print(r'{"type":"turn.failed","\u0074ype":"item.completed","item":{"type":"other"}}')
+if mode == "duplicate-item":
+    print(r'{"type":"item.completed","item":{"type":"agent_message","type":"other","text":"private-event"}}')
+if mode == "raw-nul":
+    print('{"type":"other"}\0private-event')
+if mode == "too-deep":
+    print('{"type":"other","data":' + '[' * 32 + '0' + ']' * 32 + '}')
 if mode in ("malformed", "invalid-kind"):
     print('{"private-event":' if mode == "malformed" else '{"type":42,"message":"private-event"}')
     sys.exit(0)
@@ -277,6 +286,7 @@ def check(mode, args, state, code, *, script=None, stdin_script=None, stdout=b""
         # A single completed model turn can report usage even for a conflicting
         # receipt. Never present a partial or repeated turn as the job total.
         if mode in ("no-ack", "oversize-stdout", "cut-event", "invalid-kind",
+                    "duplicate-event", "duplicate-item", "raw-nul", "too-deep",
                     "no-thread", "no-start", "commentary-only", "malformed",
                     "failed-turn", "incomplete", "transport-error", "two-answers", "tool-turn",
                     "declined-earlier-turn", "duplicate-completion", "zero-usage"):
@@ -293,6 +303,8 @@ def check(mode, args, state, code, *, script=None, stdin_script=None, stdout=b""
                       "cut-event": "cli_output_truncated", "invalid-kind": "cli_invalid_event",
                       "incomplete": "cli_incomplete_turn", "commentary-only": "receipt_unconfirmed",
                       "oversize-stdout": "cli_output_truncated", "transport-error": "cli_exit_error"}
+            if mode in ("duplicate-event", "duplicate-item", "raw-nul", "too-deep"):
+                causes[mode] = "cli_invalid_event"
             if mode in causes:
                 report = run("health", "--json")
                 assert b"private-" not in report.stdout + report.stderr and b"unverified" not in report.stdout
@@ -332,7 +344,7 @@ def check(mode, args, state, code, *, script=None, stdin_script=None, stdout=b""
 for mode in ("partial", "wrong-job", "ambiguous", "no-ack", "oversize-stdout", "cut-event", "invalid-kind",
              "no-thread", "commentary-only", "no-receipt", "corrupt", "duplicate-completion",
              "tampered-exit", "failed-turn", "incomplete", "transport-error", "malformed",
-             "duplicate-job", "padded-receipt",
+             "duplicate-job", "padded-receipt", "duplicate-event", "duplicate-item", "raw-nul", "too-deep",
              "declined", "declined-first", "declined-last", "declined-escape", "two-answers",
              "declined-fenced", "declined-fenced-trailing",
              "declined-extra", "declined-duplicate", "declined-earlier-turn"):
