@@ -259,6 +259,15 @@ jobs:
           python3 -I benchmarks/codex_noise.py "$RUNNER_TEMP/v038/bin/stratopass" "$PWD/stage/bin/stratopass" --tools
           bash scripts/install.sh --from "$PWD/dist" --prefix "$RUNNER_TEMP/v038"
           cmp "$RUNNER_TEMP/v038/bin/stratopass" "$PWD/stage/bin/stratopass"
+      - name: Compare Codex log handling and upgrade from v0.3.9
+        run: |
+          curl --proto '=https' --proto-redir '=https' -fsSL --retry 2 https://github.com/1337isnot1337/stratopass/releases/download/v0.3.9/stratopass-linux-x86_64.tar.gz -o "$RUNNER_TEMP/v039.tar.gz"
+          echo "93ee2f9b7e47b8f0c71bcb467a11891afbcb7e40f074402b387ee6afeb797e71  $RUNNER_TEMP/v039.tar.gz" | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/v039"
+          tar -xzf "$RUNNER_TEMP/v039.tar.gz" -C "$RUNNER_TEMP/v039" bin/stratopass
+          python3 -I benchmarks/codex_noise.py "$RUNNER_TEMP/v039/bin/stratopass" "$PWD/stage/bin/stratopass" --streaming
+          bash scripts/install.sh --from "$PWD/dist" --prefix "$RUNNER_TEMP/v039"
+          cmp "$RUNNER_TEMP/v039/bin/stratopass" "$PWD/stage/bin/stratopass"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: verified-release
