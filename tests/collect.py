@@ -99,7 +99,7 @@ def check_complete(job, cli, collect, provider, code, compact):
         stream.write_bytes(data)
     replay()
     for change in (dict(logs_sha256=None), dict(logs_sha256=0), dict(logs_sha256="0" * 64),
-                   dict(exit=1 if code else 0, state="failed" if code else "done")):
+                   dict(exit=0 if code else 1, state="done" if code else "failed")):
         meta.write_text(json.dumps(dict(saved, **change)))
         reject()
     # Older records have no checksum. Keep the prior checks for those records.

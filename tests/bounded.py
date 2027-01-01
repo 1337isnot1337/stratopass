@@ -1,5 +1,5 @@
 """Exercise bounded SSH receipts offline with the real remote Python wrapper."""
-from base64 import b64encode
+from base64 import b64decode, b64encode
 import hashlib
 import json
 from pathlib import Path
@@ -129,7 +129,14 @@ def check(provider, limit, code=0, mode="capture", *, payload=program, expected=
         assert status["state"] == ("failed" if code else "done"), status
         for key, full in zip(("stdout", "stderr"), expected):
             tail = full[-limit:] if limit else b""
-            assert wire[key] == b64encode(tail).decode("ascii"), key
+            if limit >= 8192 and len(tail) >= 1024:
+                packed = b64decode(wire[key + "_zlib"], validate=True)
+                assert key not in wire and len(packed) + 128 < len(tail), key
+                assert zlib.decompress(packed) == tail, key
+            else:
+                assert key + "_zlib" not in wire, key
+                assert wire[key] == b64encode(tail).decode("ascii"), key
+            assert wire[key + "_sha256"] == hashlib.sha256(tail).hexdigest(), key
             assert getattr(logs, key) == tail, key
             dropped = key + "_dropped"
             assert wire[dropped] == status[dropped] == len(full) - len(tail), status
@@ -153,6 +160,8 @@ with tempfile.TemporaryDirectory() as tmp:
 check("ssh", 5, code=255)
 check("codex", 0)
 check("codex", 4097)
+check("ssh", 8191)
+check("codex", 8192)
 check("ssh", 5, mode="corrupt")
 check("codex", 5, mode="disconnect")
 check("ssh", 5, mode="truncated")
