@@ -139,7 +139,7 @@ void borrowed_stdin(const char* self) {
     sf::Capture r;
     {
         // The pump checks embedded NULs and reads through EOF, including any stray suffix.
-        const auto framed = "<" + payload('I') + payload('I') + ">";
+        const auto framed = std::string{"<"} + payload('I') + payload('I') + ">";
         r = sf::execute(p, std::string_view(framed).substr(1, framed.size() - 2));
     }
     check(r.code == 0, "borrowed binary stdin range");
@@ -235,8 +235,8 @@ void idle_waits(const fs::path& dir, const char* self) {
         return result;
     };
 
-    // Stage outside the watched directory so only the move into it can wake
-    // the parent. The child keeps both pipes open and silent while marked.
+    // First wake on an unrelated file. The watcher must still notice the
+    // marker moved into place while the child keeps both pipes silent.
     const auto staged = dir / "staged";
     std::ofstream{staged} << "cancel";
     p.timeout = 8;
@@ -301,6 +301,8 @@ void stop(const fs::path& dir, bool cancel) {
 int main(int argc, char** argv) try {
 #ifdef __linux__
     if (argc == 4 && std::string(argv[1]) == "idle-rename") {
+        ::usleep(150000);
+        std::ofstream{fs::path(argv[3]).parent_path() / "unrelated"} << "not cancelled";
         ::usleep(150000);
         fs::rename(argv[2], argv[3]);
         // Withdraw before the one-second fallback can mask a missed wakeup.

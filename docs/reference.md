@@ -111,7 +111,7 @@ If other agents share an account, add `--wait-slot 30` to `run`, `submit` or a b
 
 Starting with v0.3.14, workers using the same local account registry and alias get the slot in the order they join the queue. A new command with no wait budget returns `blocked` if someone is already waiting. Older clients and other aliases don’t participate in that order. A cancelled, expired or crashed worker loses its place.
 
-On Linux, the first waiter can recheck the lock as soon as the holder closes it. If the notification never arrives, the waiter still checks on a timer. StratoPass checks quota once it holds the lock. It never switches accounts or retries a dispatch.
+On Linux, the first job in line can recheck the lock as soon as the holder closes it. Jobs farther back can also wake when an earlier job leaves the queue. Each job checks its place again before it can run. A timer covers missed notifications. StratoPass checks quota once it holds the lock. It never switches accounts or retries a dispatch.
 
 You can cancel a queued job by ID. Each job waiting on an account lock occupies one batch worker. Use `stratopass batch FILE --one-per-account` to keep rows in the same batch from competing for that lock.
 
@@ -150,11 +150,13 @@ stratopass wait "$job"
 stratopass stats --json
 ```
 
+To keep build logs out of your agent’s context, use `stratopass run --account build --brief -- make test`. It waits for the job and prints the job ID, state and exit code on one line. The exit code and log capture work as usual. To inspect a failure, use `stratopass result JOB_ID --tail 4096`.
+
 `submit` leaves a local worker running. Keep the machine online. `wait` replays output after the worker finishes. `logs` prints the output saved so far. `result` replays it with the program exit code. Use `cancel` to request cancellation. A provider may keep working after local cancellation.
 
 If the CLI cannot write a job ID or result to stdout after starting `submit` or `run`, check stderr for `stratopass status JOB_ID --json`. If you lost both streams, use `stratopass list --limit 10 --json` to identify the original job. Confirm its identity before using `wait` or `result`. Do not resubmit because output was lost.
 
-Use `status JOB_ID --brief`, `wait JOB_ID --brief` or `result JOB_ID --brief` to skip log replay. Each prints a tab-separated line with the state and exit code (`-` if unavailable). If either stream lost bytes during capture, two more columns give the stdout and stderr byte counts omitted. A valid status query returns 0. Wait and result return the program exit, 130 for cancellation or 125 if unconfirmed. Use `--json`, `--tail` and `--require-complete` separately from `--brief`.
+Use `status JOB_ID --brief`, `wait JOB_ID --brief` or `result JOB_ID --brief` to skip log replay. Each prints a tab-separated line with the state and exit code (`-` if unavailable). `run --brief` adds the job ID at the start. If capture dropped bytes, all four commands append the omitted byte counts for stdout and stderr. A valid status query returns 0. Wait and result return the program exit, 130 for cancellation or 125 if unconfirmed. For status and replay commands, use `--json`, `--tail` and `--require-complete` separately from `--brief`.
 
 Use `status ID ... --brief` or `wait ID ... --brief` to query 1 to 256 distinct jobs in one invocation. Each job produces the same line as a single lookup, in argument order. `status` returns 0 for a valid query. `wait` waits for all workers and returns the first nonzero job status in argument order, or 0 if all succeeded. An invalid ID, duplicate ID or unreadable record fails the query with exit 125 and no rows.
 
