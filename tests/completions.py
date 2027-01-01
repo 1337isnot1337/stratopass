@@ -61,8 +61,13 @@ with tempfile.TemporaryDirectory() as tmp:
             check(shell, action + " --account edge --wait-slot ", (), {"--stdin", "--python", "--wait-slot"})
             check(shell, action + " --stdin ", {"-", "sample.bin"})
             check(shell, action + " --stdin - --python ", {"sample.bin"}, {"-"})
-        check(shell, "batch sample.bin --", {"--check", "--json", "--dry-run", "--jobs"})
-        check(shell, "batch sample.bin --check --", {"--jobs"}, {"--check", "--json", "--dry-run"})
+        check(shell, "batch sample.bin --", {"--check", "--json", "--dry-run", "--jobs", "--one-per-account"})
+        check(shell, "batch sample.bin --check --", {"--jobs", "--one-per-account"},
+              {"--check", "--json", "--dry-run"})
+        check(shell, "batch sample.bin --jobs 2 --one-per-account --", {"--check", "--json", "--dry-run"},
+              {"--jobs", "--one-per-account"})
+        check(shell, "batch sample.bin --one-per-account --check --", {"--jobs"},
+              {"--one-per-account", "--json", "--dry-run", "--check"})
         check(shell, "batch sample.bin --json --", {"--dry-run"}, {"--check"})
         check(shell, "batch sample.bin --jobs 1 --", {"--check"}, {"--jobs"})
         for action in ("status", "wait", "result"):
