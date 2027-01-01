@@ -125,6 +125,24 @@ The [v0.3.14 release check](https://github.com/1337isnot1337/stratopass/actions/
 
 Run [slot_order.py](https://github.com/1337isnot1337/stratopass/blob/v0.3.14/benchmarks/slot_order.py) with the v0.3.12 and v0.3.14 binaries in that order. The check measures which jobs start first when workers share a local registry and alias. It makes no network requests.
 
+### Waiting for an account or a Gemini result
+
+StratoPass v0.3.16 can wake up when a busy Linux account becomes available or when Gemini reports that it’s idle. It still checks the account lock, quota and job receipt. Timed checks cover missed notifications.
+
+| Delay on Linux | v0.3.15 | v0.3.16 |
+| --- | ---: | ---: |
+| Account released to result, CI | 129 ms | 4 ms |
+| Account released to result, laptop | 128 ms | 7 ms |
+| Gemini reply ready to result, CI | 2,014 ms | 263 ms |
+| Gemini reply ready to result, laptop | 2,017 ms | 267 ms |
+
+To reproduce the [CI measurements](https://github.com/1337isnot1337/stratopass/actions/runs/53097587413/job/164424556410), pass the v0.3.15 and v0.3.16 binaries in that order to each script.
+
+- [slot_handoff.py](https://github.com/1337isnot1337/stratopass/blob/v0.3.16/benchmarks/slot_handoff.py) releases the account at five points in a 250 ms wait and reports the median. It simulates the quota check and SSH command.
+- [terminal_cost.py](https://github.com/1337isnot1337/stratopass/blob/v0.3.16/benchmarks/terminal_cost.py) with `--wake` makes a simulated reply available just as a two-second wait begins. This case shows the effect of catching a reply early in that interval.
+
+In one live run per version, a test hook spotted the job’s reply in the terminal 1,793 ms before v0.3.15 read it and 89 ms before v0.3.16 read it. Both runs returned the expected 400 bytes from each stream, omitted byte counts and exit code 23. The hook adds overhead. These timings measure collection delay only.
+
 ### Gemini title updates
 
 The Gemini CLI runs a shell command each time it updates the terminal title. StratoPass reads that title to check which session is active and whether the user has input queued. Starting with v0.3.15, StratoPass handles these updates itself. Python 3 runs on the VM.
