@@ -30,6 +30,13 @@ std::string provider_name(const json &value) {
 const char *cli_reason(const std::string &provider, std::string_view state, const json &message) {
     const auto *text = message.get_ptr<const std::string *>();
     if (!text) return nullptr;
+    if (state == "blocked" && (provider == "gemini" || provider == "raft")) {
+        // Include the provider-specific messages stored by earlier releases.
+        if (*text == terminal_size_error ||
+            (provider == "gemini" && *text == "Gemini command too large. Use a smaller script") ||
+            (provider == "raft" && *text == "Encoded Raft command must be under 128 KiB"))
+            return "command_too_large";
+    }
     if (provider == "gemini" && state == "unknown") {
         if (*text == "Gemini terminal input was not confirmed. Check the remote session before retrying")
             return "terminal_input_unconfirmed";
@@ -388,6 +395,10 @@ int health(ScanMatchingJobs scan, const Args &args) {
             hint += name;
         }
         hint += " only, use stratopass collect ID FILE.";
+    }
+    if (cli_counts.contains("command_too_large")) {
+        if (!hint.empty()) hint += ' ';
+        hint += terminal_size_error;
     }
     if (possible_launch_error) {
         if (!hint.empty()) hint += ' ';

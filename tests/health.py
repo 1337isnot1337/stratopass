@@ -729,3 +729,28 @@ with tempfile.TemporaryDirectory() as tmp:
     plain = health(*opts)
     assert plain.count("local_client_signal=") == 2 and "local_client_signal=9" in plain
     check_brief(signals, *opts, "--brief")
+
+    # Existing histories keep the diagnostics written by older releases.
+    gemini_message = "Gemini command too large. Use a smaller script"
+    raft_message = "Encoded Raft command must be under 128 KiB"
+    size_message = "Encoded command must be under 128 KiB. Split the input or use SSH."
+    for i, (provider, state, message) in enumerate((
+        ("gemini", "blocked", gemini_message),
+        ("raft", "blocked", raft_message),
+        ("gemini", "blocked", size_message),
+        ("raft", "blocked", size_message),
+        ("gemini", "blocked", raft_message),
+        ("raft", "blocked", gemini_message),
+        ("ssh", "blocked", size_message),
+        ("gemini", "unknown", size_message),
+        ("raft", "blocked", size_message + " canary"),
+        ("gemini", "blocked", ["canary"]),
+    ), 61):
+        record(i, state, 3, provider=provider, account="sizes", message=message, exit=None)
+    sizes = json.loads(health("--account", "sizes", "--json"))
+    assert sizes["reason_counts"]["command_too_large"] == 4
+    matched = {int(row["id"], 16) for row in sizes["recent_failures"]
+               if row.get("reason") == "command_too_large"}
+    assert matched == {61, 62, 63, 64}
+    assert sizes["hint"].count(size_message) == 1 and "canary" not in json.dumps(sizes)
+    check_brief(sizes, "--account", "sizes", "--brief")
