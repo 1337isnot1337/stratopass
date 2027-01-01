@@ -281,6 +281,16 @@ std::string remote_command(const Job& j) {
         command = prefix;
         command += b64_encode(source);
         command += suffix;
+    } else if (j.provider == "gemini" && j.id.size() == 16 && j.id.find_first_not_of(hex) == j.id.npos) {
+        // A clipped command echo can start with an unmatched bracket. Keep the
+        // complete job ID unique to the reply so the echo cannot look like an
+        // earlier claim. Python joins adjacent string literals. Four escaped
+        // quotes take the same space as the two hexadecimal escapes.
+        const auto literal = "\\x22" + j.id + "\\x22";
+        const auto pos = command.rfind(literal);
+        if (pos != command.npos)
+            command.replace(pos, literal.size(), "\\\"" + j.id.substr(0, 8) +
+                                                 "\\\"\\\"" + j.id.substr(8) + "\\\"");
     }
     return command;
 }

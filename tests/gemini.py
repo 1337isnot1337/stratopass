@@ -159,6 +159,14 @@ elif args[:3] == ["capture-pane", "-p", "-J"]:
                 print(text, end="")
             print("private-terminal-canary", file=sys.stderr)
             sys.exit(2 if mode == "read-error" else 1)
+        if mode == "clipped-echo":
+            # The first visible row can start halfway through an expression
+            # above the result. Use the actual submitted wrapper as the echo.
+            wire = (root / "buffer").read_text()
+            cut = wire.rindex("]", 0, wire.index("r=dict(job="))
+            print(wire[cut:])
+            print(text, end="")
+            sys.exit()
         if mode == "visible-conflict":
             # Two top-level claims remain ambiguous even if just one uses compact JSON.
             if index > len(screens):
@@ -643,6 +651,7 @@ check("scrollback-conflict", [remote, bash, collapsed, collapsed], submit, redra
 check("receipt-output", [remote, bash, collapsed], submit, 17)
 check("scrollback-history-only", [remote, bash, collapsed, collapsed], submit)
 check("scrollback-nested", [remote, bash, collapsed, collapsed], submit, 17)
+check("clipped-echo", [remote, bash, collapsed], submit, 23)
 check("visible-conflict", [remote, bash, collapsed], submit)
 
 # Keep the idle pane available past the UUID grace period, before fake tmux disconnects.
