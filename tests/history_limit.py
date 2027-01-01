@@ -98,3 +98,65 @@ with tempfile.TemporaryDirectory() as tmp:
         assert result.returncode == 0, result.stderr
         payload = json.dumps(expected[:limit], ensure_ascii=False, sort_keys=True, separators=(",", ":"))
         assert result.stdout == payload.encode() + b"\n", args
+
+    # The registry may have changed or disappeared. Match the exact saved
+    # account first, then select the newest matching jobs in their current state.
+    def save(n, account, status, code, time, **extra):
+        directory = jobs / f"{n:016x}"
+        directory.mkdir(mode=0o777 if os.name == "nt" else 0o700)
+        row = dict(id=directory.name, provider="gemini", state=status, exit=code, account=account,
+                   created_ms=time, remote_id=remote_id, message="history-canary", **extra)
+        (directory / "meta.json").write_bytes(json.dumps(row).encode())
+        return row
+
+    older = save(201, "build", "unknown", None, 201)
+    newer = save(202, "build", "unknown", None, 201)
+    fail = save(203, "build", "failed", 23, 202, stdout_dropped=32, stderr_dropped=0)
+    save(204, "build-east", "unknown", None, 204)
+    save(205, "Build", "unknown", None, 205)
+    result = listing("--limit", "1", "--state", "unknown", "--json", "--account", "build")
+    assert result.returncode == 0 and json.loads(result.stdout) == [newer], result
+    assert json.loads(listing("--account", "build", "--json").stdout) == [fail, newer, older]
+    assert listing("--account", "absent", "--brief").stdout == b""
+    assert listing("--account", "absent", "--json").stdout == b"[]\n"
+    assert listing("--state", "unknown", "--account", "build", "--limit", "1").stdout == (
+        f"{newer['id']}\tgemini\tunknown\tnull\t{remote_id}\n".encode())
+    lines = [f"{fail['id']}\tfailed\t23\t32\t0\n",
+             f"{newer['id']}\tunknown\t-\n", f"{older['id']}\tunknown\t-\n"]
+    for limit in (None, 1, 2, 3):
+        options = ("--limit", str(limit)) if limit else ()
+        p = listing("--brief", "--account", "build", *options)
+        assert p.returncode == 0 and not p.stderr and p.stdout == "".join(lines[:limit]).encode()
+    args = ("--state", "failed", "--brief")
+    assert listing(*args, "--limit", "1").stdout == lines[0].encode()
+    for flags in (("--brief", "--json"), ("--account",), ("--state",), ("--account", "../bad"),
+                  ("--account", "build", "--account", "other"), ("--state", "err"),
+                  ("--state", "queued", "--state", "unknown"), ("--brief", "--brief"),
+                  ("--limit", "2", "--limit", "1")):
+        p = listing(*flags)
+        assert p.returncode == 125 and not p.stdout and p.stderr, flags
+
+    # Legacy jobs can omit a null exit. Don't let a listing of a
+    # different state remove a completed job's pending staging files.
+    legacy = save(207, "archive", "unknown", None, 206)
+    del legacy["exit"]
+    (jobs / legacy["id"] / "meta.json").write_text(json.dumps(legacy), encoding="utf-8")
+    assert listing("--account", "archive", "--brief").stdout == f"{legacy['id']}\tunknown\t-\n".encode()
+    pending = save(208, "archive", "done", 0, 209, input_cleanup_pending=True)
+    staged = jobs / pending["id"] / "stdin"
+    staged.write_bytes(b"never read")
+    archived = listing("--state", "unknown", "--account", "archive", "--json")
+    assert json.loads(archived.stdout) == [legacy] and staged.exists()
+
+    # A dead worker becomes unconfirmed when inspected. A filter for a
+    # different account must leave the worker and its staged input untouched.
+    vanished = save(206, "elsewhere", "submitting", None, 210)
+    folder = jobs / vanished["id"]
+    (folder / "worker.lock").touch()
+    (folder / "stdin").write_bytes(b"history-canary")
+    original = (folder / "meta.json").read_bytes()
+    assert json.loads(listing("--account", "build", "--json").stdout) == [fail, newer, older]
+    assert (folder / "meta.json").read_bytes() == original and (folder / "stdin").exists()
+    result = listing("--account", "elsewhere", "--state", "unknown", "--brief")
+    assert result.returncode == 0 and result.stdout == f"{vanished['id']}\tunknown\t-\n".encode(), result
+    assert json.loads(listing("--account", "elsewhere", "--state", "submitting", "--json").stdout) == []

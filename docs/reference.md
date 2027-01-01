@@ -213,6 +213,7 @@ For jobs with a positive `--wait-slot`, `status ID --json` reports `slot_wait_ms
 stratopass health --brief
 stratopass health --since 86400 --json
 stratopass list --limit 10 --json
+stratopass list --account build --state unknown --limit 10 --brief
 stratopass prune --older-than 604800
 ```
 
@@ -252,11 +253,17 @@ When a saved message gives no more detail, health uses `submission_unconfirmed` 
 
 For Codex agent jobs, `health --json` groups reported token counts by alias under `account_codex_usage`. Each field shows the total and mean across measured jobs, plus counts of jobs with a reading (`known`) and without one (`unknown`). This includes program failures and unconfirmed executions. Missing, all-zero or inconsistent readings count as unknown. Fields without any measurements are omitted. Overflow sets both values to null and adds `overflow`. These are recorded turns only. Billing may include other activity.
 
-`list` shows the newest jobs first. If jobs share a creation time, the higher job ID comes first. `--limit` uses the same order and keeps only the requested records in memory. It still checks every local job. Pruning previews how many bytes old successful logs occupy. Add `--apply` to remove those output files. Metadata, failures and unconfirmed jobs remain. A pruned job keeps its original exit in JSON and reports unavailable output on text replay.
+`list` shows the newest jobs first. Filter by the exact recorded account name with `--account NAME`, even if you’ve removed the alias. Use `--state` to select one of `queued`, `submitting`, `running`, `awaiting_receipt`, `done`, `failed`, `blocked`, `cancelled` or `unknown`. StratoPass checks for abandoned workers on matching accounts before it filters by state.
+
+`--limit N` keeps the newest N matches in memory. Ties go to the higher job ID. The CLI still reads local metadata to find the matches. `--brief` prints the local job ID, state and exit code (`-` if unconfirmed). If output was truncated, the last two columns show bytes dropped from stdout and stderr. Use `--json` for complete records.
+
+Pruning previews how many bytes old successful logs occupy. Add `--apply` to remove those output files. Metadata, failures and unconfirmed jobs remain. A pruned job keeps its original exit in JSON and reports unavailable output on text replay.
 
 ## Output, files and privacy
 
 SSH and local jobs spool full output by default, even when `run` or `submit` includes `--tail`. With SSH or Codex SSH, add `--capture N` to retain the last 0 to 1,048,576 bytes of each stream on the VM before transfer. Earlier bytes are discarded. This option uses Python 3 on the VM and cannot be combined with `--tail`. Other remote adapters already use a Python 3 wrapper. Codex agent requests require UTF-8 arguments and scripts and show them as quoted text for inspection. Repetitive inputs may cost more tokens. Other Python adapters use zlib for long arguments and scripts when it saves space. Use `status JOB_ID --json` to check `stdout_dropped` and `stderr_dropped` before relying on complete logs. The default per-stream tail is 512 bytes for agent requests and 4,096 for other receipts. `--tail 0` keeps the status and byte counts.
+
+StratoPass stores the dropped-byte counts with the exit code in the job record. If you read the old `receipt.json` file in a job directory, switch to `stratopass status JOB_ID --json`. Existing jobs stay intact. You can still pass a saved reply to `stratopass collect`.
 
 Receipts carry the job ID, exit status, Base64 output and dropped-byte counts. Codex agent and Claude jobs use one SHA-256 digest for all six values, including the exit status and counts. The fields `job`, `exit`, `o`, `od`, `e` and `ed` represent the ID, exit, stdout, bytes dropped from stdout, stderr and bytes dropped from stderr. The digest in `h` is standard padded Base64 of SHA-256 over those ASCII values in that order, separated by LF with no final separator. Numbers use decimal notation. Older receipts with a separate SHA-256 for each retained stream remain valid. Other providers use that original format.
 

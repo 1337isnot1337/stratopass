@@ -169,10 +169,12 @@ def sample(binary, version, data, noise, events, tool_bytes=0, build_log=False):
             raise ValueError("incorrect usage")
         files = [job / name for name in ("stdout", "stderr", "receipt.json")]
         if unknown:
-            if any(path.exists() for path in files):
+            if any(path.exists() for path in files) or "stdout_dropped" in meta or "stderr_dropped" in meta:
                 raise ValueError("unconfirmed output published")
         elif (files[0].read_bytes() != sha256(data).digest() or files[1].read_bytes() != b"job\0\xff\n"
-              or json.loads(files[2].read_bytes()) != {"stdout_dropped": 0, "stderr_dropped": 0}):
+              or meta["stdout_dropped"] != 0 or meta["stderr_dropped"] != 0
+              or (files[2].exists() and json.loads(files[2].read_bytes()) !=
+                  {"stdout_dropped": 0, "stderr_dropped": 0})):
             raise ValueError("incorrect receipt")
         if any(b"mock-private" in p.read_bytes() for p in state.rglob("*") if p.is_file()):
             raise ValueError("diagnostic leaked")

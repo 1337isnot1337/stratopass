@@ -211,11 +211,10 @@ exit 37
     if (receipt.size() != 7 || !receipt.contains("h"))
         throw std::runtime_error("Claude packet did not emit a compact receipt");
     const auto outcome = sf::import_receipt(j, result.out);
-    const auto counts = sf::json::parse(sf::read_file(j.dir / "receipt.json", 128));
     if (outcome.state != "failed" || outcome.code != 37 ||
         sf::read_file(j.dir / "stdout", 4) != std::string("\0\xffok", 4) ||
         sf::read_file(j.dir / "stderr", 4) != "err\n" ||
-        counts != sf::json{{"stdout_dropped", 4}, {"stderr_dropped", 6}})
+        !outcome.dropped || outcome.dropped->out != 4 || outcome.dropped->err != 6)
         throw std::runtime_error("Claude compact receipt changed the result");
 
     // Only the wrapper gets input. Empty stdout must stay distinct from truncated stderr.

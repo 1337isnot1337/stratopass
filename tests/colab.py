@@ -119,21 +119,18 @@ if sys.stdin.buffer.read() != b"private-colab-input\r\n\0" + bytes(range(256)) *
             assert job["mode"] == "direct" and "usage" not in job
             assert (result.stdout, result.stderr) == (b"OUT\0", b"\xffERR")
             assert (job["stdout_dropped"], job["stderr_dropped"]) == (3, 5)
-        metadata = job_dir / "receipt.json"
+        assert not (job_dir / "receipt.json").exists()
         out, err = job_dir / "stdout", job_dir / "stderr"
         if state == "unknown":
             assert result.returncode != 0, result
-            assert not metadata.exists()
+            assert "stdout_dropped" not in job and "stderr_dropped" not in job
             assert not any(p.read_bytes() for p in (out, err) if p.exists())
             return
         assert result.returncode == code, (mode, result)
         timed_out = mode == "timeout"
         assert out.read_bytes() == (b"" if timed_out else b"OUT\0")
         assert err.read_bytes() == (b"" if timed_out else b"\xffERR")
-        assert json.loads(metadata.read_text()) == {
-            "stdout_dropped": 0 if timed_out else 3,
-            "stderr_dropped": 0 if timed_out else 5,
-        }
+        assert (job["stdout_dropped"], job["stderr_dropped"]) == ((0, 0) if timed_out else (3, 5))
 
 
 check("corrupt", "unknown")

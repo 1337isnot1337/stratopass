@@ -32,12 +32,16 @@ def interrupted_collection(job, initial, cli, collect):
     assert json.loads(meta.read_bytes()) == conflict
     meta.write_text(json.dumps(initial))
 
-    # Fail the third replacement, after both streams have been written.
-    blocker = job / "receipt.json"
+    # Fail the second replacement, after the first stream has been written.
+    blocker = job / "stderr"
     blocker.mkdir()
     failed = collect(candidate, 125)
     assert not failed.stdout and b"Unable to store receipt files" in failed.stderr, failed
     blocker.rmdir()
+    assert (job / "stdout").read_bytes() == b"lost"
+    # Also model a crash after both files, before publishing the result.
+    blocker.write_bytes(b"old")
+    (job / "receipt.json").write_bytes(b"stale counts from an interrupted older collector")
     assert json.loads(cli("status", "--json").stdout) == initial
     logs = cli("logs")
     assert (logs.stdout, logs.stderr) == (b"", b""), logs
@@ -149,6 +153,11 @@ def check(provider, state, code, *, stdin, compact=False):
         assert accepted["stdout_dropped"] == 3
         assert accepted["stderr_dropped"] == (valid["ed"] if compact else 0)
         assert "message" not in accepted
+        legacy = job / "receipt.json"
+        if compact and state == "submitting":
+            assert legacy.read_bytes() == b"stale counts from an interrupted older collector"
+        else:
+            assert not legacy.exists()
 
         def check_result():
             assert json.loads(cli("status", "--json").stdout) == accepted

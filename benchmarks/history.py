@@ -12,6 +12,8 @@ text listings against a baseline that retains diagnostics and buffers JSON
 listing format with 4 KiB diagnostics on every job. Use --remote with
 v0.3.18 to compare both formats on small jobs with account and timing fields.
 The --remote fixture is offline and requires a 2 MiB drop in each format.
+Use --filter with v0.3.21 for ten unconfirmed jobs on one of ten accounts.
+Its baseline has the exact cutoff in advance. External filtering is untimed.
 """
 
 import argparse
@@ -34,7 +36,7 @@ class HistoryError(Exception):
     """Benchmark checks whose messages are safe to display."""
 
 
-def seed(root, large=False, remote=False):
+def seed(root, large=False, remote=False, filtered=False):
     jobs = root / "jobs"
     jobs.mkdir(mode=0o700)
     records = []
@@ -52,6 +54,11 @@ def seed(root, large=False, remote=False):
                        wait_slot=30, slot_wait_ms=i % 2, tail=44500,
                        stdout_dropped=0, stderr_dropped=0,
                        remote_id="1638d27f-21fe-49b3-89ce-ec8fa85aed61")
+        if filtered:
+            row["account"] = f"build-{i % 10}"
+            if i % 41 == 0:
+                row.update(state="unknown", exit=None)
+                del row["stdout_dropped"], row["stderr_dropped"]
         (directory / "meta.json").write_text(json.dumps(row), encoding="utf-8")
         records.append(row)
     return sorted(records, key=lambda row: row["created_ms"], reverse=True)
@@ -116,7 +123,40 @@ def summarize(samples, include_median_peak=False):
     return result
 
 
-def compare(baseline, candidate, large=False, remote=False):
+def compare_filter(baseline, candidate):
+    # In the baseline even an agent that knows the exact cutoff has to
+    # request every newer record to find the oldest of the ten matches.
+    with tempfile.TemporaryDirectory() as tmp:
+        env = {"HOME": tmp, "STRATO_STATE": tmp, "PATH": os.defpath}
+        history = seed(Path(tmp), remote=True, filtered=True)
+        matches = [r for r in history if r["account"] == "build-3" and r["state"] == "unknown"]
+        selected = matches[:LIMIT]
+        cutoff = history.index(selected[-1]) + 1
+        assert len(matches) > LIMIT and cutoff > LIMIT
+        flags = ["list", "--state", "unknown", "--account", "build-3", "--limit", str(LIMIT)]
+        compact = "".join(row["id"] + "\tunknown\t-\n" for row in selected).encode("ascii")
+        cases = [
+            ("baseline", [baseline, "list", "--limit", str(cutoff), "--json"], listing(history[:cutoff])),
+            ("filtered", [candidate, *flags, "--json"], listing(selected)),
+            ("brief", [candidate, *flags, "--brief"], compact),
+        ]
+        samples = {name: [] for name, _, _ in cases}
+        for trial in range(SAMPLES + 1):
+            for name, args, expected in cases[trial:] + cases[:trial]:
+                result = measure(args, env, expected)
+                if trial:
+                    samples[name].append(result)
+    report = {name: summarize(runs, True) for name, runs in samples.items()}
+    passed = (report["brief"]["output_bytes"] < report["filtered"]["output_bytes"] and
+              report["filtered"]["output_bytes"] * 100 < report["baseline"]["output_bytes"])
+    report.update(jobs=JOBS, accounts=10, matches=len(matches), cutoff=cutoff, limit=LIMIT,
+                  samples=SAMPLES, passed=passed)
+    return report
+
+
+def compare(baseline, candidate, large=False, remote=False, filtered=False):
+    if filtered:
+        return compare_filter(baseline, candidate)
     with tempfile.TemporaryDirectory() as tmp:
         env = {"HOME": tmp, "STRATO_STATE": tmp, "PATH": os.defpath}
         history = seed(Path(tmp), large, remote)
@@ -169,7 +209,7 @@ def compare(baseline, candidate, large=False, remote=False):
 class BenchmarkParser(argparse.ArgumentParser):
     def error(self, message):
         # argparse normally echoes unexpected arguments, including private paths.
-        self.exit(2, "Expected history.py BASELINE CANDIDATE [--large | --remote]\n")
+        self.exit(2, "Expected history.py BASELINE CANDIDATE [--large | --remote | --filter]\n")
 
 
 if __name__ == "__main__":
@@ -179,10 +219,11 @@ if __name__ == "__main__":
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument("--large", action="store_true", help="check full-list memory with 4 KiB diagnostics")
     modes.add_argument("--remote", action="store_true", help="use offline records with account and timing fields")
+    modes.add_argument("--filter", action="store_true", help="find recent jobs by account and state")
     args = parser.parse_args()
     try:
         report = compare(str(args.baseline.resolve(strict=True)), str(args.candidate.resolve(strict=True)),
-                         large=args.large, remote=args.remote)
+                         large=args.large, remote=args.remote, filtered=args.filter)
         print(json.dumps(report, separators=(",", ":")))
     except KeyboardInterrupt:
         raise SystemExit(130) from None

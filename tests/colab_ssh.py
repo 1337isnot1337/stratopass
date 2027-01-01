@@ -95,10 +95,12 @@ sys.exit(255)
         assert job["state"] == state and job.get("exit") == code, (mode, result, job)
         if code is None:
             assert result.returncode and not list(store.rglob("receipt.json")), mode
+            assert "stdout_dropped" not in job and "stderr_dropped" not in job
             return
         assert result.returncode == code, (mode, result)
-        [receipt] = store.rglob("receipt.json")
-        out, err = receipt.with_name("stdout"), receipt.with_name("stderr")
+        [out] = store.rglob("stdout")
+        err = out.with_name("stderr")
+        assert not out.with_name("receipt.json").exists()
         if mode == "binary-stdin":
             assert job["mode"] == "direct" and "usage" not in job
             assert result.stdout == out.read_bytes() == data[248:256]
@@ -110,7 +112,7 @@ sys.exit(255)
             assert out.read_bytes() == b"$HOME *" and not err.read_bytes()
         else:
             assert out.read_bytes() == b"1234567\x00" and err.read_bytes() == b"err\xff"
-            assert json.loads(receipt.read_text())["stdout_dropped"] == 3
+            assert job["stdout_dropped"] == 3
 
 
 check("unnamed")

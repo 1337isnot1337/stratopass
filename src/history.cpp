@@ -35,7 +35,7 @@ std::string job_summary(const json &row) {
     return line;
 }
 
-void write_history(ScanJobs scan, bool as_json, std::ostream &out) {
+void write_history(const ScanJobs &scan, bool as_json, std::ostream &out, HistoryText render) {
     struct Line {
         std::uint64_t time;
         std::string id, text;
@@ -44,7 +44,7 @@ void write_history(ScanJobs scan, bool as_json, std::ostream &out) {
     // field allocation alive, and rereading by ID could pick up newer data.
     std::vector<Line> lines;
     scan([&](json row) {
-        auto text = as_json ? row.dump() : job_summary(row);
+        auto text = as_json ? row.dump() : render(row);
         text.shrink_to_fit();
         lines.push_back({created(row), std::move(row.at("id").get_ref<std::string &>()), std::move(text)});
     });
@@ -61,7 +61,7 @@ void write_history(ScanJobs scan, bool as_json, std::ostream &out) {
     if (as_json) out << "]\n";
 }
 
-json latest(ScanJobs scan, size_t limit, void (*project)(json &)) {
+json latest(const ScanJobs &scan, size_t limit, void (*project)(json &)) {
     json rows = json::array();
     if (!limit) return rows;
     auto &heap = rows.get_ref<json::array_t &>();

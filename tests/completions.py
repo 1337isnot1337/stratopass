@@ -60,6 +60,11 @@ with tempfile.TemporaryDirectory() as tmp:
         check(shell, "completion ", {"bash", "fish"})
         check(shell, "completion fish ", (), {"bash", "fish"})
         check(shell, "accounts --", {"--ready", "--brief", "--json"})
+        check(shell, "list --", {"--account", "--limit", "--state", "--brief", "--json"})
+        check(shell, "list --state ", {"queued", "unknown", "awaiting_receipt", "failed"}, {"--json"})
+        check(shell, "list --account lab --brief --", {"--state", "--limit"},
+              {"--account", "--json", "--brief"})
+        check(shell, "list --state unknown --json --", {"--limit", "--account"}, {"--state", "--brief"})
         check(shell, "health --", {"--account", "--since", "--brief", "--json"})
         check(shell, "health --account lab --", {"--since", "--brief", "--json"}, {"--account"})
         for action in ("run", "submit"):

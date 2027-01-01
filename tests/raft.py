@@ -84,11 +84,14 @@ def check(mode, state, *, target=box, code=0):
         assert runs.read_text().splitlines() == ["yes"], mode
         if state == "unknown":
             assert result.returncode != 0 and not list(store.rglob("receipt.json")), result
+            assert "stdout_dropped" not in job and "stderr_dropped" not in job
             return
         assert result.returncode == code, result
-        [receipt] = store.rglob("receipt.json")
-        assert receipt.with_name("stdout").read_bytes() == b"\0".join(map(os.fsencode, args))
-        assert receipt.with_name("stderr").read_bytes() == b"err\0\n"
+        [out] = store.rglob("stdout")
+        assert job["stdout_dropped"] == job["stderr_dropped"] == 0
+        assert not out.with_name("receipt.json").exists()
+        assert out.read_bytes() == b"\0".join(map(os.fsencode, args))
+        assert out.with_name("stderr").read_bytes() == b"err\0\n"
 
 
 for target in ("build", box[:-1], box.upper(), "-" + box):

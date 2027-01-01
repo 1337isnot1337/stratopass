@@ -53,7 +53,7 @@ const std::map<std::string, Provider> providers{{"ssh", {"ssh", "direct", true, 
                                                 {"claude", {"claude", "agent", false, run_claude}},
                                                 {"local", {"", "local", false, run_local}}};
 
-constexpr auto usage = R"(StratoPass 0.3.21  |  Run programs on cloud workspaces in your subscription
+constexpr auto usage = R"(StratoPass 0.3.22  |  Run programs on cloud workspaces in your subscription
 
   stratopass run     [options] -- PROGRAM [ARG ...]
   stratopass submit  [options] -- PROGRAM [ARG ...]
@@ -69,7 +69,7 @@ constexpr auto usage = R"(StratoPass 0.3.21  |  Run programs on cloud workspaces
   stratopass push|pull (-w SSH_ALIAS | --account NAME) SOURCE DEST
   stratopass doctor|stats [--json]
   stratopass completion bash|fish        print the shell completion script
-  stratopass list [--limit N] [--json]
+  stratopass list [--account NAME] [--state STATE] [--limit N] [--brief|--json]
   stratopass accounts [--brief|--ready|--json]
   stratopass accounts add NAME --provider NAME [-w WORKSPACE] [--bin PATH]
                         [--env ID] [--launcher-dir DIR]
@@ -417,10 +417,11 @@ Request parse(const Args &args, json *preflight = nullptr, Script body = {},
         throw Error("expected -- PROGRAM [ARG ...], --script FILE or --python FILE");
     if (!files.empty()) {
         j.files = files.size();
-        j.stdin_body = file_input(files, stdin_limit, [&](const std::string &path) -> Script {
+        const auto load = [&](const std::string &path) -> Script {
             if (cache) return cache->input(path, preflight != nullptr, true);
             return std::make_shared<const std::string>(read_relative_file(path, stdin_limit));
-        });
+        };
+        j.stdin_body = file_input(files, stdin_limit, r.dry || preflight, load);
     } else if (input != options.end()) {
         const auto &path = input->second;
         if (cache)
@@ -554,10 +555,10 @@ void finish(const fs::path &dir, json &m, const Outcome &o) {
             }
         }
     }
-    if (o.code && m.at("provider") != "local" && fs::exists(dir / "receipt.json")) {
-        auto counts = json::parse(read_file(dir / "receipt.json", 4096));
-        for (const auto *field : {"stdout_dropped", "stderr_dropped"})
-            if (counts.at(field).is_number_unsigned()) m[field] = counts.at(field);
+    // Publish the counts and exit together, after both stream files are complete.
+    if (o.dropped) {
+        m["stdout_dropped"] = o.dropped->out;
+        m["stderr_dropped"] = o.dropped->err;
     }
     persist(dir, m);
 }
@@ -600,12 +601,14 @@ json inspect(const fs::path &dir, std::string &input, [[maybe_unused]] bool wait
     return m;
 }
 
+template<bool compact>
 void keep_summary_fields(json &row) {
     // Keep just the sort key and displayed fields while accumulating rows.
     for (auto it = row.begin(); it != row.end();) {
         const auto &key = it.key();
         if (key == "created_ms" || key == "id" || key == "state" || key == "provider" ||
-            key == "exit" || key == "remote_id")
+            key == "exit" || (compact ? key == "stdout_dropped" || key == "stderr_dropped"
+                                      : key == "remote_id"))
             ++it;
         else
             it = row.erase(it);
@@ -708,17 +711,20 @@ int job_exit(const json &m) {
     return m.at("state") == "cancelled" ? 130 : 125;
 }
 
-void brief(const json &m, std::ostream &stream = std::cout) {
-    const auto &state = m.at("state").get_ref<const std::string &>();
-    const auto &code = m.at("exit");
-    const auto &out = m.contains("stdout_dropped") ? m.at("stdout_dropped") : json(0u);
-    const auto &err = m.contains("stderr_dropped") ? m.at("stderr_dropped") : json(0u);
-    if (!valid_outcome(m) || !out.is_number_unsigned() || !err.is_number_unsigned())
-        throw Error("invalid job metadata");
-    stream << state << '\t';
-    if (code.is_null()) stream << '-';
-    else stream << code;
-    if (out != 0 || err != 0) stream << '\t' << out << '\t' << err;
+void brief(const json &m, std::ostream &stream = std::cout, bool legacy = false) {
+    if (!valid_outcome(m, legacy)) throw Error("invalid job metadata");
+    const auto bytes = [&](const char *key) {
+        const auto value = m.find(key);
+        if (value == m.end()) return std::uint64_t{0};
+        if (!value->is_number_unsigned()) throw Error("invalid job metadata");
+        return value->get<std::uint64_t>();
+    };
+    const auto out = bytes("stdout_dropped"), err = bytes("stderr_dropped");
+    const auto code = m.find("exit");
+    stream << m.at("state").get_ref<const std::string &>() << '\t';
+    if (code == m.end() || code->is_null()) stream << '-';
+    else stream << *code;
+    if (out || err) stream << '\t' << out << '\t' << err;
     stream << '\n';
 }
 
@@ -738,6 +744,76 @@ json read_job(const fs::path &dir, bool wait) {
     }
 #endif
     return m;
+}
+
+std::string brief_summary(const json &m) {
+    std::ostringstream text;
+    text << m.at("id").get_ref<const std::string &>() << '\t';
+    brief(m, text, true); // Older history records can omit a null exit.
+    return text.str();
+}
+
+int list_jobs(const Args &args) {
+    std::string_view account, state;
+    bool machine = false, compact = false;
+    int limit = 0;
+    for (size_t i = 0; i < args.size(); ++i) {
+        const auto &key = args[i];
+        if (key == "--json" && !machine && !compact) {
+            machine = true;
+        } else if (key == "--brief" && !machine && !compact) {
+            compact = true;
+        } else if (key == "--account" && account.empty() && i + 1 < args.size()) {
+            check_account_name(args[++i]);
+            account = args[i];
+        } else if (key == "--state" && state.empty() && i + 1 < args.size()) {
+            state = args[++i];
+            if (!active_state(state) && state != "done" && state != "failed" && state != "unknown" &&
+                state != "awaiting_receipt" && state != "cancelled" && state != "blocked")
+                throw Error("unknown job state");
+        } else if (key == "--limit" && !limit && i + 1 < args.size()) {
+            limit = number(args[++i], 1, 100000);
+        } else {
+            throw Error("expected list [--account NAME] [--state STATE] [--limit N] [--brief|--json]");
+        }
+    }
+
+    // A recorded account is fixed. Reject other accounts before any recovery
+    // or cleanup. An abandoned worker can change state during inspection, so
+    // apply the state filter afterwards and the count limit last.
+    const auto selected = [&](const json &m) {
+        const auto *value = m.at("state").get_ptr<const std::string *>();
+        return value && *value == state;
+    };
+    JobFilter include;
+    if (!account.empty() || !state.empty()) {
+        include = [&](const json &m) {
+            if (!account.empty()) {
+                auto it = m.find("account");
+                if (it == m.end() || !it->is_string() || it->get_ref<const std::string &>() != account)
+                    return false;
+            }
+            return state.empty() || selected(m) || active(m);
+        };
+    }
+    const ScanJobs scan = [&](const JobVisitor &visit) {
+        if (state.empty()) return scan_matching<HistoryView::full>(include, visit);
+        scan_matching<HistoryView::full>(include, [&](json m) {
+            if (selected(m)) visit(std::move(m));
+        });
+    };
+    const auto render = compact ? brief_summary : job_summary;
+    if (!limit) {
+        write_history(scan, machine, std::cout, render);
+        return 0;
+    }
+    const auto project = compact ? keep_summary_fields<true> : keep_summary_fields<false>;
+    const auto rows = latest(scan, limit, machine ? nullptr : project);
+    if (machine)
+        std::cout << rows << '\n';
+    else
+        for (const auto &row : rows) std::cout << render(row);
+    return 0;
 }
 
 int brief_many(const Args &ids, bool wait) {
@@ -1146,7 +1222,7 @@ int command(const std::string &action, Args args) {
         return 0;
     }
     if (action == "--version") {
-        std::cout << "stratopass 0.3.21\n";
+        std::cout << "stratopass 0.3.22\n";
         return 0;
     }
     if (action == "completion") {
@@ -1211,23 +1287,9 @@ int command(const std::string &action, Args args) {
     if (action == "push" || action == "pull") return transfer(action, args);
     if (action == "accounts") return accounts(args);
     if (action == "health") return health(scan_matching<HistoryView::health>, args);
+    if (action == "list") return list_jobs(args);
     bool machine = std::erase(args, "--json") > 0;
     if (action == "prune") return prune(args, scan_locked, machine);
-    if (action == "list") {
-        if (args.empty()) {
-            write_history(scan_history<HistoryView::full>, machine, std::cout);
-            return 0;
-        }
-        if (args.size() != 2 || args.front() != "--limit") throw Error("unexpected arguments");
-        const auto rows = latest(scan_history<HistoryView::full>, number(args.back(), 1, 100000),
-                                 machine ? nullptr : keep_summary_fields);
-        if (machine)
-            std::cout << rows << '\n';
-        else
-            for (const auto &row : rows)
-                std::cout << job_summary(row);
-        return 0;
-    }
     if (action == "doctor" || action == "stats") {
         if (!args.empty()) throw Error("unexpected arguments");
         if (action == "stats") return stats(scan_history<HistoryView::full>, machine);

@@ -1,8 +1,9 @@
-"""Compare offline Linux batch script preflight against v0.3.1.
+"""Compare offline Linux batch input preflight.
 
 Plan 256 local jobs sharing one 1 MiB script, or use --agent to measure
-Codex agent preflight. Neither mode dispatches jobs. Input bytes count the
-manifest and one script copy. Output bytes count the exact JSON plan.
+Codex agent preflight. With --files, plan 256 jobs sharing 16 files that
+fill a 1 MiB request including framing. No jobs run. Input bytes count the
+manifest and one copy of each file. Output bytes count the exact JSON plan.
 The CLI's rchar and wchar count logical reads and writes, including startup.
 Report null if procfs does not expose the counters.
 Wall time covers launch through exit. CPU sums user and system time from
@@ -66,30 +67,49 @@ def sample(binary, root, expected, role):
     return wall, (usage.ru_utime + usage.ru_stime) * 1000, reads, writes
 
 
-def compare(paths, agent=False):
+def compare(paths, agent=False, files=False):
     provider, mode, tail = ("codex-agent", "agent", 512) if agent else ("local", "local", 4096)
     runs = {name: [] for name in paths}
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
-        (root / "script.sh").write_bytes(b': > "$HOME/ran"\n'.ljust(SIZE, b"#"))
+        inputs = []
+        size = 0
+        if files:
+            for i in range(16):
+                name = f"part-{i:02}.bin"
+                frame = SIZE // 16
+                header = json.dumps([name, frame], separators=(",", ":")) + "\n"
+                size += (root / name).write_bytes(bytes([i]) * (frame - len(header)))
+                inputs.extend(["--file", name])
+        else:
+            inputs = ["--script", "script.sh"]
+            size = (root / "script.sh").write_bytes(b': > "$HOME/ran"\n'.ljust(SIZE, b"#"))
         if agent:
             codex = root / "codex"
             codex.write_text('#!/bin/sh\n: > "$HOME/ran"\nexit 125\n')
             codex.chmod(0o700)
         # Distinct timeouts detect duplicated or reordered plans for the same path.
-        rows = [["--provider", provider, "--script", "script.sh", "--timeout", str(i)]
+        argv = ["--", "never-run"] if files else []
+        rows = [["--provider", provider, *inputs, "--timeout", str(i), *argv]
                 for i in range(1, ROWS + 1)]
         manifest_bytes = (root / "batch.json").write_bytes(json.dumps(rows).encode("ascii"))
         plan = [dict(provider=provider, mode=mode, workspace="", timeout=i, tail=tail,
-                     script=True, argc=0, state="planned", exit=None) for i in range(1, ROWS + 1)]
+                     script=not files, argc=int(files), state="planned", exit=None) for i in range(1, ROWS + 1)]
+        if files:
+            for row in plan:
+                row["files"] = 16
         expected = json.dumps(plan, sort_keys=True, separators=(",", ":")).encode("ascii") + b"\n"
         for trial in range(SAMPLES + 1):
             for name in (reversed(paths) if trial % 2 else paths):
                 result = sample(paths[name], root, expected, name)
                 if trial:
                     runs[name].append(result)
-    report = dict(provider=provider, samples=SAMPLES, rows=ROWS, script_bytes=SIZE,
-                  manifest_bytes=manifest_bytes, input_bytes=manifest_bytes + SIZE, output_bytes=len(expected))
+    report = dict(provider=provider, samples=SAMPLES, rows=ROWS, manifest_bytes=manifest_bytes,
+                  input_bytes=manifest_bytes + size, output_bytes=len(expected))
+    if files:
+        report.update(files=16, file_bytes=size, framed_bytes=SIZE)
+    else:
+        report["script_bytes"] = SIZE
     for name, samples in runs.items():
         wall, cpu, reads, writes = zip(*samples)
         report[name] = dict(binary=name, median_wall_ms=round(median(wall), 3),
@@ -97,27 +117,29 @@ def compare(paths, agent=False):
                             median_cli_rchar_bytes=median(reads) if None not in reads else None,
                             median_cli_wchar_bytes=median(writes) if None not in writes else None)
     old, new = (report[k]["median_cli_rchar_bytes"] for k in ("baseline", "candidate"))
-    if old and new and old >= ROWS * SIZE and new > 2 * SIZE + manifest_bytes:
-        raise PlanError(f"repeated script read budget exceeded ({new} logical bytes)")
+    if new and (files or (old and old >= ROWS * SIZE)) and new > 2 * SIZE + manifest_bytes:
+        raise PlanError(f"repeated input read budget exceeded ({new} logical bytes)")
     return report
 
 
 class Parser(argparse.ArgumentParser):
     def error(self, message):
-        self.exit(2, "Expected batch_scripts.py BASELINE CANDIDATE [--agent]\n")
+        self.exit(2, "Expected batch_scripts.py BASELINE CANDIDATE [--agent | --files]\n")
 
 
 if __name__ == "__main__":
     parser = Parser(description=__doc__)
     parser.add_argument("baseline", type=Path)
     parser.add_argument("candidate", type=Path)
-    parser.add_argument("--agent", action="store_true", help="plan Codex agent jobs offline")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--agent", action="store_true", help="plan Codex agent jobs offline")
+    mode.add_argument("--files", action="store_true", help="plan commands with 16 local files")
     args = parser.parse_args()
     if sys.platform != "linux":
         parser.exit(2, "Linux is required\n")
     try:
         paths = dict(baseline=args.baseline.resolve(strict=True), candidate=args.candidate.resolve(strict=True))
-        report = compare(paths, args.agent)
+        report = compare(paths, args.agent, args.files)
     except PlanError as error:
         sys.exit(str(error))
     except (OSError, RuntimeError, ValueError, subprocess.SubprocessError):

@@ -35,6 +35,9 @@ struct Outcome {
     std::string state;
     std::optional<int> code;
     std::string message;
+    // A verified receipt reports both counts, even when both are zero.
+    struct Dropped { std::uint64_t out, err; };
+    std::optional<Dropped> dropped = std::nullopt;
 };
 struct Capture {
     int code = -1;
@@ -81,7 +84,8 @@ inline Capture execute(const Proc &p) { return execute(p, p.input); }
 // The limit applies only to bytes from the file. A prefix can reserve room for a wire header.
 std::string read_file(const fs::path &p, size_t limit, std::string prefix = {});
 std::string read_relative_file(const fs::path &p, size_t limit);
-Script file_input(const Args &paths, size_t limit, const std::function<Script(const std::string &)> &load);
+Script file_input(const Args &paths, size_t limit, bool validate_only,
+                  const std::function<Script(const std::string &)> &load);
 void file_command(Job &job);
 void atomic_write(const fs::path &p, const std::string &data);
 std::string shell_quote(const std::string &s); // single shell argument
@@ -133,15 +137,16 @@ enum class BatchPass { validate, plan, execute };
 using BatchRun = std::function<int(const Args&, BatchPass, json&, std::string&, Script)>;
 int batch(const Args &args, const BatchRun &run);
 using JobVisitor = std::function<void(json)>;
-using ScanJobs = void (*)(const JobVisitor &);
+using ScanJobs = std::function<void(const JobVisitor &)>;
 int stats(ScanJobs scan, bool as_json);
 using JobFilter = std::function<bool(const json &)>;
 using ScanMatchingJobs = void (*)(const JobFilter &, const JobVisitor &);
 int health(ScanMatchingJobs scan, const Args &args);
 std::string job_summary(const json &row);
-void write_history(ScanJobs scan, bool as_json, std::ostream &out);
+using HistoryText = std::string (*)(const json &);
+void write_history(const ScanJobs &scan, bool as_json, std::ostream &out, HistoryText render = job_summary);
 // A projection runs only on rows entering the heap and must preserve created_ms and id.
-json latest(ScanJobs scan, size_t limit, void (*project)(json &) = nullptr);
+json latest(const ScanJobs &scan, size_t limit, void (*project)(json &) = nullptr);
 using LockedJobVisitor = std::function<void(const fs::path &, json)>;
 using ScanLockedJobs = void (*)(const LockedJobVisitor &);
 int prune(const Args &args, ScanLockedJobs scan, bool as_json);
