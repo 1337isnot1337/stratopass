@@ -137,6 +137,35 @@ The [Linux x86-64 check](https://github.com/1337isnot1337/stratopass/actions/run
 
 With `--one-per-account`, the second worker starts on the other account. [The benchmark](https://github.com/1337isnot1337/stratopass/blob/v0.3.18/benchmarks/batch_accounts.py) checks that jobs on each account run in file order and that results come back in the original order. These timings exclude network and provider startup.
 
+### Laptop CPU while a large script runs on Gemini
+
+A Gemini VM compiled 30 Python modules from [StratoPass v0.3.25](https://github.com/1337isnot1337/stratopass/tree/v0.3.25), waited 7.5 seconds and returned the SHA-256 digest of the script. The same 221,999-byte script produced a 103,495-byte command in both builds. All six digests matched.
+
+With `--tail 512`, v0.3.26 opened a 1,760 × 80 terminal and v0.3.27 opened a 160 × 44 terminal. The local agy process used 89% less CPU per second during the wait.
+
+| Linux laptop, median of three jobs per build | v0.3.26 | v0.3.27 |
+| --- | ---: | ---: |
+| Client CPU per second of waiting | 234.2 ms | 25.3 ms |
+| Peak sampled client RSS | 411 MiB | 362 MiB |
+| Elapsed time excluding the queue | 16.75 s | 15.36 s |
+
+We sampled the client’s CPU counters between the first and last terminal reads in the first 7.4 seconds after submission. The samples cover about six seconds per job. They exclude the CLI and tmux. Provider load affects elapsed time.
+
+A separate VM job compiled and zipped 12 Python modules. With `--tail 44000`, StratoPass widened the terminal to read the 35,995-byte ZIP. Both versions replayed that saved result. All 12 files matched the originals byte for byte.
+
+The [Linux comparison](https://github.com/1337isnot1337/stratopass/actions/runs/53129313681/job/164524582923) used a local stand-in to check the paste length, all arguments, both streams and the exit code. The table counts rows times columns. The terminal can expand for a large reply.
+
+| Output limit per stream | Initial cells in v0.3.26 | Initial cells in v0.3.27 | Final cells in v0.3.27 |
+| --- | ---: | ---: | ---: |
+| 512 bytes | 138,240 | 7,040 | 7,040 |
+| 4,096 bytes | 138,240 | 17,024 | 17,024 |
+| 44,000 bytes | 138,240 | 17,024 | 296,960 |
+| 1 MiB | 327,680 | 327,680 | 327,680 |
+
+```sh
+python3 -I benchmarks/terminal_cost.py /path/to/v0.3.26/stratopass /path/to/v0.3.27/stratopass --pastes
+```
+
 ### Fitting larger commands into a terminal
 
 Gemini and Raft require an encoded command under 128 KiB. If fast compression misses that limit, v0.3.26 tries stronger compression locally before sending anything.
