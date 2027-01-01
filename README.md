@@ -32,11 +32,19 @@ Set up https://github.com/1337isnot1337/stratopass using llms.txt
 
 Your agent installs StratoPass, guides you through sign-in and checks the connection.
 
-Run the tests in your Codex Cloud checkout. Replace `chatgpt` with your account name.
+To run tests in a Codex Cloud workspace with SSH enabled, replace `chatgpt` with your account name.
 
 ```sh
 stratopass run --account chatgpt -- pytest
 ```
+
+## How it works
+
+1. **Your agent stays on your laptop.** In the example above, `--account chatgpt` selects your saved Codex Cloud connection. StratoPass sends the command after `--` to the VM over SSH.
+2. **The VM runs `pytest`** using its own checkout and installed dependencies. Local edits don’t sync automatically. Use `--cwd` to choose a remote directory. You can also send a local shell script with `--script` or a Python file with `--python`.
+3. **StratoPass returns stdout, stderr and the exit code** to your terminal. If a test fails, your agent can read the traceback and fix the code.
+
+Codex SSH and Gemini’s remote Bash mode run commands without an extra model call. With `codex-agent` or `claude`, StratoPass asks a cloud agent to run the command and checks the result it sends back.
 
 StratoPass also works with Colab and other SSH hosts. Support for Claude Code and Gemini is experimental.
 
