@@ -33,6 +33,8 @@ if tool == "claude":
     elif args == ["--help"]:
         print("  --safe-mode  Disable customizations")
         print("  --ax-screen-reader  Use screen reader mode")
+        if mode == "mixed-help":
+            print("  -c, --cloud [description]  Submit a task")
         if mode == "legacy-help":
             print("  --cloud [description]  Create a cloud session with the given description")
         elif mode == "unrelated-help":
@@ -185,7 +187,8 @@ def check(mode):
                 assert recovery in job["message"] and recovery.encode() in result.stderr, (mode, job)
             assert job["url"].encode() in result.stderr, (mode, result)
             # Distinguish the fallback paths without pinning the full diagnostic.
-            hint = {"legacy-help": "support", "unsupported": "interaction", "login": "interaction",
+            hint = {"legacy-help": "support", "mixed-help": "support",
+                    "unsupported": "interaction", "login": "interaction",
                     "disconnected": "tmux"}.get(mode)
             if hint:
                 assert hint in job["message"].lower(), (mode, job)
@@ -218,7 +221,7 @@ def check(mode):
         assert sum("--cloud" in c for c in claude) == 1, mode
         assert (["--help"] in claude) == (mode != "failed-submit"), mode
         tmux = [c[1:] for c in calls if c[0] == "tmux"]
-        if mode in ("legacy-help", "unrelated-help", "no-tmux", "failed-submit"):
+        if mode in ("legacy-help", "mixed-help", "unrelated-help", "no-tmux", "failed-submit"):
             assert not tmux, tmux
             return
         assert (root / "started").exists() and (root / "captured").exists(), (mode, tmux)
@@ -238,6 +241,7 @@ def check(mode):
 
 for case in ("valid", "wrapped-id", "escaped-id", "wrapped-help", "echo", "legacy-receipt", "conflict",
              "truncated-echo", "legacy-help", "unsupported", "wrong-id", "bad-digest", "disconnected",
-             "login", "unrelated-help", "no-tmux", "failed-submit", "transient-capture", "persistent-capture",
-             "trust-first", "login-last", "stderr-prompt", "conflict-scroll", "third-copy", "history"):
+             "login", "mixed-help", "unrelated-help", "no-tmux", "failed-submit", "transient-capture",
+             "persistent-capture", "trust-first", "login-last", "stderr-prompt", "conflict-scroll",
+             "third-copy", "history"):
     check(case)

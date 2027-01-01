@@ -439,10 +439,18 @@ bool active(const json &m) {
     return s && active_state(*s) && (code == m.end() || code->is_null());
 }
 
-json metadata(const fs::path &dir) {
-    auto m = json::parse(read_file(dir / "meta.json", 65536));
+json metadata(const fs::path &dir, std::string &input) {
+    // read_file appends to its input. Reuse the allocation, never the bytes.
+    input.clear();
+    input = read_file(dir / "meta.json", 65536, std::move(input));
+    auto m = json::parse(input);
     if (m.at("id") != dir.filename().string()) throw Error("job ID mismatch");
     return m;
+}
+
+json metadata(const fs::path &dir) {
+    std::string input;
+    return metadata(dir, input);
 }
 
 void persist(const fs::path &dir, const json &m) {
@@ -501,10 +509,10 @@ enum class HistoryView { full, summary, health };
 
 // A lock covers the entire lifetime of a worker, including the fork handoff.
 // Death between submission and acknowledgement must never trigger a replay.
-json inspect(const fs::path &dir, [[maybe_unused]] bool wait = false,
+json inspect(const fs::path &dir, std::string &input, [[maybe_unused]] bool wait = false,
              HistoryView view = HistoryView::full, std::string_view account = {}) {
     private_dir(dir);
-    auto m = metadata(dir);
+    auto m = metadata(dir, input);
     // Skip other accounts before taking locks or repairing abandoned jobs.
     const auto excluded = [&] {
         if (account.empty()) return false;
@@ -523,7 +531,7 @@ json inspect(const fs::path &dir, [[maybe_unused]] bool wait = false,
         if (wait) lock.wait();
 #endif
         if (lock.held) {
-            m = metadata(dir);
+            m = metadata(dir, input);
             if (excluded()) return nullptr;
             if (active(m)) {
                 if (m.at("provider") == "claude" && m.at("state") != "queued")
@@ -553,11 +561,12 @@ void keep_summary_fields(json &row) {
 
 template<HistoryView view>
 void scan_account_history(std::string_view account, const JobVisitor &visit) {
+    std::string input;
     for (const auto &item : fs::directory_iterator(job_root())) {
         if (!valid_id(item.path().filename().string())) continue;
         json row;
         try {
-            row = inspect(item.path(), false, view, account);
+            row = inspect(item.path(), input, false, view, account);
             if (row.is_null()) continue;
         } catch (const std::exception &) {
             continue;
@@ -573,6 +582,7 @@ void scan_history(const JobVisitor &visit) {
 }
 
 void scan_locked(const LockedJobVisitor &visit) {
+    std::string input;
     for (const auto &item : fs::directory_iterator(job_root())) {
         const auto &dir = item.path();
         if (!valid_id(dir.filename().string())) continue;
@@ -585,11 +595,11 @@ void scan_locked(const LockedJobVisitor &visit) {
                 continue;
             guard = std::make_unique<Lock>(dir / "worker.lock");
             if (!guard->held) continue;
-            row = metadata(dir);
+            row = metadata(dir, input);
         } catch (const std::exception &) {
             continue;
         }
-        visit(dir, row);
+        visit(dir, std::move(row));
     }
 }
 
@@ -673,14 +683,15 @@ void brief(const json &m, std::ostream &stream = std::cout) {
 }
 
 json read_job(const fs::path &dir, bool wait) {
-    auto m = inspect(dir, wait);
+    std::string input;
+    auto m = inspect(dir, input, wait);
 #ifdef _WIN32
     // Windows workers own an exclusive file handle rather than a blocking flock.
     if (wait) {
         auto delay = 25ms;
         while (active(m)) {
             std::this_thread::sleep_for(delay);
-            auto next = inspect(dir);
+            auto next = inspect(dir, input);
             delay = next.at("state") == m.at("state") ? std::min(delay * 2, 1000ms) : 50ms;
             m = std::move(next);
         }
@@ -963,8 +974,13 @@ int start(Request r, bool submit, json *result = nullptr) {
     if (r.dry) {
         if (result)
             *result = std::move(m);
-        else
+        else {
+#ifndef _WIN32
+            std::signal(SIGPIPE, SIG_IGN);
+#endif
             std::cout << m.dump(r.machine ? -1 : 2) << '\n';
+            if (!std::cout.flush()) throw Error("cannot write job preview");
+        }
         return 0;
     }
     // Persist named SSH targets for reconciliation, never a free-form string.
@@ -1257,9 +1273,12 @@ int main(int argc, char **argv) {
     ::umask(0077);
     // An inherited SIG_IGN can cause automatic reaping before waitpid.
     std::signal(SIGCHLD, SIG_DFL);
-    // Preserve the standard descriptor numbers even for detached callers.
-    for (int i = 0; i < 3; ++i)
-        if (::fcntl(i, F_GETFD) < 0 && ::open("/dev/null", O_RDWR) != i) return 125;
+    // Reserve missing descriptors, but let writes to a closed stdout fail
+    // so the caller still gets the recovery command on stderr.
+    for (int i = 0; i < 3; ++i) {
+        const int mode = i == STDOUT_FILENO ? O_RDONLY : O_RDWR;
+        if (::fcntl(i, F_GETFD) < 0 && ::open("/dev/null", mode) != i) return 125;
+    }
 #endif
     try {
         if (argc < 2) return sf::command("--help", {});

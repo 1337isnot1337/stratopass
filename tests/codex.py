@@ -87,6 +87,11 @@ if mode == "fenced":
     text = chr(96)*3 + "json\n" + text + chr(96)*3
 elif mode == "ambiguous":
     text += json.dumps(dict(legacy_receipt(), exit=98))
+elif mode == "duplicate-job":
+    # Last-key-wins parsing alone would leave a valid receipt.
+    text = r'{"\u006aob":"other",' + receipt[1:]
+elif mode == "padded-receipt":
+    text = receipt.ljust(4 * 1024 * 1024 + 1)
 if mode == "no-receipt":
     text = "private-event"
 elif mode == "partial":
@@ -327,6 +332,7 @@ def check(mode, args, state, code, *, script=None, stdin_script=None, stdout=b""
 for mode in ("partial", "wrong-job", "ambiguous", "no-ack", "oversize-stdout", "cut-event", "invalid-kind",
              "no-thread", "commentary-only", "no-receipt", "corrupt", "duplicate-completion",
              "tampered-exit", "failed-turn", "incomplete", "transport-error", "malformed",
+             "duplicate-job", "padded-receipt",
              "declined", "declined-first", "declined-last", "declined-escape", "two-answers",
              "declined-fenced", "declined-fenced-trailing",
              "declined-extra", "declined-duplicate", "declined-earlier-turn"):

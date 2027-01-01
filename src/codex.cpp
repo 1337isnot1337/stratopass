@@ -199,7 +199,7 @@ Outcome run_codex(const Job& j, const Save& save) {
 
         save({{"state", "submitting"}});
         submitted = true;
-        const auto result = execute(p);
+        auto result = execute(p);
         if (result.launch_failed) return {"blocked", {}, "Could not start the Codex CLI"};
         // Preserve a valid thread ID from the captured prefix. An interrupted or
         // clipped final line is not evidence that the CLI emitted malformed JSON.
@@ -287,7 +287,16 @@ Outcome run_codex(const Job& j, const Save& save) {
         // Only a clean event stream identifies a single completed attempt.
         // Its model usage is independent of whether the program receipt verifies.
         if (!pending_usage.is_null()) save({{"usage", pending_usage}});
+        // The answer owns its text. Release the JSONL capture before decoding tails.
+        std::string{}.swap(result.out);
         const auto& message = *answer;
+        // Strict parsing of the whole message rules out a second object.
+        // Avoid a discovery parse and a receipt-sized copy on a direct match.
+        const auto first = message.find_first_not_of(" \t\r\n");
+        if (first != message.npos && message[first] == '{' &&
+            (message.find(j.id) != message.npos || message.find('\\') != message.npos)) {
+            if (auto outcome = try_import_receipt(j, message)) return std::move(*outcome);
+        }
         // Only the completed final answer is eligible. A provider may add
         // Markdown fences, but conflicting receipts must still fail closed.
         if (auto receipt = find_receipt(message, j.id)) {

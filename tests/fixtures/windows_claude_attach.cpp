@@ -116,6 +116,7 @@ int main(int argc, char** argv) try {
         if (mode == "legacy") emit("--cloud [description]  Submit a task\r\n");
         else emit("--cloud [description|session_id|url]  Create a session or attach to an\r\n"
                   "  existing one by session ID or URL\r\n");
+        if (mode == "mixed-help") emit("  -c, --cloud [description]  Submit a task\r\n");
         return 0;
     }
     if (args != Args{"--safe-mode", "--ax-screen-reader", "--cloud", session}) return 97;

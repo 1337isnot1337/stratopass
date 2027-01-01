@@ -126,7 +126,8 @@ with tempfile.TemporaryDirectory(prefix="stratopass claude ") as tmp:
         check(case, "unknown", submitted, None)
     check("submit-error", "unknown", submitted)
     check("short-id", "awaiting_receipt", "auth submit", "session_ABCDEFGH")
-    check("legacy", "awaiting_receipt", submitted + " help")
+    for case in ("legacy", "mixed-help"):
+        check(case, "awaiting_receipt", submitted + " help")
     check("success", "done", code=0)
     check("failure", "failed", remote="session_01ABCDEFGHIJKLMNOPQRSTUV", code=23)
     for case in ("wrong-job", "corrupt", "partial", "conflict", "trust", "attach-error"):

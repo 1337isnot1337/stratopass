@@ -40,7 +40,7 @@ int prune(const Args &args, ScanLockedJobs scan, bool as_json) {
     const auto cutoff = now - 1000LL * age;
     size_t jobs = 0, files = 0;
     std::uintmax_t bytes = 0;
-    scan([&](const fs::path &dir, const json &job) {
+    scan([&](const fs::path &dir, json job) {
         if (cutoff <= 0 || !eligible(job, cutoff)) return;
         const auto marker = job.find("logs_pruned");
         if (marker != job.end() && !marker->is_boolean()) return;
@@ -73,9 +73,9 @@ int prune(const Args &args, ScanLockedJobs scan, bool as_json) {
         // Publish the marker first. Interrupted cleanup can then be retried without
         // letting a partial replay look like a complete successful result.
         if (!marked) {
-            auto updated = job;
-            updated["logs_pruned"] = true;
-            const auto record = updated.dump() + "\n";
+            // The visitor owns this row. Preview and apply use the same size check.
+            job["logs_pruned"] = true;
+            const auto record = job.dump() + "\n";
             if (record.size() > 65536) return; // Preserve the metadata reader's size limit.
             if (apply) atomic_write(dir / "meta.json", record);
         }

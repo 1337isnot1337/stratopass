@@ -94,14 +94,43 @@ with tempfile.TemporaryDirectory(prefix="stratopass smoke ") as tmp:
 
     # The reader has gone away, but the original job must still be recoverable.
     seen = {job["id"]}
-    for action in (["submit"], ["submit", "--json"], ["run"], ["run", "--json"]):
+
+    def recover(err):
+        [saved] = [row["id"] for row in metadata("list", "--json") if row["id"] not in seen]
+        assert f"stratopass status {saved} --json".encode() in err, err
+        assert invoke("wait", saved, code=23) == streams
+        seen.add(saved)
+
+    for action in (["submit", "--dry-run"], ["run", "--dry-run", "--json"],
+                   ["submit"], ["submit", "--json"], ["run"], ["run", "--json"]):
         reader, writer = os.pipe()
         os.close(reader)
         with os.fdopen(writer, "wb") as sink:
             lost = subprocess.run([cli, *action, *command], cwd=root, env=env, timeout=15,
                                   stdin=subprocess.DEVNULL, stdout=sink, stderr=subprocess.PIPE)
+        if "--dry-run" in action:
+            assert lost.returncode == 125 and b"cannot write job preview" in lost.stderr, lost
+            assert {row["id"] for row in metadata("list", "--json")} == seen
+            continue
         assert lost.returncode == 125 and b"Do not resubmit" in lost.stderr, lost
-        [saved] = [row["id"] for row in metadata("list", "--json") if row["id"] not in seen]
-        assert f"stratopass status {saved} --json".encode() in lost.stderr, lost
-        assert invoke("wait", saved, code=23) == streams
-        seen.add(saved)
+        recover(lost.stderr)
+
+    if os.name == "posix":
+        # Start with fd 1 absent. A pipe with no reader still reserves that slot.
+        def closed_stdout(*args):
+            p = subprocess.run([cli, *args], cwd=root, env=env, timeout=15,
+                               stdin=subprocess.DEVNULL, capture_output=True, preexec_fn=lambda: os.close(1))
+            assert p.returncode == 125 and not p.stdout, p
+            return p.stderr
+
+        for action in ("submit", "run"):
+            recover(closed_stdout(action, *command))
+
+        manifest = root / "no stdout.json"
+        manifest.write_text(json.dumps([row, command]), encoding="utf-8")
+        err = closed_stdout("batch", manifest, "--jobs", "2")
+        lookup = err.decode().partition("stratopass status ")[2].split()
+        assert len(lookup) == 3 and lookup[-1] == "--brief", err
+        assert len(set(lookup[:2]) - seen) == 2, err
+        assert b"cannot write job output" in closed_stdout("status", *lookup)
+        assert invoke("status", *lookup) == (b"done\t0\nfailed\t23\n", b"")

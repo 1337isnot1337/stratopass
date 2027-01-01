@@ -92,6 +92,8 @@ std::string make_prompt(const Job &j);
 Outcome
 import_receipt(const Job &j,
                const std::string &response); // throw on malformed, write stdout stderr only if valid
+// A whole response without a matching receipt returns nullopt. Verification and storage errors throw.
+std::optional<Outcome> try_import_receipt(const Job &, std::string_view response);
 // A successful match provides its original offset only for contiguous, undecorated input.
 std::optional<std::string> find_receipt(const std::string &text, const std::string &id,
                                         bool allow_echo = false, size_t *offset = nullptr);
@@ -128,7 +130,7 @@ using ScanAccountJobs = void (*)(std::string_view, const JobVisitor &);
 int health(ScanAccountJobs scan, const Args &args);
 // A projection runs only on rows entering the heap and must preserve created_ms and id.
 json latest(ScanJobs scan, size_t limit, void (*project)(json &) = nullptr);
-using LockedJobVisitor = std::function<void(const fs::path &, const json &)>;
+using LockedJobVisitor = std::function<void(const fs::path &, json)>;
 using ScanLockedJobs = void (*)(const LockedJobVisitor &);
 int prune(const Args &args, ScanLockedJobs scan, bool as_json);
 fs::path accounts_path();

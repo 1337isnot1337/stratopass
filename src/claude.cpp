@@ -170,7 +170,6 @@ std::string normalized_text(std::string_view text) {
 
 bool supports_attachment(const Capture& help) {
     if (help.code || help.cancelled || help.truncated || help.timed_out) return false;
-#ifdef _WIN32
     // --cloud can also create a task. Require distinct option declarations
     // and the complete, possibly wrapped description of session-ID attachment.
     if (help.launch_failed || !help.err.empty() || help.out.find('\0') != help.out.npos ||
@@ -183,10 +182,14 @@ bool supports_attachment(const Capture& help) {
         lines.remove_prefix(end == lines.npos ? lines.size() : end + 1);
         if (line.empty()) continue;
         if (!line.ends_with(' ')) line += ' ';
-        if (line.starts_with("--") || (line.starts_with('-') && line.find(", --") == 2)) {
+        // Count aliased declarations when checking for conflicts, but
+        // keep the original spelling for the exact syntax check below.
+        auto option = std::string_view(line);
+        if (option.starts_with('-') && option.find(", --") == 2) option.remove_prefix(4);
+        if (option.starts_with("--")) {
             if (line.starts_with("--safe-mode ")) safe = true;
             if (line.starts_with("--ax-screen-reader ")) reader = true;
-            in_cloud = line.starts_with("--cloud ");
+            in_cloud = option.starts_with("--cloud ");
             if (in_cloud && !cloud.empty()) return false;
         }
         if (in_cloud) cloud += line;
@@ -199,15 +202,6 @@ bool supports_attachment(const Capture& help) {
     return description == "Create a session or attach to an existing one by session ID or URL" ||
            description == "Create a cloud session with the given description, or attach to an existing "
                           "one by session ID or claude.ai/code URL";
-#else
-    const auto text = normalized_text(help.out);
-    const auto option = text.find("--cloud [description|session_id|url]");
-    if (option == std::string::npos) return false;
-    const auto cloud = std::string_view(text).substr(option, text.find(" -", option) - option);
-    return cloud.find("or attach to an existing") != std::string_view::npos &&
-           text.find("--ax-screen-reader ") != std::string::npos &&
-           text.find("--safe-mode ") != std::string::npos;
-#endif
 }
 
 // An attached session is observed only. Never type, confirm a trust dialog,

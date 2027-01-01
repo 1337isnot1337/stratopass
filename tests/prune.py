@@ -171,5 +171,18 @@ with tempfile.TemporaryDirectory() as tmp, ExitStack() as lock:
     assert prune("--apply") == dict(preview, dry_run=False, files=1, bytes=0)
     assert not (partial / "stderr").exists()
     assert json.loads((partial / "meta.json").read_text())["logs_pruned"] is True
+
+    # The marker and final newline fit exactly. Preview must not rewrite the record.
+    path = fixture() / "meta.json"
+    marked = dict(json.loads(path.read_bytes()), logs_pruned=True, message="")
+    marked["message"] = "x" * (65535 - len(json.dumps(marked, separators=(",", ":"))))
+    unmarked = dict(marked)
+    del unmarked["logs_pruned"]
+    original = json.dumps(unmarked, separators=(",", ":")).encode()
+    path.write_bytes(original)
+    assert prune() == dict(preview, bytes=6) and path.read_bytes() == original
+    assert prune("--apply") == dict(preview, dry_run=False, bytes=6)
+    saved = path.read_bytes()
+    assert len(saved) == 65536 and saved.endswith(b"\n") and json.loads(saved) == marked
     if os.name == "nt":
         readonly.chmod(0o600)

@@ -296,8 +296,13 @@ ClaudeObservation observe_claude(const Capture& frame, const std::string& id, Cl
 }
 
 Outcome import_receipt(const Job& j, const std::string& response) {
+    if (auto outcome = try_import_receipt(j, response)) return std::move(*outcome);
+    throw std::runtime_error("Invalid or mismatched receipt");
+}
+
+std::optional<Outcome> try_import_receipt(const Job& j, std::string_view response) {
     auto r = parse_receipt(response, j.id);
-    if (r.is_null() || j.tail < 0) throw std::runtime_error("Invalid or mismatched receipt");
+    if (r.is_null() || j.tail < 0) return std::nullopt;
     const auto limit = static_cast<size_t>(j.tail);
     const bool compact = r.contains("h");
     if (compact) verify_compact(j, r, limit);
@@ -319,6 +324,6 @@ Outcome import_receipt(const Job& j, const std::string& response) {
     } catch (const std::exception&) {
         throw std::runtime_error("Unable to store receipt files");
     }
-    return {code == 0 ? "done" : "failed", code, {}};
+    return Outcome{code == 0 ? "done" : "failed", code, {}};
 }
 } // namespace sf

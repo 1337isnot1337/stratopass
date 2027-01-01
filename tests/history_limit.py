@@ -56,8 +56,19 @@ with tempfile.TemporaryDirectory() as tmp:
     for i, row in enumerate(expected):
         row["created_ms"] = len(expected) - i
         if i < 2:
-            row["message"] = 'remote "雪" \\ 🧭 ' * 2048
+            row["message"] = "history-canary " + 'remote "雪" \\ 🧭 ' * 2048
         (jobs / row["id"] / "meta.json").write_bytes(json.dumps(row, ensure_ascii=False).encode())
+
+    # A failed parse or an oversized file must not contaminate subsequent reads.
+    for n in (100, 101):
+        directory = jobs / f"{n:016x}"
+        directory.mkdir(mode=0o777 if os.name == "nt" else 0o700)
+        data = json.dumps(dict(expected[0], id=directory.name), ensure_ascii=False).encode()
+        (directory / "meta.json").write_bytes(data + b"!" if n == 100 else data.ljust(65537))
+
+    for args in (["stats"], ["health", "--since", "4294967295"]):
+        raw = subprocess.check_output([binary, *args, "--json"], cwd=tmp, env=env, timeout=10)
+        assert json.loads(raw)["overall"]["jobs"] == len(expected) and b"history-canary" not in raw, args
 
     summaries = [f'{expected[0]["id"]}\tdock\tfailed\t17\t{remote_id}\n',
                  f'{expected[1]["id"]}\tssh\tunknown\tnull\n']
