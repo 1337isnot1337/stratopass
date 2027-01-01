@@ -137,6 +137,17 @@ The [Linux x86-64 check](https://github.com/1337isnot1337/stratopass/actions/run
 
 With `--one-per-account`, the second worker starts on the other account. [The benchmark](https://github.com/1337isnot1337/stratopass/blob/v0.3.18/benchmarks/batch_accounts.py) checks that jobs on each account run in file order and that results come back in the original order. These timings exclude network and provider startup.
 
+### Counting jobs waiting for a slot
+
+In the [Linux check](https://github.com/1337isnot1337/stratopass/actions/runs/53108852313/job/164460033211), two jobs waited for one busy account. StratoPass v0.3.19 used `accounts --json` followed by `health --account edge --json` to count them. In v0.3.20 the account listing itself reported `slot_waiters`.
+
+| How the count was read | Median elapsed | Median CPU |
+| --- | ---: | ---: |
+| v0.3.19, accounts and health | 37.6 ms | 37.5 ms |
+| v0.3.20, accounts | 1.3 ms | 1.2 ms |
+
+The fixture contains 5,000 older jobs and no quota command. Only `health` reads that history. It also reports job ages and can include jobs still checking quota. The two counts agree here because both workers were waiting for the lock. Run [accounts.py](https://github.com/1337isnot1337/stratopass/blob/v0.3.20/benchmarks/accounts.py) with `--queue-fixture` and the two builds in version order. The benchmark alternates the order over three timed rounds after warmup.
+
 ### Waiting for an account or a Gemini result
 
 StratoPass v0.3.16 can wake up when a busy Linux account becomes available or when Gemini reports that it’s idle. It still checks the account lock, quota and job receipt. Timed checks cover missed notifications.
@@ -154,6 +165,22 @@ To reproduce the [CI measurements](https://github.com/1337isnot1337/stratopass/a
 - [terminal_cost.py](https://github.com/1337isnot1337/stratopass/blob/v0.3.16/benchmarks/terminal_cost.py) with `--wake` makes a simulated reply available just as a two-second wait begins. This case shows the effect of catching a reply early in that interval.
 
 In one live run per version, a test hook spotted the job’s reply in the terminal 1,793 ms before v0.3.15 read it and 89 ms before v0.3.16 read it. Both runs returned the expected 400 bytes from each stream, omitted byte counts and exit code 23. The hook adds overhead. These timings measure collection delay only.
+
+### Redrawing a long Gemini reply
+
+With a limit of 44,000 bytes per stream, [the same command](https://github.com/1337isnot1337/stratopass/actions/runs/53108852313/job/164460033211) started in a 224 × 76 terminal on both versions. When the reply scrolled off the screen, StratoPass v0.3.20 used the visible end of the message to size the terminal for a single redraw.
+
+| Stderr sent alongside 44,300 bytes of stdout | v0.3.19 columns | v0.3.20 columns |
+| --- | ---: | ---: |
+| Empty | 2048 | 1152 |
+| 375 bytes | 2048 | 1152 |
+| 44,500 bytes | 2048 | 2048 |
+
+The redrawn terminal has 80 rows. [terminal_cost.py](https://github.com/1337isnot1337/stratopass/blob/v0.3.20/benchmarks/terminal_cost.py) with both builds in version order and `--redraw` checks the retained bytes, omission counts and exit status in each case.
+
+On a live workspace we sent 44,032 bytes to stdout and left stderr empty. Two runs per version returned the last 44,000 bytes intact, reported 32 omitted bytes and returned exit code 23. A third v0.3.19 run produced conflicting receipts. StratoPass marked it `unknown` and we left it out of the timing comparison.
+
+On the four verified runs, local Gemini client CPU time during redraw was 180 and 130 ms on v0.3.19, then 50 and 70 ms on v0.3.20. We measured from the last capture before resizing to the first complete reply. These samples cover only the redraw and are too few to estimate reliability.
 
 ### Gemini startup and long scripts
 
