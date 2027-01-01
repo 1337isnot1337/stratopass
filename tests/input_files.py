@@ -82,6 +82,20 @@ with tempfile.TemporaryDirectory(prefix="stratopass files ") as tmp:
         reject("run", *local, *opts, *noop)
         reject("submit", *local, "--files0-from", "-", *noop, payload=bad)
     listed.write_bytes(selection)
+    # Reuse only a complete match. Changing the selection or an explicit path
+    # must still validate the new inputs before the first row can run.
+    valid = [*local, "--files0-from", str(listed), *noop]
+    missing = source / "new-list"
+    missing.write_bytes(b"private/missing\0")
+    for other in ([*local, "--files0-from", str(missing), *noop],
+                  [*local, "--file", "private/missing", "--files0-from", str(listed), *noop]):
+        assert b"batch entry 4" in reject("batch", rows(touch, valid, valid, other))
+    # The first local row needs only headers. A terminal preview also needs
+    # the actual bytes. Repeated terminal rows must have the same wire size.
+    terminal = ["--provider", "gemini", "-w", "new", "--files0-from", str(listed), *noop]
+    previews = json.loads(run("batch", rows(valid, terminal, terminal, valid), "--dry-run", "--json"))
+    assert previews[0] == previews[3] and previews[1] == previews[2]
+    assert previews[1]["command_bytes"] > 0 and all(row["files"] == 2 for row in previews)
     reject("run", *local, *opts, *opts, *noop)
     reject("run", *local, *opts, "--file", name, *noop)
     reject("run", *local, "--files0-from", "private/nonexistent", *noop)

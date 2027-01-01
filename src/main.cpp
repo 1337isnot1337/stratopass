@@ -267,6 +267,13 @@ struct BatchCache {
     std::map<std::string, Job> profiles;
     size_t remaining = 4 * stdin_limit;
     CommandPreview commands;
+    // Preflight fixes the bytes of every path before dispatch. Reuse one
+    // exact selection, including its order, without retaining every frame.
+    struct Selection {
+        Args paths;
+        Script list;
+        FileInput input{};
+    } selection;
 
     // Resolve each named profile once during serial planning. Workers must not
     // switch targets if an earlier row rewrites the profile before dispatch.
@@ -444,9 +451,18 @@ Request parse(const Args &args, std::string_view action, json *preflight = nullp
             if (cache) return cache->input(path, preflight != nullptr, true);
             return std::make_shared<const std::string>(read_relative_file(path, stdin_limit));
         };
-        auto input_files = file_input(files, names, stdin_limit, preview && !limit.bytes, load);
-        j.files = input_files.count;
-        j.stdin_body = std::move(input_files.body);
+        const bool validate_only = preview && !limit.bytes;
+        const auto *previous = cache ? &cache->selection : nullptr;
+        if (previous && previous->list == names && previous->paths == files &&
+            (validate_only || previous->input.body)) {
+            j.files = previous->input.count;
+            if (!validate_only) j.stdin_body = previous->input.body;
+        } else {
+            auto staged = file_input(files, names, stdin_limit, validate_only, load);
+            if (cache && preflight) cache->selection = {std::move(files), names, staged};
+            j.files = staged.count;
+            j.stdin_body = std::move(staged.body);
+        }
     } else if (input != options.end()) {
         const auto &path = input->second;
         if (cache)
