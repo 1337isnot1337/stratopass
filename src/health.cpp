@@ -267,9 +267,7 @@ int health(ScanMatchingJobs scan, const Args &args) {
                 else if (age)
                     *age = std::max(*age, now - *started);
             }
-            const auto budget = metrics::number(field(job, "wait_slot"));
-            if (budget && *budget > 0 && *budget <= 86400 && !state.empty() &&
-                state != "queued" && provider != "local" && provider != "unknown")
+            if (metrics::timed_wait(field(job, "wait_slot"), state, provider))
                 summary.slot_wait_ms.add(metrics::number(field(job, "slot_wait_ms")));
             if (machine && provider == "codex-agent" && field(job, "mode") == "agent" &&
                 (kind == Success || kind == ProgramFailed || kind == PossibleTimeout ||

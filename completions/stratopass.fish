@@ -208,6 +208,7 @@ complete -c stratopass -n '__stratopass_command list; and not contains -- --stat
 complete -c stratopass -n '__stratopass_command list health stats; and not contains -- --provider (commandline -opc)[3..-2]' -l provider -x -a '(__stratopass_options providers)' -d 'Filter jobs by recorded provider'
 complete -c stratopass -n '__stratopass_command list health stats; and not contains -- --account (commandline -opc)[3..-2]' -l account -x -d 'Filter jobs by recorded account name'
 complete -c stratopass -n '__stratopass_command stats; and not contains -- --by-account (commandline -opc)[3..-1]' -l by-account -d 'Group job statistics by saved account name'
+complete -c stratopass -n '__stratopass_command stats; and not contains -- --timings (commandline -opc)[3..-1]' -l timings -d 'Show p50 and p95 start delays, runtimes and slot waits'
 complete -c stratopass -n '__stratopass_command health stats; and not contains -- --since (commandline -opc)[3..-2]' -l since -x -d 'Look back this many seconds'
 complete -c stratopass -n '__stratopass_command prune; and not contains -- --older-than (commandline -opc)[3..-2]' -l older-than -x -d 'Minimum job age in seconds'
 complete -c stratopass -n '__stratopass_command prune; and not contains -- --apply (commandline -opc)' -l apply -d 'Delete the selected logs'

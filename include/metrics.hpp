@@ -17,6 +17,12 @@ inline Reading number(const json& value) {
     return value.get<std::uint64_t>();
 }
 
+inline bool timed_wait(const json& budget, std::string_view state, std::string_view provider) {
+    const auto seconds = number(budget);
+    return seconds && *seconds > 0 && *seconds <= 86400 && !state.empty() &&
+           state != "queued" && provider != "local" && provider != "unknown";
+}
+
 struct Counter {
     std::uint64_t total = 0;
     size_t known = 0, unknown = 0;

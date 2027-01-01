@@ -220,6 +220,10 @@ To compare accounts in one pass, use `stratopass stats --by-account --since 3600
 
 To see how long jobs on one account took over the past hour, run `stratopass stats --account build --since 3600 --json`. Compare `start_delay_ms` (from job creation to the start of the provider call) with `wall_ms` (from that point to completion). The first includes queue time and the second includes provider startup. Without `--since`, `stats` covers all saved jobs. Both reports select jobs by creation time.
 
+Use `stratopass stats --timings --by-account --since 3600` to compare typical and long waits. Each row gives the sample count, p50 and p95 in milliseconds for the start delay, runtime and recorded account slot wait. Add `--json` for `start_delay_ms`, `wall_ms` and `slot_wait_ms`. Omit `--by-account` to group by provider.
+
+Percentiles use the nearest rank. For 20 samples, p50 is the tenth shortest and p95 is the nineteenth. StratoPass skips missing or reversed timestamps for each measurement separately. A dash (`null` in JSON) means no samples. Slot waits can overlap the start delay. Neither measures CPU load on the VM.
+
 For jobs with a positive `--wait-slot`, `status ID --json` reports `slot_wait_ms` once the wait ends. Zero means the job didn’t have to wait. The timer excludes quota checks, provider startup and program execution. A busy account slot alone tells you nothing about CPU load on the VM.
 
 ```sh

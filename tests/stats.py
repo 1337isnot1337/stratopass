@@ -188,3 +188,47 @@ with tempfile.TemporaryDirectory() as tmp:
         assert json.loads(cli("stats", *flags, "--json")) == selected
         assert json.loads(cli("stats", "--by-account", *flags, "--json")) == single
         assert json.loads(path.read_text()) == row
+
+    # Known delays span both sides of the p50 and p95 nearest-rank boundaries.
+    # Create job records directly so the test makes no provider calls.
+    timing = ("stats", "--timings", "--provider", "raft")
+    nulls = dict(known=0, p50=None, p95=None)
+    blank = dict(jobs=0, start_delay_ms=nulls, wall_ms=nulls, slot_wait_ms=nulls)
+    assert json.loads(cli(*timing, "--json")) == dict(overall=blank, providers={})
+    assert not cli(*timing, "--timings", expected=125)
+    assert not cli("health", "--timings", expected=125)
+    for n in range(21):
+        key = f"{n:016x}"
+        folder = store / "jobs" / key
+        folder.mkdir(mode=0o777 if os.name == "nt" else 0o700)
+        start = now - 50000 + n
+        row = dict(id=key, provider="raft", account="fast", state="done", exit=0,
+                   created_ms=now - 50000, started_ms=start, finished_ms=start + 20 - n,
+                   wait_slot=60, slot_wait_ms=n // 2)
+        if n == 20:
+            row.update(account="slow", started_ms=now - 5, finished_ms=now,
+                       wait_slot=0, slot_wait_ms=999999)
+        (folder / "meta.json").write_text(json.dumps(row))
+
+    rows = json.loads(cli(*timing, "--by-account", "--json", "--since", "3600"))
+    fast = dict(jobs=20, start_delay_ms=dict(known=20, p50=9, p95=18),
+                wall_ms=dict(known=20, p50=10, p95=19),
+                slot_wait_ms=dict(known=20, p50=4, p95=9))
+    assert rows["accounts"]["fast"] == fast
+    assert rows["accounts"]["slow"] == dict(jobs=1, start_delay_ms=dict(known=1, p50=49995, p95=49995),
+                                             wall_ms=dict(known=1, p50=5, p95=5), slot_wait_ms=nulls)
+    assert rows["overall"]["start_delay_ms"] == dict(known=21, p50=10, p95=19)
+    assert rows["overall"] == json.loads(cli(*timing, "--json"))["providers"]["raft"]
+    assert json.loads(cli(*timing, "--account", "fast", "--json"))["overall"] == fast
+    text = cli(*timing, "--by-account").splitlines()
+    assert len(text) == 3 and text[0].startswith("account fast jobs=20 ")
+    assert "start_p50_ms=9 start_p95_ms=18" in text[0] and "wall_p95_ms=19" in text[0]
+    assert "slot_p50_ms=- slot_p95_ms=-" in text[1]
+
+    # Timestamps can be unavailable independently. Never subtract a reversed
+    # clock, or lose precision in integers beyond the range of a JSON double.
+    row.update(started_ms=maximum, created_ms=0, finished_ms=0, slot_wait_ms=-1, wait_slot=10)
+    (folder / "meta.json").write_text(json.dumps(row))
+    slow = json.loads(cli(*timing, "--account", "slow", "--json"))["overall"]
+    assert slow["start_delay_ms"] == dict(known=1, p50=maximum, p95=maximum)
+    assert slow["wall_ms"] == slow["slot_wait_ms"] == nulls
