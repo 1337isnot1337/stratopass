@@ -287,13 +287,25 @@ std::optional<std::string> recover_receipt(const Terminal &terminal, const std::
     return std::nullopt;
 }
 
+// Read the pane and its liveness in one tmux invocation. The client can
+// exit between polls, leaving the only copy of a reply in the original pane.
+std::string reply_frame(const Terminal &terminal, bool &closed) {
+    auto frame = terminal.call({"capture-pane", "-p", "-J", ";", "display-message", "-p",
+                                "#{pane_dead}"});
+    if (!frame.ends_with("\n0\n") && !frame.ends_with("\n1\n"))
+        throw std::runtime_error("Missing private terminal state");
+    closed = frame[frame.size() - 2] == '1';
+    frame.resize(frame.size() - 2);
+    return frame;
+}
+
 // A lost tmux server can take the last visible frame with it. Open only the
 // original UUID and inspect its visible reply. Never paste, press Enter,
 // expand history or start a new conversation during this recovery.
 std::optional<std::string> reopen_receipt(const Terminal &terminal, const Args &launch,
                                           const Job &job, const Save &save, const std::string &id,
                                           GeminiReceipts &receipts, Clock::time_point deadline) {
-    const auto until = std::min(deadline, Clock::now() + 10s);
+    const auto until = std::min(deadline, Clock::now() + 30s);
     auto stopped = [&] { return Clock::now() >= until || fs::exists(job.dir / "cancel"); };
     if (stopped() || launcher(job) != terminal.directory()) return std::nullopt;
     terminal.call(launch);
@@ -360,7 +372,7 @@ Outcome run_gemini(const Job &job, const Save &save) {
         // Two 1 MiB tails expand to about 2.8 MB in Base64. Match find_receipt's
         // byte cap as well as limiting the number of captured history rows.
         p.limit = 4 * 1024 * 1024;
-        Terminal terminal(std::move(p));
+        Terminal terminal(p);
         Args launch{"new-session", "-d", "-x", "4096", "-y", "80", agy, "--settings",
                     title_settings(), "--remote-agent"};
         if (!fresh) launch.insert(launch.end(), {"--resume", id});
@@ -429,6 +441,10 @@ Outcome run_gemini(const Job &job, const Save &save) {
         terminal.call({"paste-buffer", "-p", "-d"});
         if (!wait_ready(true, 4s, command))
             throw std::runtime_error("Could not verify the complete Gemini Bash paste");
+        // Keep the last screen in memory until our private server is closed.
+        // Older tmux versions lack the optional exit notice format.
+        terminal.call({"set-option", "-p", "remain-on-exit", "on", ";", "set-option", "-pq",
+                       "remain-on-exit-format", ""});
         save({{"state", "submitting"}, {"remote_id", id}});
         if (cancelled()) return stopped;
         unconfirmed = "Gemini terminal input was not confirmed";
@@ -446,9 +462,10 @@ Outcome run_gemini(const Job &job, const Save &save) {
         while (Clock::now() < until && !cancelled()) {
             std::this_thread::sleep_until(std::min(until, Clock::now() + delay));
             delay = std::min(delay * 2, 2000ms);
-            std::string screen;
+            bool closed = false;
+            std::optional<std::string> screen;
             try {
-                screen = terminal.screen();
+                screen = reply_frame(terminal, closed);
             } catch (const Terminal::CaptureError &error) {
                 // One empty pane read may be transient. Do not repeat input,
                 // discard partial output, or accept data from a new session.
@@ -458,21 +475,16 @@ Outcome run_gemini(const Job &job, const Save &save) {
                     if (idle_conversation(terminal).id != id) throw SessionChanged{};
                 } catch (const Terminal::CaptureError &title) {
                     // Two empty reads alone do not prove the server exited.
-                    // Never reopen an unbound launch or replace partial evidence.
-                    if (fresh || !title.empty_read || !terminal.server_gone(error, title) ||
-                        partial || rejected || can_expand || expanded || clipped ||
-                        !receipts.observed.empty())
-                        throw;
-                    auto packet = reopen_receipt(terminal, launch, job, save, id, receipts, until);
-                    if (!packet) break;
-                    unconfirmed = "Could not verify or save Gemini receipt";
-                    return import_receipt(job, *packet);
+                    if (!title.empty_read || !terminal.server_gone(error, title)) throw;
+                    closed = true;
                 }
-                screen = terminal.screen();
-                if (idle_conversation(terminal).id != id) throw SessionChanged{};
+                if (!closed) {
+                    screen = reply_frame(terminal, closed);
+                    if (idle_conversation(terminal).id != id) throw SessionChanged{};
+                }
             }
-            if (screen != previous) {
-                previous = std::move(screen);
+            if (screen && *screen != previous) {
+                previous = std::move(*screen);
                 clipped.reset();
                 auto view = unwrap(previous);
                 auto pos = view.find(marker);
@@ -508,6 +520,17 @@ Outcome run_gemini(const Job &job, const Save &save) {
                 if (receipts.history_attempts_left && pos == view.npos && !rejected &&
                     !can_expand && clipped_receipt(view))
                     clipped.emplace(std::move(view));
+            }
+            if (closed) {
+                // Never reopen an unbound launch or replace partial evidence.
+                if (fresh || partial || rejected || can_expand || expanded || clipped ||
+                    !receipts.observed.empty() || cancelled())
+                    break;
+                Terminal resumed(p);
+                auto packet = reopen_receipt(resumed, launch, job, save, id, receipts, until);
+                if (!packet) break;
+                unconfirmed = "Could not verify or save Gemini receipt";
+                return import_receipt(job, *packet);
             }
             if (rejected && idle_conversation(terminal).id == id)
                 return {"unknown", {},

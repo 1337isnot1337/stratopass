@@ -1,4 +1,4 @@
-"""Close an actual private tmux server between execution and receipt collection."""
+"""Lose the client before collection, with and without a final frame in tmux."""
 import json
 import os
 from pathlib import Path
@@ -32,7 +32,13 @@ def draw(body):
 
 receipt = root / "receipt"
 if receipt.exists():
-    # The same conversation still shows the original command's completed result.
+    assert not retained, "The final frame was already visible"
+    # Loading a long conversation can outlast a ten-second reconnect.
+    sys.stdout.write("Loading conversation")
+    sys.stdout.flush()
+    if select.select([0], [], [], 10.5)[0]:
+        (root / "unexpected_key").touch()
+        sys.exit(1)
     draw(receipt.read_text().strip() + "\r\nremote workspace")
     if select.select([0], [], [], 8)[0] and os.read(0, 1):
         (root / "unexpected_key").touch()
@@ -52,13 +58,18 @@ while True:
 args = shlex.split(payload.decode("ascii"))
 assert len(args) == 4 and args[:3] == ["python3", "-I", "-c"]
 receipt.write_bytes(subprocess.check_output(args, stdin=subprocess.DEVNULL, timeout=5))
-# Exit while the pane still shows the paste. No result was displayed.
+if retained:
+    # The provider exits before the next poll and never saves this reply
+    # to its conversation. An extra top row allows for tmux's exit notice.
+    draw("\r\n" + receipt.read_text().strip() + "\r\nremote workspace")
+# Otherwise the pane still shows the paste, without the actual result.
 '''
 
-with tempfile.TemporaryDirectory() as tmp:
-    root = Path(tmp)
+
+def check(root, retained):
+    tmp = str(root)
     agy = root / "agy"
-    agy.write_text(f"#!{sys.executable} -IS\nconversation={conversation!r}\n" + driver)
+    agy.write_text(f"#!{sys.executable} -IS\nconversation={conversation!r}\nretained={retained!r}\n" + driver)
     agy.chmod(0o700)
     env = dict(PATH=tmp + os.pathsep + os.environ["PATH"], HOME=tmp,
                STRATO_STATE=str(root / "state"), LANG="C.UTF-8")
@@ -73,6 +84,11 @@ with tempfile.TemporaryDirectory() as tmp:
     assert (root / "runs").read_bytes() == b"x" and not (root / "unexpected_key").exists()
     assert (result.returncode, result.stdout, result.stderr) == (23, b"payload\0", b"diagnostic"), (
         result.returncode, result.stdout, result.stderr, job.get("message"))
-    assert (root / "clients").read_text().splitlines() == [conversation, conversation]
-    assert job.get("terminal_reopened") is True
+    assert (root / "clients").read_text().splitlines() == [conversation] * (1 if retained else 2)
+    assert job.get("terminal_reopened") is (None if retained else True)
     assert job["state"] == "failed" and job["exit"] == 23 and job["remote_id"] == conversation
+
+
+for retained in (True, False):
+    with tempfile.TemporaryDirectory() as tmp:
+        check(Path(tmp), retained)

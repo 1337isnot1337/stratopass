@@ -82,7 +82,10 @@ shift 5
 case "$1" in
     new-session) printf 'remote workspace\n' >pane ;;
     display-message) printf 'stratopass idle @SESSION@\n' ;;
-    capture-pane) /bin/cat pane ;;
+    set-option) : ;;
+    capture-pane)
+        /bin/cat pane
+        if [ "$#" -gt 3 ]; then printf '0\n'; fi ;;
     load-buffer) echo paste >>trace; /bin/cat >wire ;;
     paste-buffer) printf '! %s\nactivated bash mode\n' "$(/bin/cat wire)" >pane ;;
     send-keys)

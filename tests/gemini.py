@@ -26,6 +26,15 @@ if Path(__file__).name == "agy":
 assert args[:4] == ["-u", "-f", "/dev/null", "-S"]
 socket_path = Path(args[4])
 args = args[5:]
+if args == ["capture-pane", "-p", "-J", ";", "display-message", "-p", "#{pane_dead}"]:
+    # A failed read with no stdout also loses the status line.
+    import atexit, io
+    args = args[:3]
+    sys.stdout = capture = io.StringIO()
+    @atexit.register
+    def emit():
+        if capture.tell():
+            sys.__stdout__.write(capture.getvalue() + "0\n")
 trace = root / "trace"
 calls = [json.loads(line) for line in trace.read_text().splitlines()]
 with trace.open("a") as f:
@@ -251,7 +260,8 @@ bash = "activated bash mode · esc to cancel"
 collapsed = "! [Pasted text #1 $N chars]\n" + bash
 toggle = ["send-keys", "-l", "!"]
 paste = [toggle, ["load-buffer", "-"], ["paste-buffer", "-p", "-d"]]
-submit = [*paste, ["send-keys", "Enter"]]
+retain = ["set-option", "-p", "remain-on-exit", "on", ";", "set-option", "-pq", "remain-on-exit-format", ""]
+submit = [*paste, retain, ["send-keys", "Enter"]]
 
 
 def check(mode, screens, actions, code=None, workspace=conversation, *, redraw=False):
@@ -340,7 +350,7 @@ def check(mode, screens, actions, code=None, workspace=conversation, *, redraw=F
                 # The recovery client is read-only. Even a second disconnect
                 # cannot submit the job again or start a third client.
                 assert (root / "reopened").exists()
-                assert writes == [*actions, calls[0], ["kill-server"]], (mode, calls)
+                assert writes == [*actions, calls[0], ["kill-server"], ["kill-server"]], (mode, calls)
                 assert (root / "runs").read_bytes() == b"ran\n"
                 assert b"private-terminal-canary" not in result.stderr + listing.stdout
             else:
