@@ -220,6 +220,20 @@ if [ "$1" = slow ]; then exec sleep 5; fi
                 arg.encode() + b"\0" for arg in [label, *literal]), job
             assert (folder / "stderr").read_bytes() == f"{literal[0]}\0{label}\0".encode(), job
 
+        # Compact output preserves omission counts even when only stderr is cut.
+        (root / "remote" / "python3").symlink_to(sys.executable)
+        capture = ["--provider", "ssh", "-w", "build", "--capture", "3", "--", "/bin/sh", "-c"]
+        manifest.write_text(json.dumps([capture + ["printf good; printf warning >&2"],
+                                        capture + ["printf err0 >&2; exit 7"]]))
+        brief = subprocess.run([cli, "batch", manifest, "--brief"], cwd=root, env=env,
+                               capture_output=True, timeout=10)
+        assert brief.returncode == 7 and not brief.stderr, brief
+        lines = brief.stdout.splitlines()
+        assert [line[16:] for line in lines] == [b"\tdone\t0\t1\t4", b"\tfailed\t7\t0\t1"], brief
+        for line, outputs in zip(lines, [(b"ood", b"ing"), (b"", b"rr0")]):
+            folder = root / "state" / "jobs" / line[:16].decode()
+            assert tuple((folder / name).read_bytes() for name in ("stdout", "stderr")) == outputs
+
 
 def check_large_status():
     # Give the idle cancellation watch a chance to arm, then alternate 64 KiB
@@ -472,6 +486,16 @@ $HOME $(touch injected)
 LITERAL
 printf '%s\\0' "$@"
 """, stdout=b"$HOME $(touch injected)\n" + expected)
+# The stand-in and the client share only this test's temporary job store.
+# A direct SSH dispatch must be on record before the command starts.
+check([sys.executable, "-I", "-S", "-c", """
+import json, os
+from pathlib import Path
+[record] = (Path(os.environ["STRATO_STATE"]) / "jobs").glob("*/meta.json")
+job = json.loads(record.read_bytes())
+assert job["state"] == "submitting" and job["exit"] is None
+assert job["started_ms"] >= job["created_ms"] > 0
+"""])
 check(["/bin/sh", "-c", "exit 17"], code=17)
 check(["/bin/sh", "-c", "printf abcdef; printf xyz >&2; exit 23"], code=23,
       capture=2, stdout=b"abcdef", stderr=b"xyz", brief=True)

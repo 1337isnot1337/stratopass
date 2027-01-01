@@ -16,7 +16,7 @@ with tempfile.TemporaryDirectory() as tmp:
     manifest = root / "jobs with spaces.json"
     marker = root / "ran"
     literal = ["", "two words", "'quoted'", "$HOME", "$(touch injected)", "--dry-run", "--json",
-               "--one-per-account", "--account", "literal"]
+               "--one-per-account", "--brief", "--account", "literal"]
     record = [*local, "import json, sys; open(sys.argv[1], 'w').write(json.dumps(sys.argv[2:]))",
               str(marker), *literal]
 
@@ -31,10 +31,21 @@ with tempfile.TemporaryDirectory() as tmp:
     assert json.loads(marker.read_text()) == literal
     marker.unlink()
 
+    for flags in (["--brief", "--brief"], ["--check", "--brief"], ["--brief", "--check"],
+                  ["--dry-run", "--brief"], ["--brief", "--dry-run"], ["--brief", "--json"],
+                  ["--json", "--brief"]):
+        bad = batch(*flags)
+        assert bad.returncode == 125 and not bad.stdout and bad.stderr and not marker.exists(), bad
+
+    result = batch("--brief", "--jobs", "2", "--one-per-account")
+    assert result.returncode == 0 and not result.stderr and json.loads(marker.read_text()) == literal, result
+    assert [line[16:] for line in result.stdout.splitlines()] == ["\tdone\t0"] * 2
+    marker.unlink()
+
     manifest.write_text("[")
     assert batch().returncode != 0
     for invalid in [{}, [], [record, "echo"], [record, []], [record, [None]],
-                    [record, ["--dry-run", *record]],
+                    [record, ["--dry-run", *record]], [record, ["--brief", *record]],
                     [record, ["--provider", "local", "--json", "--", "true"]],
                     [record, [*local, "pass\0ignored"]], [record, ["--bogus", *record]]]:
         manifest.write_text(json.dumps(invalid))

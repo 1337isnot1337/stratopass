@@ -386,6 +386,15 @@ jobs:
           python3 -I benchmarks/slot_handoff.py "$RUNNER_TEMP/v0322/bin/stratopass" "$PWD/stage/bin/stratopass" --ticket
           bash scripts/install.sh --from "$PWD/dist" --prefix "$RUNNER_TEMP/v0322"
           cmp "$RUNNER_TEMP/v0322/bin/stratopass" "$PWD/stage/bin/stratopass"
+      - name: Check batch output and upgrades from v0.3.23
+        run: |
+          curl --proto '=https' --proto-redir '=https' -fsSL --retry 2 https://github.com/1337isnot1337/stratopass/releases/download/v0.3.23/stratopass-linux-x86_64.tar.gz -o "$RUNNER_TEMP/v0323.tar.gz"
+          echo "172d168d3d82f1205611fc657ab008846d124582a5dd10e8fe600bb8badbefde  $RUNNER_TEMP/v0323.tar.gz" | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/v0323"
+          tar -xzf "$RUNNER_TEMP/v0323.tar.gz" -C "$RUNNER_TEMP/v0323" bin/stratopass
+          python3 -I benchmarks/many.py "$RUNNER_TEMP/v0323/bin/stratopass" "$PWD/stage/bin/stratopass" --batch
+          bash scripts/install.sh --from "$PWD/dist" --prefix "$RUNNER_TEMP/v0323"
+          cmp "$RUNNER_TEMP/v0323/bin/stratopass" "$PWD/stage/bin/stratopass"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: verified-release

@@ -1,6 +1,6 @@
 # Offline resource benchmarks
 
-On Git pushes, CI compares the packaged Linux x86-64 candidate with checksum-verified v0.2.0, v0.3.1, v0.3.5, v0.3.6 and v0.3.7 releases on the same runner. The scripts use temporary local state and contact no providers.
+CI compares the packaged Linux x86-64 candidate with earlier releases on the same runner. The scripts use temporary local state and contact no providers. The [verification job](https://github.com/1337isnot1337/stratopass/blob/main/.github/workflows/ci.yml) lists the release checksums and commands for the full suite.
 
 Use a quiet Linux host with procfs, Python 3 and GNU time at `/usr/bin/time`. In a POSIX shell, set `baseline`, `previous`, `last`, `v036`, `v037` and `candidate` to the absolute paths of the verified v0.2.0, v0.3.1, v0.3.5, v0.3.6, v0.3.7 and current binaries, respectively. Run from the repository root.
 
@@ -36,6 +36,14 @@ Use a quiet Linux host with procfs, Python 3 and GNU time at `/usr/bin/time`. In
 )
 ```
 
+To compare terminal output and queue delays, set `v0322` and `v0323` to the verified v0.3.22 and v0.3.23 binaries.
+
+```sh
+python3 -I benchmarks/run_brief.py "$v0322" "$candidate"
+python3 -I benchmarks/slot_handoff.py "$v0322" "$candidate" --ticket
+python3 -I benchmarks/many.py "$v0323" "$candidate" --batch
+```
+
 ## What CI checks
 
 `resources.py` times one local `/bin/true`, a 32-job dry run and two serial batches. One batch runs `/bin/true` eight times. The other runs 32 shell commands with distinct binary logs and deliberate failures. The `stats` cases use two synthetic histories. One contains 5,000 successes. Half of the 20,000 jobs in the other are failures with diagnostics and token counts. A resource regression fails CI only when the increase exceeds both the relative and absolute thresholds in `GATES`.
@@ -59,6 +67,8 @@ CI fails the memory check if the CLI’s median peak resident memory (RSS) excee
 When comparing two builds that both expect `OK` and a space before the upload digest, use `transfer.py --framed-baseline`. Leave it off for v0.3.1, which expects the digest alone.
 
 `many.py` stores 128 finished local jobs with mixed exits. It checks that one grouped query returns the same rows in the same order as 128 separate calls. For `wait`, it also checks the first nonzero exit. Each measurement includes process startup. Child CPU excludes the Python driver.
+
+With `--batch`, `many.py` runs 128 commands per sample. Half use a local SSH stand-in. It checks the report against each saved job and both log files. The [Linux process I/O counters](https://man7.org/linux/man-pages/man5/proc_pid_io.5.html) `wchar` and `syscw` measure logical bytes and write calls during the batch, including pipes. The benchmark also measures the number of bytes sent to the terminal.
 
 `mixed.py` adds eight log reads and a health query to the 128-job workload. It checks that both builds produce the same output and leave all saved files unchanged.
 

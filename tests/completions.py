@@ -87,14 +87,17 @@ with tempfile.TemporaryDirectory() as tmp:
             check(shell, action + " --script sample.bin --", {"--stdin"}, {"--file"})
             check(shell, action + " --stdin ", {"-", "sample.bin"})
             check(shell, action + " --stdin - --python ", {"sample.bin"}, {"-"})
-        check(shell, "batch sample.bin --", {"--check", "--json", "--dry-run", "--jobs", "--one-per-account"})
+        check(shell, "batch sample.bin --", {"--check", "--json", "--dry-run", "--brief", "--jobs", "--one-per-account"})
+        check(shell, "batch sample.bin --brief --", {"--jobs", "--one-per-account"},
+              {"--brief", "--check", "--json", "--dry-run"})
         check(shell, "batch sample.bin --check --", {"--jobs", "--one-per-account"},
-              {"--check", "--json", "--dry-run"})
+              {"--check", "--json", "--dry-run", "--brief"})
         check(shell, "batch sample.bin --jobs 2 --one-per-account --", {"--check", "--json", "--dry-run"},
               {"--jobs", "--one-per-account"})
         check(shell, "batch sample.bin --one-per-account --check --", {"--jobs"},
               {"--one-per-account", "--json", "--dry-run", "--check"})
-        check(shell, "batch sample.bin --json --", {"--dry-run"}, {"--check"})
+        check(shell, "batch sample.bin --json --", {"--dry-run"}, {"--check", "--brief"})
+        check(shell, "batch sample.bin --dry-run --", {"--json"}, {"--check", "--brief"})
         check(shell, "batch sample.bin --jobs 1 --", {"--check"}, {"--jobs"})
         for action in ("status", "wait", "result"):
             check(shell, action + " 0123456789abcdef --", {"--brief", "--json"})

@@ -214,10 +214,12 @@ complete -c stratopass -n '__stratopass_command batch; and test (count (commandl
 set -l batch '__stratopass_command batch; and test (count (commandline -opc)) -ge 3'
 complete -c stratopass -n "$batch; and not contains -- --jobs (commandline -opc)[4..-2]" -l jobs -x -a '1 2 3 4 5 6 7 8 9 10' -d 'Maximum concurrent jobs'
 complete -c stratopass -n "$batch; and not contains -- --one-per-account (commandline -opc)[4..-1]" -l one-per-account -d 'Run one job at a time per account'
-set -l batch_output "$batch; and not contains -- --check (commandline -opc)[4..-1]"
+set -l batch_output "$batch; and not contains -- --check (commandline -opc)[4..-1]; and not contains -- --brief (commandline -opc)[4..-1]"
 complete -c stratopass -n "$batch_output" -l json -d 'Print JSON'
 complete -c stratopass -n "$batch_output" -l dry-run -d 'Validate without running'
-complete -c stratopass -n "$batch_output; and not contains -- --dry-run (commandline -opc)[4..-1]; and not contains -- --json (commandline -opc)[4..-1]" -l check -d 'Validate offline and print the planned count'
+set -l batch_exclusive "$batch_output; and not contains -- --dry-run (commandline -opc)[4..-1]; and not contains -- --json (commandline -opc)[4..-1]"
+complete -c stratopass -n "$batch_exclusive" -l brief -d 'Print one job ID, state and exit code per row'
+complete -c stratopass -n "$batch_exclusive" -l check -d 'Validate offline and print the planned count'
 
 set -l job '__stratopass_command wait status result logs cancel collect'
 complete -c stratopass -n "$job; and test (count (commandline -opc)) -eq 2" -a '(__stratopass_job_ids)' -d 'Job ID'
