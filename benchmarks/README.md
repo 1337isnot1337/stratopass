@@ -86,6 +86,23 @@ Use `--python-only` to compare `print('hello')` three ways without running the e
 
 Use `python3 benchmarks/codex_usage.py --cli codex THREAD_UUID` for provider-reported usage when available. Counters may cover several turns.
 
+### Account checks and result collection
+
+The [v0.3.8 candidate run](https://github.com/1337isnot1337/stratopass/actions/runs/53064944859/job/164320899967) compared Linux x86-64 binaries with offline providers. The runner made no cloud submissions.
+
+| Workload | Earlier release | v0.3.8 |
+| --- | ---: | ---: |
+| Plan 256 Codex jobs using one 1 MiB script | 1,104 ms (v0.3.1) | 3.71 ms |
+| Collect 1 MiB each of stdout and stderr | 70.4 ms (v0.3.7) | 55.3 ms |
+| Read a receipt alongside 16 MiB of CLI diagnostics | Unconfirmed (v0.3.7) | Verified exit 23 |
+| Median CLI peak memory on that diagnostic test | 22,776 KiB (v0.3.7) | 6,572 KiB |
+
+The table uses medians of three measured runs after warmup. Planning excludes VM startup and execution. The large receipt test checked every output byte. Its peak RSS, including the stand-in, was 33,196 KiB on both versions. The diagnostic test sampled the CLI separately. Truncating the actual result stream still leaves the job unconfirmed.
+
+In eight runs with 256 configured accounts and one caller, `accounts --brief` printed 83,537 bytes in total. `accounts --ready` printed 29,455 bytes for the same snapshots. It prints only ready accounts. With four callers listing 11 accounts at once, v0.3.7 flagged 45 free rows as busy across eight runs with compact quota data. The candidate flagged none. These counts depend on timing and the mix of available accounts.
+
+The [failure replay](https://github.com/1337isnot1337/stratopass/blob/v0.3.8/benchmarks/failure_replay.py) checks 41 synthetic jobs, including a program that returns 125 and two lost terminal acknowledgements. One lost acknowledgement follows execution and the other precedes it. Both outcomes must stay unconfirmed, with no second submission.
+
 ### Local overhead
 
 [Runner results](https://github.com/1337isnot1337/stratopass/actions/runs/53032900124) compare the two Linux x64 binaries on the same machine. Each median covers three measured samples after warmup. Batch runs are serial. These checks measure CLI overhead, excluding network time and VM startup.
