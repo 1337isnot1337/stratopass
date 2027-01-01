@@ -4,12 +4,15 @@ Local Gemini and Raft stand-ins execute the actual shell command. Count bytes
 before terminal framing and check the digest of the script seen by Python.
 With v0.3.27 first, add --preview to check plans and waits for an occupied slot.
 With v0.3.28 first, use --dock to check the smaller Dock portal limit.
+With v0.3.29 first, use --batch to measure CPU before dispatching repeated inputs.
 """
 import fcntl
 from hashlib import sha256, shake_256
 import json
 from pathlib import Path
+import resource
 import runpy
+from statistics import median
 import subprocess
 import sys
 import tempfile
@@ -106,8 +109,64 @@ def busy(binary, provider, workspace):
                     slot_wait_ms=job.get("slot_wait_ms"), command_bytes=job.get("command_bytes"))
 
 
+def batch_cpu(binary, option, data, count):
+    # A held account lock stops each worker after the final command encoding.
+    # Include all preflight, parsing, job metadata and slot checks in both runs.
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp).resolve()
+        registry = root / "accounts.json"
+        account = dict(provider="gemini", workspace=terminal["SESSION"])
+        registry.write_text(json.dumps({"accounts": {"vm": account}}))
+        registry.chmod(0o600)
+        state = root / "state"
+        env = dict(HOME=str(root), PATH=str(root), STRATO_STATE=str(state), STRATO_ACCOUNTS=str(registry))
+        (root / "cases.py").write_bytes(data)
+        rows = [["--account", "vm", "--tail", "44000" if i % 2 else "512", "--timeout", str(60 + i),
+                 option, "cases.py", "--", "probe", str(i)] for i in range(count)]
+        (root / "batch").write_text(json.dumps(rows))
+        (root / ".slots").mkdir(mode=0o700)
+
+        def cpu():
+            result = resource.getrusage(resource.RUSAGE_CHILDREN)
+            return result.ru_utime + result.ru_stime
+
+        with (root / ".slots/vm.lock").open("wb") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            start = cpu()
+            run = subprocess.run([binary, "batch", "batch", "--json", "--jobs", "1"],
+                                 cwd=root, env=env, capture_output=True, timeout=45)
+            elapsed = (cpu() - start) * 1000
+        assert run.returncode == 125 and not run.stderr
+        jobs = json.loads(run.stdout)
+        assert len({job["id"] for job in jobs}) == len(jobs) == count
+        for i, job in enumerate(jobs):
+            assert job["timeout"] == 60 + i and job["tail"] == (44000 if i % 2 else 512)
+            assert job["state"] == "blocked" and job["message"] == "account slot busy"
+            assert "started_ms" not in job
+        return round(elapsed, 2)
+
+
+def compare_batch(baseline, candidate):
+    data = test_matrix(12000)
+    count, samples = 16, 3
+    report = dict(input_bytes=len(data), rows=count, samples=samples)
+    for option in ("--python", "--stdin", "--file"):
+        results = {baseline: [], candidate: []}
+        for i in range(samples):
+            order = (baseline, candidate) if i % 2 == 0 else (candidate, baseline)
+            for binary in order:
+                results[binary].append(batch_cpu(binary, option, data, count))
+        old, new = median(results[baseline]), median(results[candidate])
+        assert old > 3 * new > 0
+        report[option[2:]] = dict(baseline_cpu_ms=old, candidate_cpu_ms=new)
+    return report
+
+
 def main():
     baseline, candidate = (Path(arg).resolve() for arg in sys.argv[1:3])
+    if sys.argv[3:] == ["--batch"]:
+        print(json.dumps(compare_batch(baseline, candidate)))
+        return
     if sys.argv[3:] == ["--dock"]:
         old, new = (busy(cli, "dock", "build.01") for cli in (baseline, candidate))
         assert old["preview_exit"] == 0 and new["preview_exit"] == 125
@@ -142,6 +201,6 @@ def main():
 
 if __name__ == "__main__":
     if (not __debug__ or not sys.platform.startswith("linux") or len(sys.argv) < 3 or
-            sys.argv[3:] not in ([], ["--preview"], ["--dock"])):
-        raise SystemExit("Run on Linux with assertions enabled: command_limit.py BASELINE CANDIDATE [--preview | --dock]")
+            sys.argv[3:] not in ([], ["--preview"], ["--dock"], ["--batch"])):
+        raise SystemExit("Run on Linux with assertions enabled: command_limit.py BASELINE CANDIDATE [--preview | --dock | --batch]")
     main()

@@ -61,6 +61,10 @@ Run `python3 -I benchmarks/history.py V0328 CANDIDATE --provider` to find the te
 
 Run `python3 -I benchmarks/command_limit.py V0328 CANDIDATE --dock` to compare checks for an oversized Dock request while the account slot is locked. It uses a one-second wait budget and no provider connection.
 
+Run `python3 -I benchmarks/command_limit.py V0329 CANDIDATE --batch` on Linux to compare CPU time spent preparing 16 jobs that use one 720,469-byte input. A held account slot stops each row after encoding. Each version runs the same batch three times with a Python script, three times with stdin and three times with `--file`.
+
+Run `python3 -I benchmarks/completed_batch.py V0329 CANDIDATE` for completed jobs. A local Raft stand-in executes each wrapper once. The benchmark compares the first 30 Python modules in the benchmarks directory and a generated test matrix. It checks every digest, job ID, stream and exit code. With one worker, Linux `schedstat` reports the CLI’s own CPU time. The process tree measurement includes the stand-in and programs.
+
 `batch_scripts.py --agent` plans 256 Codex agent requests sharing a 1 MiB script. It verifies every plan without starting Codex. `idle.py` counts voluntary context switches in the CLI while its child waits on a local socket for 1.5 seconds. This single observation measures how often a sleeping process yields the CPU. It cannot measure energy consumption.
 
 `accounts.py` checks 256 offline plans against synthetic registries of 11 and 256 accounts. It verifies ordering and absence of job state, with no calls to SSH or a quota adapter. `--pinned-fixture` measures inventory with shared and distinct identities. Version 0.2.0 predates accounts.

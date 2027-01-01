@@ -109,12 +109,11 @@ inline constexpr CommandLimit command_limit(std::string_view provider) {
     if (provider == "gemini" || provider == "raft") return {128 * 1024, terminal_size_error};
     return {0, nullptr};
 }
-// Serial batch planning can reuse the last encoded script and input while
-// still sizing each command with its own arguments, timeout and output limit.
+// Serial planning retains the last input of each type. Execution workers
+// copy only immutable references and build their own command for each job.
 struct CommandPreview {
     struct Input {
-        Script bytes;
-        std::string fast, compact;
+        Script bytes, fast, compact;
     } script, input;
 };
 std::string remote_command(const Job &j, CommandPreview *preview = nullptr);
