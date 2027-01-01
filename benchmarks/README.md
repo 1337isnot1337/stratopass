@@ -113,6 +113,21 @@ We closed the Gemini client after a real VM had printed the complete result, bef
 
 This was one forced disconnect per build. The [offline test](https://github.com/1337isnot1337/stratopass/blob/v0.3.10/tests/gemini_disconnect.py) covers both a client exit and the loss of the entire terminal.
 
+### Large output limits and short replies
+
+With agy 1.6.7 or later, StratoPass can start a command in a smaller terminal and widen it only if the reply gets cut off.
+
+The [v0.3.11 release check](https://github.com/1337isnot1337/stratopass/actions/runs/53086132573/job/164388751477) compared the same commands and output limits on Linux x86-64 with a simulated terminal. Each run requested 44,500 bytes per stream and used 80 rows.
+
+| Command sent | Reply | v0.3.10 columns | v0.3.11 at launch | v0.3.11 after reply |
+| --- | --- | ---: | ---: | ---: |
+| 1,367 bytes | Fits on screen | 2,048 | 512 | 512 |
+| 12,996 bytes | Clipped at 512 columns | 4,096 | 512 | 2,304 |
+
+Column counts describe screen size only. Run [terminal_cost.py](https://github.com/1337isnot1337/stratopass/blob/v0.3.11/benchmarks/terminal_cost.py) with both binaries in version order and append `--viewport` to reproduce the comparison.
+
+In a separate live VM check, StratoPass sent one command, widened the original terminal once and verified the last 44,500 bytes of both stdout and stderr. It reported 32 omitted bytes on stdout, 64 on stderr and exit code 23. The [tmux tests](https://github.com/1337isnot1337/stratopass/blob/v0.3.11/tests/gemini_disconnect.py) also check that a changed session or conflicting reply leaves the job unconfirmed.
+
 ### Account checks and result collection
 
 The [v0.3.8 candidate run](https://github.com/1337isnot1337/stratopass/actions/runs/53064944859/job/164320899967) compared Linux x86-64 binaries with offline providers. The runner made no cloud submissions.
