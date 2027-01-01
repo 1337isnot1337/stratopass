@@ -213,6 +213,7 @@ For jobs with a positive `--wait-slot`, `status ID --json` reports `slot_wait_ms
 stratopass health --brief
 stratopass health --since 86400 --json
 stratopass list --limit 10 --json
+stratopass list --account build --state unknown --limit 10 --brief
 stratopass prune --older-than 604800
 ```
 
@@ -252,7 +253,11 @@ When a saved message gives no more detail, health uses `submission_unconfirmed` 
 
 For Codex agent jobs, `health --json` groups reported token counts by alias under `account_codex_usage`. Each field shows the total and mean across measured jobs, plus counts of jobs with a reading (`known`) and without one (`unknown`). This includes program failures and unconfirmed executions. Missing, all-zero or inconsistent readings count as unknown. Fields without any measurements are omitted. Overflow sets both values to null and adds `overflow`. These are recorded turns only. Billing may include other activity.
 
-`list` shows the newest jobs first. If jobs share a creation time, the higher job ID comes first. `--limit` uses the same order and keeps only the requested records in memory. It still checks every local job. Pruning previews how many bytes old successful logs occupy. Add `--apply` to remove those output files. Metadata, failures and unconfirmed jobs remain. A pruned job keeps its original exit in JSON and reports unavailable output on text replay.
+`list` shows the newest jobs first. Filter by the exact recorded account name with `--account NAME`, even if you’ve removed the alias. Use `--state` to select one of `queued`, `submitting`, `running`, `awaiting_receipt`, `done`, `failed`, `blocked`, `cancelled` or `unknown`. StratoPass checks for abandoned workers on matching accounts before it filters by state.
+
+`--limit N` keeps the newest N matches in memory. Ties go to the higher job ID. The CLI still reads local metadata to find the matches. `--brief` prints the local job ID, state and exit code (`-` if unconfirmed). If output was truncated, the last two columns show bytes dropped from stdout and stderr. Use `--json` for complete records.
+
+Pruning previews how many bytes old successful logs occupy. Add `--apply` to remove those output files. Metadata, failures and unconfirmed jobs remain. A pruned job keeps its original exit in JSON and reports unavailable output on text replay.
 
 ## Output, files and privacy
 

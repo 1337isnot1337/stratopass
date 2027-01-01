@@ -180,7 +180,7 @@ _stratopass() {
             health|list|prune)
                 case $cmd in
                     health) words='--brief --json --since --account' ;;
-                    list) words='--json --limit' ;;
+                    list) words='--brief --json --limit --account --state' ;;
                     prune) words='--older-than --apply --json' ;;
                 esac
                 local opt
@@ -190,6 +190,12 @@ _stratopass() {
                         --json) words=${words/--brief/} ;;
                         --brief) words=${words/--json/} ;;
                         --apply) ;;
+                        --state)
+                            if (( ++i >= COMP_CWORD )); then
+                                words='queued submitting running done failed unknown blocked awaiting_receipt cancelled'
+                                break
+                            fi
+                            ;;
                         --since|--account|--limit|--older-than) (( ++i < COMP_CWORD )) || return 0 ;;
                         *) return 0 ;;
                     esac
