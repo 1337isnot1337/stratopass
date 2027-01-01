@@ -336,21 +336,16 @@ std::optional<Outcome> try_import_receipt(const Job& j, std::string_view respons
     const auto out = decode_tail(r, compact ? "o" : "stdout", limit, compact);
     const auto err = decode_tail(r, compact ? "e" : "stderr", limit, compact);
     const int code = r.at("exit").get<int>();
-    // Both counts are validated unsigned integers. Keep the compact log format
-    // without building a second JSON object or copying either stream into it.
     const auto out_dropped = r.at(compact ? "od" : "stdout_dropped").get<std::uint64_t>();
     const auto err_dropped = r.at(compact ? "ed" : "stderr_dropped").get<std::uint64_t>();
     if ((out_dropped > 0 && out.size() != limit) || (err_dropped > 0 && err.size() != limit))
         throw std::runtime_error("Receipt reports dropped bytes without a full tail");
-    const auto metadata = "{\"stderr_dropped\":" + std::to_string(err_dropped) +
-                          ",\"stdout_dropped\":" + std::to_string(out_dropped) + "}\n";
     try {
         atomic_write(j.dir / "stdout", out);
         atomic_write(j.dir / "stderr", err);
-        atomic_write(j.dir / "receipt.json", metadata);
     } catch (const std::exception&) {
         throw std::runtime_error("Unable to store receipt files");
     }
-    return Outcome{code == 0 ? "done" : "failed", code, {}};
+    return Outcome{code == 0 ? "done" : "failed", code, {}, Outcome::Dropped{out_dropped, err_dropped}};
 }
 } // namespace sf

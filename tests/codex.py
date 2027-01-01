@@ -344,13 +344,13 @@ def check(mode, args, state, code, *, script=None, stdin_script=None, stdout=b""
             else:
                 assert "declined execution" not in job.get("message", "")
             assert not list(store.rglob("receipt.json")) and b"unverified" not in saved
+            assert "stdout_dropped" not in job and "stderr_dropped" not in job
             return
         assert result.returncode == job["exit"] == code, (result, job)
         [out] = store.rglob("stdout")
         assert out.read_bytes() == stdout and out.with_name("stderr").read_bytes() == stderr
-        assert json.loads(out.with_name("receipt.json").read_text()) == {
-            "stdout_dropped": od, "stderr_dropped": ed
-        }
+        assert (job["stdout_dropped"], job["stderr_dropped"]) == (od, ed)
+        assert not out.with_name("receipt.json").exists()
 
 
 for mode in ("bad-tool", "late-conflict", "partial", "wrong-job", "ambiguous", "no-ack", "oversize-stdout", "cut-event", "invalid-kind",

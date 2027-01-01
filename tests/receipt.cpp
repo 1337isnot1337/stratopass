@@ -167,16 +167,15 @@ void test_receipts() {
     check(success.state == "done" && success.code == 0, "wrong success outcome");
     auto read = [&](const char* name) { return sf::read_file(job.dir / name, 1024); };
     check(read("stdout") == out && read("stderr") == err, "binary output changed");
-    const auto metadata = read("receipt.json");
-    const auto counts = json::parse(metadata);
-    check(counts.at("stdout_dropped").is_number_unsigned() &&
-          counts == json{{"stdout_dropped", max_count}, {"stderr_dropped", 0}}, "wrong dropped counts");
+    check(success.dropped && success.dropped->out == max_count && success.dropped->err == 0,
+          "wrong dropped counts");
+    check(!fs::exists(job.dir / "receipt.json"), "duplicate receipt metadata");
 
     // A bad second stream must leave even the first stream of a previous import intact.
     expect_rejection(job, changed({{"stdout", ""}, {"stdout_sha256", sf::sha256("")},
                                    {"stderr", "YWJj"}, {"stdout_dropped", 0}}),
                      "bad stderr on reimport");
-    check(read("stdout") == out && read("stderr") == err && read("receipt.json") == metadata,
+    check(read("stdout") == out && read("stderr") == err && !fs::exists(job.dir / "receipt.json"),
           "rejected receipt changed previous files");
 
     const auto failed = sf::import_receipt(job, changed({{"exit", 255}}));
@@ -187,9 +186,10 @@ void test_receipts() {
     check(read("stdout") == out && read("stderr") == "abcd", "full tails changed");
 
     job.tail = 0;
-    check(sf::import_receipt(job, empty).state == "done", "rejected dropped bytes with zero tail");
+    const auto zero = sf::import_receipt(job, empty);
+    check(zero.state == "done", "rejected dropped bytes with zero tail");
     check(read("stdout").empty() && read("stderr").empty(), "empty streams retained old bytes");
-    check(json::parse(read("receipt.json")) == json{{"stdout_dropped", 3}, {"stderr_dropped", 7}},
+    check(zero.dropped && zero.dropped->out == 3 && zero.dropped->err == 7,
           "metadata retained old counts");
 
     // Discovery may discard parsed payloads, but must compare and return the original bytes.
@@ -241,7 +241,7 @@ void test_compressed_tails() {
     check(sf::find_receipt(response, job.id) == response, "compressed receipt not found");
     const auto result = sf::import_receipt(job, response);
     check(result.state == "failed" && result.code == 23, "compressed exit changed");
-    check(json::parse(sf::read_file(job.dir / "receipt.json", 1024)).at("stdout_dropped") == 11,
+    check(result.dropped && result.dropped->out == 11,
           "compressed drop count changed");
     reject({{"stdout", "AA=="}}, "two representations of stdout");
     reject({{"stdout_sha256", sf::sha256(packed)}}, "digest over compressed bytes");
@@ -339,8 +339,8 @@ void test_compact_receipts() {
         check(result.state == "failed" && result.code == 17, "wrong compact exit");
         check(sf::read_file(job.dir / "stdout", 4) == "\0\xff\n\0"s &&
               sf::read_file(job.dir / "stderr", 4) == "\xfb\xff"s, "compact stream bytes changed");
-        check(json::parse(sf::read_file(job.dir / "receipt.json", 1024)) ==
-                  json{{"stdout_dropped", dropped}, {"stderr_dropped", 0}}, "wrong compact counts");
+        check(result.dropped && result.dropped->out == dropped && result.dropped->err == 0,
+              "wrong compact counts");
     }
 }
 } // namespace

@@ -83,7 +83,8 @@ def sample(binary, payload, provider="codex-agent"):
             raise ValueError("collection exited unsuccessfully")
         record = json.loads(result.stdout)
         saved = json.loads(meta.read_text())
-        counts = json.loads((job / "receipt.json").read_text())
+        legacy = job / "receipt.json"
+        counts = json.loads(legacy.read_text()) if legacy.exists() else {k: saved[k] for k in DROPPED}
         expected = dict(initial, state="done", exit=0, manual=True, **DROPPED)
         if result.stderr or saved != record or counts != DROPPED:
             raise ValueError("incorrect collection metadata or unexpected stderr")

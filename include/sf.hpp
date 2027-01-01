@@ -35,6 +35,9 @@ struct Outcome {
     std::string state;
     std::optional<int> code;
     std::string message;
+    // A verified receipt reports both counts, even when both are zero.
+    struct Dropped { std::uint64_t out, err; };
+    std::optional<Dropped> dropped = std::nullopt;
 };
 struct Capture {
     int code = -1;

@@ -554,10 +554,10 @@ void finish(const fs::path &dir, json &m, const Outcome &o) {
             }
         }
     }
-    if (o.code && m.at("provider") != "local" && fs::exists(dir / "receipt.json")) {
-        auto counts = json::parse(read_file(dir / "receipt.json", 4096));
-        for (const auto *field : {"stdout_dropped", "stderr_dropped"})
-            if (counts.at(field).is_number_unsigned()) m[field] = counts.at(field);
+    // Publish the counts and exit together, after both stream files are complete.
+    if (o.dropped) {
+        m["stdout_dropped"] = o.dropped->out;
+        m["stderr_dropped"] = o.dropped->err;
     }
     persist(dir, m);
 }
