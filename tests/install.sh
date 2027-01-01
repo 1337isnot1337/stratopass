@@ -75,6 +75,23 @@ for _ in 1 2; do
     cmp "$binary" home/.local/bin/stratopass
     cmp expected home/.local/bin/.stratopass.sha256
 done
+# Online reinstalls may use a matching executable. Offline installs must
+# always read the named archive, including when the destination is current.
+printf '# %s  %s/bin/stratopass\n' "${binary_sum%% *}" "$archive" >> release/SHA256SUMS
+install_local
+mv "release/$archive" pending
+reject "$tmp/home/.local"
+mv pending "release/$archive"
+# Reject duplicate and mismatched executable records before running a binary.
+printf '# %s  %s/bin/stratopass\n' "${binary_sum%% *}" "$archive" >> release/SHA256SUMS
+reject "$tmp/home/.local"
+manifest "$archive"
+printf '# %064d  %s/bin/stratopass\n' 0 "$archive" >> release/SHA256SUMS
+reject "$tmp/home/.local"
+cmp "$binary" home/.local/bin/stratopass
+cmp expected home/.local/bin/.stratopass.sha256
+manifest "$archive"
+
 install_local --prefix "$tmp/custom prefix"
 test -x "custom prefix/bin/stratopass"
 cmp "$binary" "custom prefix/bin/stratopass"

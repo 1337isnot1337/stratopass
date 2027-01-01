@@ -16,7 +16,7 @@ Linux or macOS (Bash)
 ```bash
 set -euo pipefail
 curl -q -fsSL --proto '=https' --proto-redir '=https' -o install.sh https://raw.githubusercontent.com/1337isnot1337/stratopass/v0.3.30/scripts/install.sh
-expected=6501167ce6ee0c575b61c421d584b3f3336e62fe2375111a3d00306c54e288f0
+expected=d42d8eff62f6b04678116a4a1d4be89efc2102a1ca4ad4832d29e08a8f5674ed
 if command -v sha256sum >/dev/null; then actual=$(sha256sum < install.sh); else actual=$(shasum -a 256 < install.sh); fi
 [[ ${actual%% *} == "$expected" ]] || exit 1
 bash install.sh

@@ -12,6 +12,8 @@ Follow [agent setup](https://github.com/1337isnot1337/stratopass/blob/main/llms.
 | macOS Intel and Apple silicon | `bash scripts/install.sh` | `$HOME/.local/bin/stratopass` |
 | Windows x64 and ARM64 | `pwsh -NoProfile -File scripts/install.ps1` | `$env:LOCALAPPDATA\StratoPass\bin\stratopass.exe` |
 
+On Linux and macOS, rerunning the installer fetches a fresh `SHA256SUMS`. If your installation receipt matches the executable digest in the manifest, the installer verifies a private copy of the installed binary and skips the archive download. A changed copy fails verification. Older manifests without executable digests still require the archive.
+
 To install offline, download the matching [archive](https://github.com/1337isnot1337/stratopass/releases) and `SHA256SUMS` to one directory. Pass `--from DIR` on Unix or `-From DIR` on Windows. To change the destination prefix use `--prefix DIR` or `-Prefix DIR`.
 
 Linux releases are built on Ubuntu 22.04. They require the glibc loader and compatible `libc.so.6`, `libgcc_s.so.1`, `libstdc++.so.6`, `libz.so.1` and `libcrypto.so.3` (OpenSSL 3). The installer selects by kernel and CPU architecture. These binaries cannot run on musl alone. There is no static Linux archive.

@@ -63,10 +63,11 @@ def check_version_sources(root):
             installer_tag(root)
 
 
-def artifact(root, target):
+def artifact(root, target, payload=None):
     folder = root / target
-    folder.mkdir(parents=True)
-    payload = target.encode("ascii")  # Deliberately not an executable.
+    folder.mkdir(parents=True, exist_ok=True)
+    if payload is None:
+        payload = target.encode("ascii")  # Deliberately not an executable.
     if target.startswith("windows-"):
         archive = folder / f"stratopass-{target}.zip"
         with zipfile.ZipFile(archive, "w") as package:
@@ -123,11 +124,28 @@ with tempfile.TemporaryDirectory(prefix="release checks ") as temp:
     sums.write_bytes(valid)
     reject("invalid executable", b"expected exactly one StratoPass executable")
 
-    # Isolate only the binary header checks. Exercise real archive staging,
-    # hashing, version validation and manifest generation for all six targets.
+    # Exercise the Unix header checks and hash the complete member, including
+    # the body after the header. Windows uses an independent receipt.
+    executables = {}
+    for target, machine in release["MACHINES"].items():
+        if target.startswith("windows-"):
+            continue
+        header = bytearray(64)
+        if target.startswith("linux-"):
+            header[:7] = b"\x7fELF\x02\x01\x01"
+            header[16:18] = (3).to_bytes(2, "little")
+            header[18:20] = machine.to_bytes(2, "little")
+        else:
+            header[:4] = b"\xcf\xfa\xed\xfe"
+            header[4:8] = machine.to_bytes(4, "little")
+            header[12:16] = (2).to_bytes(4, "little")
+        payload = bytes(header) + target.encode("ascii")
+        path = artifact(artifacts, target, payload)
+        executables[path.name] = hashlib.sha256(payload).hexdigest()
+
     dist = root / "release"
     assemble = release["assemble"]
-    with patch.dict(assemble.__globals__, unix_binary=lambda *_: True, windows_binary=lambda *_: True):
+    with patch.dict(assemble.__globals__, windows_binary=lambda *_: True):
         assemble(artifacts, dist, tag)
     assert {p.name for p in dist.iterdir()} == {"SHA256SUMS", *(p.name for p in archives)}
     expected = []
@@ -135,4 +153,6 @@ with tempfile.TemporaryDirectory(prefix="release checks ") as temp:
         data = path.read_bytes()
         assert (dist / path.name).read_bytes() == data, path.name
         expected.append(f"{hashlib.sha256(data).hexdigest()}  {path.name}")
+        if path.name in executables:
+            expected.append(f"# {executables[path.name]}  {path.name}/bin/stratopass")
     assert sorted((dist / "SHA256SUMS").read_bytes().decode("ascii").splitlines()) == sorted(expected)

@@ -142,6 +142,23 @@ if [[ $file == install.sh && $CASE == failed-download ]]; then exit 22; fi
                 assert result.returncode == 0 and not result.stderr, result
                 assert os.access(dest, os.X_OK) and dest.read_bytes() == exe.read_bytes(), result
 
+                # A repeat still fetches the pinned installer and manifest.
+                # A local receipt alone cannot authenticate the installed bytes.
+                record = f"# {hashlib.sha256(exe.read_bytes()).hexdigest()}  {archive}/bin/stratopass\n"
+                (fixtures / "SHA256SUMS").write_text(f"{checksum}  {archive}\n" + record, encoding="ascii")
+                for changed in (False, True):
+                    if changed:
+                        dest.write_bytes(b"changed local copy")
+                    original = dest.read_bytes()
+                    trace.write_bytes(b"")
+                    again = subprocess.run([*shell, bootstrap], cwd=run, env=clean, stdin=subprocess.DEVNULL,
+                                           capture_output=True, timeout=30)
+                    assert trace.read_text().splitlines() == [name, "SHA256SUMS"], again
+                    assert again.returncode == int(changed), again
+                    assert dest.read_bytes() == original
+                    if changed:
+                        assert b"SHA-256 mismatch for bin/stratopass" in again.stderr, again
+
     redirected = work / "redirected input"
     redirected.write_bytes(b"next command\r\n\x1a\0\xff")
     options = dict(cwd=work, env=env, capture_output=True, timeout=30, check=True)

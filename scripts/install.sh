@@ -227,27 +227,41 @@ fetch() {
 # supplied by the checksum file.
 fetch SHA256SUMS
 record='^([[:xdigit:]]{64}) [ *](.+)$'
+member=bin/stratopass
 expected=
+executable_digest=
 while IFS= read -r line || [[ -n $line ]]; do
     line=${line%$'\r'}
     if [[ $line =~ $record && ${BASH_REMATCH[2]} == "$archive" ]]; then
         [[ -z $expected ]] || fail "Duplicate checksum for $archive"
         expected=${BASH_REMATCH[1]}
+    elif [[ $line == '# '* && ${line:2} =~ $record && ${BASH_REMATCH[2]} == "$archive/$member" ]]; then
+        [[ -z $executable_digest ]] || fail "Duplicate checksum for $member"
+        executable_digest=${BASH_REMATCH[1]}
     fi
 done < "$stage/SHA256SUMS"
 [[ -n $expected ]] || fail "Missing checksum for $archive"
-fetch "$archive"
-actual=$("${sha[@]}" < "$stage/$archive")
-(shopt -s nocasematch; [[ ${actual%% *} == "$expected" ]]) || fail "SHA-256 mismatch for $archive"
-
-# Stream a single member to a file we name. Never unpack archive paths.
-member=bin/stratopass
-[[ $(tar -tzf "$stage/$archive" "$member") == "$member" ]] || fail "Expected one $member"
 exe=$stage/stratopass
-tar -xOzf "$stage/$archive" "$member" > "$exe"
-chmod 755 "$exe"
+# A receipt is a hint, never proof. Only reuse a private copy after
+# checking its bytes against the freshly fetched release manifest.
+if [[ -z $from && -n $executable_digest && $saved == "$executable_digest" && $saved_target == "$target" &&
+      ! -L $dest && -f $dest && -x $dest ]]; then
+    cp "$dest" "$exe"
+else
+    fetch "$archive"
+    actual=$("${sha[@]}" < "$stage/$archive")
+    (shopt -s nocasematch; [[ ${actual%% *} == "$expected" ]]) || fail "SHA-256 mismatch for $archive"
+
+    # Stream a single member to a file we name. Never unpack archive paths.
+    [[ $(tar -tzf "$stage/$archive" "$member") == "$member" ]] || fail "Expected one $member"
+    tar -xOzf "$stage/$archive" "$member" > "$exe"
+fi
 fresh=$("${sha[@]}" < "$exe")
 fresh=${fresh%% *}
+if [[ -n $executable_digest ]]; then
+    (shopt -s nocasematch; [[ $fresh == "$executable_digest" ]]) || fail "SHA-256 mismatch for $member"
+fi
+chmod 755 "$exe"
 
 # Lock the stable bin directory after downloading. The staged CLI locks
 # a duplicate of fd 9 during its version check. Bash keeps the lock through
