@@ -102,7 +102,7 @@ Repeating `accounts add` with the same name and settings succeeds without rewrit
 
 If other agents share an account, add `--wait-slot 30` to `run`, `submit` or a batch row. The job waits up to 30 seconds for that account’s local lock. The default is zero. A busy slot at expiry returns `blocked` and exit 125. The program’s `--timeout` is separate.
 
-Starting with v0.3.13, workers using the same local account registry and alias get the slot in the order they join the queue. A new command with no wait budget returns `blocked` if someone is already waiting. Older clients and other aliases don’t participate in that order. A cancelled, expired or crashed worker loses its place.
+Starting with v0.3.14, workers using the same local account registry and alias get the slot in the order they join the queue. A new command with no wait budget returns `blocked` if someone is already waiting. Older clients and other aliases don’t participate in that order. A cancelled, expired or crashed worker loses its place.
 
 You can cancel a queued job by ID. Each waiting job occupies one batch worker. StratoPass checks quota once it holds the lock. It never switches accounts or retries a dispatch.
 
