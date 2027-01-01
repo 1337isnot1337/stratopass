@@ -404,6 +404,15 @@ jobs:
           python3 -I benchmarks/input_transfer_cost.py "$RUNNER_TEMP/v0324/bin/stratopass" "$PWD/stage/bin/stratopass" --framed
           bash scripts/install.sh --from "$PWD/dist" --prefix "$RUNNER_TEMP/v0324"
           cmp "$RUNNER_TEMP/v0324/bin/stratopass" "$PWD/stage/bin/stratopass"
+      - name: Check terminal command sizes and upgrades from v0.3.25
+        run: |
+          curl --proto '=https' --proto-redir '=https' -fsSL --retry 2 https://github.com/1337isnot1337/stratopass/releases/download/v0.3.25/stratopass-linux-x86_64.tar.gz -o "$RUNNER_TEMP/v0325.tar.gz"
+          echo "1873ca2e0784376f38177116b134e8ab5c712c092db61c6180e1064ca3edea01  $RUNNER_TEMP/v0325.tar.gz" | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/v0325"
+          tar -xzf "$RUNNER_TEMP/v0325.tar.gz" -C "$RUNNER_TEMP/v0325" bin/stratopass
+          python3 -I benchmarks/command_limit.py "$RUNNER_TEMP/v0325/bin/stratopass" "$PWD/stage/bin/stratopass"
+          bash scripts/install.sh --from "$PWD/dist" --prefix "$RUNNER_TEMP/v0325"
+          cmp "$RUNNER_TEMP/v0325/bin/stratopass" "$PWD/stage/bin/stratopass"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: verified-release
