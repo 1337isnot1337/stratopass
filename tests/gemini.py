@@ -55,8 +55,8 @@ if args[0] == "new-session":
     assert "runningLightSpeed" not in settings  # Older clients get just the title setting.
     command = settings["title"]["command"]
     callback = shlex.split(command)
-    assert len(callback) == 3 and callback[0] == "exec" and Path(callback[1]).is_absolute()
-    assert callback[2] == "--gemini-title"
+    assert len(callback) == 4 and callback[0] == "exec" and Path(callback[1]).is_absolute()
+    assert callback[2:] == ["--gemini-title", str(socket_path.parent)]
     session_id = args[-1] if "--resume" in args else fresh_id
     metadata = dict(agent_state="idle", conversation_id=session_id, email="private")
     if mode == "fresh-uninitialized":
@@ -77,8 +77,24 @@ if args[0] == "new-session":
         metadata["agent_state"] = "working"
     if mode == "queued":
         metadata["pending_input_count"] = 1
-    title = subprocess.check_output(["/bin/sh", "-c", command], input=json.dumps(metadata).encode(),
-                                    env={"PATH": "/nonexistent"}, timeout=2)
+    def update():
+        return subprocess.check_output(["/bin/sh", "-c", command], input=json.dumps(metadata).encode(),
+                                       env={"PATH": "/nonexistent"}, timeout=2)
+
+    if mode in ("trust", "queued", "busy", "fresh-short"):
+        # The receiver is optional. Only an idle title with a full ID wakes it.
+        import select, socket
+        address = socket_path.with_name("title")
+        with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as inbox:
+            inbox.bind(str(address))
+            title = update()
+            ready = select.select([inbox], [], [], 0)[0]
+            assert bool(ready) == (mode == "trust")
+            if ready:
+                assert inbox.recv(128) == b"."
+        address.unlink()
+    else:
+        title = update()
     assert b"private" not in title
     (root / "title").write_bytes(title)
 elif args[:3] == ["capture-pane", "-p", "-J"]:
@@ -87,6 +103,13 @@ elif args[:3] == ["capture-pane", "-p", "-J"]:
     # Scripted history may remain visible after Enter, before the receipt appears.
     if index >= len(screens) and (root / "receipt").exists():
         text = (root / "receipt").read_text()
+        if mode == "title-wake" and index == len(screens):
+            # A signal is just a hint. It cannot stand in for a receipt.
+            import socket
+            with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as sender:
+                sender.sendto(b".", str(socket_path.with_name("title")))
+            print("still running")
+            sys.exit()
         if mode.startswith("reopen-") or mode in ("read-present", "read-ambiguous"):
             if starts == 1 and mode.startswith("reopen-client"):
                 print("remote workspace")
@@ -576,6 +599,7 @@ check("precondition-wrong-id", [remote, bash, collapsed, rejected], submit)
 check("precondition-busy", [remote, bash, collapsed, rejected, rejected], submit)
 check("stale-before-receipt", [remote, bash, collapsed, "● ! $COMMAND old" + error + "\n● ! $COMMAND"], submit, 0)
 check("success", ["Loading conversation", remote, bash, bash, collapsed], submit, 0)
+check("title-wake", [remote, bash, collapsed, "running", "running"], submit, 23)
 check("small-script", [remote, bash, "! $COMMAND\n" + bash], submit, 23)
 check("python-stdin", [remote, bash, "! $COMMAND\n" + bash], submit, 23, workspace=conversation.upper())
 check("binary-stdin", [remote, bash, collapsed], submit, 23)

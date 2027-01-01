@@ -41,7 +41,8 @@ def measure(binary):
         root = Path(tmp)
         env = dict(HOME=tmp, STRATO_STATE=str(root / "state"), PATH=tmp)
         command = callback(binary, root, env)
-        native = shlex.split(command) == ["exec", str(binary), "--gemini-title"]
+        args = shlex.split(command)
+        native = args[:3] == ["exec", str(binary), "--gemini-title"]
         if native:
             env["PATH"] = str(root / "empty")
         inputs = [(json.dumps(dict(conversation_id=SESSION, agent_state="idle", pending_input_count=n,

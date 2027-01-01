@@ -1301,10 +1301,10 @@ int main(int argc, char **argv) {
         const int mode = i == STDOUT_FILENO ? O_RDONLY : O_RDWR;
         if (::fcntl(i, F_GETFD) < 0 && ::open("/dev/null", mode) != i) return 125;
     }
-    if (argc == 2 && std::string_view(argv[1]) == "--gemini-title") {
+    if ((argc == 2 || argc == 3) && std::string_view(argv[1]) == "--gemini-title") {
         std::string title = "busy";
         try {
-            title = sf::gemini_title(sf::read_stdin_body("-"));
+            title = sf::gemini_title(sf::read_stdin_body("-"), argc == 3 ? argv[2] : "");
         } catch (const std::exception &) {
             // Replace a stale idle title even on oversized or unreadable input.
         }
