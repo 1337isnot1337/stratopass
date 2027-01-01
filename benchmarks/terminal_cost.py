@@ -11,6 +11,7 @@ Append --compact to compare initial and final sizes with v0.3.12.
 Use --ordinary with v0.3.16 first to check short and full replies at typical limits.
 Use --reuse with v0.3.18 first to check replies that scroll the paste off the screen.
 Use --wake with v0.3.15 first to measure collection after an idle update.
+Use --startup with v0.3.18 first to measure activation after an idle update.
 """
 from base64 import b64encode
 from hashlib import shake_256
@@ -72,6 +73,12 @@ case "$0" in
             display-message) printf 'stratopass idle @SESSION@\n' ;;
             set-hook) : ;;
             capture-pane)
+                if [ -f opening ] && [ ! -f ready ]; then
+                    printf x >>pending
+                    if [ "$(/bin/cat pending)" = xxxxx ]; then python3 -IS announce; fi
+                    printf 'Loading conversation\n'
+                    exit 0
+                fi
                 if [ -f done ] && [ -f announce ] && [ ! -f ready ]; then
                     printf x >>pending
                     if [ "$(/bin/cat pending)" = xxxx ]; then python3 -IS announce; fi
@@ -93,7 +100,12 @@ case "$0" in
             paste-buffer) printf '! %s\nactivated bash mode\n' "$(/bin/cat wire)" >pane ;;
             send-keys)
                 case "$2" in
-                    -l) [ "$3" = '!' ]; printf '!\nactivated bash mode\n' >pane ;;
+                    -l)
+                        [ "$3" = '!' ]
+                        if [ -f opening ]; then
+                            python3 -IS -c 'import time; print(time.monotonic())' >activated
+                        fi
+                        printf '!\nactivated bash mode\n' >pane ;;
                     Enter)
                         : >pane
                         if [ -f viewport ]; then
@@ -123,13 +135,15 @@ assert title.strip() == b"stratopass idle @SESSION@"
 """.replace("@SESSION@", SESSION)
 
 
-def sample(binary, provider, workspace, args, tail, *, viewport=False, streams=None, wake=False):
+def sample(binary, provider, workspace, args, tail, *, viewport=False, streams=None, wake=False, startup=False):
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp).resolve()
         state = root / "state"
         env = dict(HOME=str(root), PATH=str(root), STRATO_STATE=str(state))
         (root / "python3").symlink_to(sys.executable)
-        if wake:
+        if startup:
+            (root / "opening").touch()
+        if wake or startup:
             (root / "announce").write_text(ANNOUNCE)
         if viewport:
             (root / "viewport").touch()
@@ -165,6 +179,10 @@ def sample(binary, provider, workspace, args, tail, *, viewport=False, streams=N
         wire = (root / "wire").read_bytes()
         if not 0 < len(wire) < 128 * 1024 or not all(32 <= c <= 126 for c in wire):
             raise ValueError("invalid terminal command")
+        if startup:
+            assert (root / "pending").read_bytes() == b"xxxxx"
+            delay = float((root / "activated").read_text()) - float((root / "ready").read_text())
+            return dict(loading_reads=5, activation_ms=round(delay * 1000, 3))
         if wake:
             assert (root / "pending").read_bytes() == b"xxxx"
             ready = float((root / "ready").read_text())
@@ -272,12 +290,16 @@ def compact(builds, mode):
 
 
 def main():
-    modes = ("--viewport", "--receipts", "--compact", "--ordinary", "--reuse", "--wake")
+    modes = ("--viewport", "--receipts", "--compact", "--ordinary", "--reuse", "--wake", "--startup")
     if len(sys.argv) not in (3, 4) or (len(sys.argv) == 4 and sys.argv[3] not in modes):
         raise SystemExit("usage: terminal_cost.py BASELINE CANDIDATE [" + " | ".join(modes) + "]")
     builds = [Path(arg).resolve(strict=True) for arg in sys.argv[1:3]]
     if builds[0].samefile(builds[1]):
         raise SystemExit("terminal benchmark requires distinct builds")
+    if sys.argv[3:] == ["--startup"]:
+        old, new = (sample(path, "gemini", SESSION, ARGS, 7, startup=True) for path in builds)
+        print(json.dumps(dict(v0318=old, candidate=new), separators=(",", ":")))
+        return
     if sys.argv[3:] == ["--wake"]:
         old, new = (sample(path, "gemini", SESSION, ARGS, 7, wake=True) for path in builds)
         print(json.dumps(dict(v0315=old, candidate=new), separators=(",", ":")))

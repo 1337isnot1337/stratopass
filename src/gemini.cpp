@@ -551,6 +551,7 @@ Outcome run_gemini(const Job &job, const Save &save) {
             return args;
         };
         terminal.call(launch(initial, rows));
+        TitleUpdates updates(terminal.socket_directory());
         const auto marker = "{\"job\":\"" + job.id + "\"";
         size_t previous_hints = 0;
         std::string previous;
@@ -598,7 +599,11 @@ Outcome run_gemini(const Job &job, const Save &save) {
                     if (bash)
                         throw std::runtime_error("Gemini conversation changed before submission");
                 }
-                std::this_thread::sleep_until(std::min(until, Clock::now() + delay));
+                // During startup an idle title can precede the next poll.
+                // It only wakes the reader. The prompt and session must still match.
+                const auto next = std::min(until, Clock::now() + delay);
+                if (bash) std::this_thread::sleep_until(next);
+                else updates.wait_until(next);
                 delay = std::min(delay * 2, bash ? 300ms : 800ms);
             }
             return false;
@@ -628,7 +633,6 @@ Outcome run_gemini(const Job &job, const Save &save) {
         save({{"state", "running"}});
 
         unconfirmed = "Could not capture Gemini terminal output";
-        TitleUpdates updates(terminal.socket_directory());
         auto until = Clock::now() + std::chrono::seconds(job.timeout) + 45s;
         auto delay = 125ms;
         bool expanded = false, can_expand = false, partial = false, rejected = false;

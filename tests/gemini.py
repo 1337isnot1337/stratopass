@@ -107,6 +107,13 @@ if args[0] == "new-session":
 elif args[:3] == ["capture-pane", "-p", "-J"]:
     screens = json.loads((root / "screens").read_text())
     index = sum(c[0] == "capture-pane" for c in calls)
+    if mode == "title-wake" and index < 2:
+        # A notification during loading cannot authorize a keypress.
+        assert not any(c[0] == "send-keys" for c in calls)
+        if not index:
+            import socket
+            with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as sender:
+                sender.sendto(b".", str(socket_path.with_name("title")))
     # Scripted history may remain visible after Enter, before the receipt appears.
     if index >= len(screens) and (root / "receipt").exists():
         text = (root / "receipt").read_text()
@@ -624,7 +631,7 @@ check("precondition-wrong-id", [remote, bash, collapsed, rejected], submit)
 check("precondition-busy", [remote, bash, collapsed, rejected, rejected], submit)
 check("stale-before-receipt", [remote, bash, collapsed, "● ! $COMMAND old" + error + "\n● ! $COMMAND"], submit, 0)
 check("success", ["Loading conversation", remote, bash, bash, collapsed], submit, 0)
-check("title-wake", [remote, bash, collapsed, "running", "running"], submit, 23)
+check("title-wake", ["Loading conversation", remote, bash, collapsed, "running", "running"], submit, 23)
 check("small-script", [remote, bash, "! $COMMAND\n" + bash], submit, 23)
 check("python-stdin", [remote, bash, "! $COMMAND\n" + bash], submit, 23, workspace=conversation.upper())
 check("binary-stdin", [remote, bash, collapsed], submit, 23)
