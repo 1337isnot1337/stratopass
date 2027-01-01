@@ -117,10 +117,6 @@ std::string env(const char *key) {
 
 } // namespace
 
-std::string provider_bin(const std::string &name) {
-    return providers.at(name).executable;
-}
-
 bool executable(const std::string &name, std::string_view provider) {
     if (name.empty()) return false;
 #ifdef _WIN32
@@ -156,24 +152,54 @@ bool executable(const std::string &name, std::string_view provider) {
     return false;
 }
 
+ProviderTools provider_tools(const std::string &provider, const std::string &bin,
+                             std::map<std::string, bool> *cache) {
+    ProviderTools tools;
+    if (provider == "local") return tools;
+#ifdef _WIN32
+    if (provider == "gemini") return {false, {}};
+#endif
+    auto require = [&](const std::string &tool) {
+        if (cache) {
+            auto [it, inserted] = cache->try_emplace(tool);
+            if (inserted) it->second = executable(tool, provider);
+            if (it->second) return;
+        } else if (executable(tool, provider)) {
+            return;
+        }
+        tools.missing.push_back(tool);
+    };
+    // Don't cache custom launchers or disclose their paths in an inventory.
+    if (bin.empty()) require(providers.at(provider).executable);
+    else if (!executable(bin, provider)) tools.missing.emplace_back("--bin");
+    if (provider == "claude") require("git");
+    if (provider == "gemini") {
+        require("tmux");
+        require("python3");
+    }
+    return tools;
+}
+
 namespace {
 void doctor(bool machine) {
     json report = json::array();
     for (const auto &[name, p] : providers) {
-        bool ready = name == "local" || executable(p.executable, name);
-#ifdef _WIN32
-        if (name == "gemini") ready = false;
-#else
-        if (name == "gemini") ready &= executable("tmux", name) && executable("python3", name);
-#endif
-        if (name == "claude") ready &= executable("git", name);
-        report.push_back({{"provider", name},
-                          {"mode", p.mode},
-                          {"installed", ready},
-                          {"workspace_required", p.workspace},
-                          {"cli", p.executable}});
-        if (!machine)
-            std::cout << name << "\t" << p.mode << "\t" << (ready ? "installed" : "missing") << '\n';
+        const auto tools = provider_tools(name);
+        if (machine) {
+            report.push_back({{"provider", name},
+                              {"mode", p.mode},
+                              {"installed", tools.installed()},
+                              {"supported", tools.supported},
+                              {"missing", tools.missing},
+                              {"workspace_required", p.workspace},
+                              {"cli", p.executable}});
+        } else {
+            const char *state = !tools.supported ? "unsupported"
+                                : tools.installed() ? "installed" : "missing";
+            std::cout << name << '\t' << p.mode << '\t' << state;
+            for (const auto &tool : tools.missing) std::cout << '\t' << tool;
+            std::cout << '\n';
+        }
     }
     if (machine)
         std::cout << report.dump() << '\n';

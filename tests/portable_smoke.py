@@ -33,8 +33,28 @@ with tempfile.TemporaryDirectory(prefix="stratopass smoke ") as tmp:
             raise AssertionError(f"Unexpected stderr for {args!r}: {err!r}")
         return json.loads(out)
 
-    [local] = [row for row in metadata("doctor", "--json") if row["provider"] == "local"]
+    # A fresh install must identify every missing prerequisite without launching a provider.
+    original = env.get("PATH", "")
+    env["PATH"] = str(root)
+    tools = {row["provider"]: row for row in metadata("doctor", "--json")}
+    for provider in ("ssh", "codex"):
+        row = tools[provider]
+        assert row["supported"] and not row["installed"] and row["missing"] == ["ssh"], row
+    assert tools["claude"]["missing"] == ["claude", "git"], tools
+    gemini = tools["gemini"]
+    assert not gemini["installed"] and gemini["supported"] == (os.name != "nt"), gemini
+    assert gemini["missing"] == ([] if os.name == "nt" else ["agy", "tmux", "python3"]), gemini
+    local = tools["local"]
     assert local["installed"] is True and local["workspace_required"] is False, local
+    assert local["supported"] and local["missing"] == [], local
+    if os.name == "nt":
+        (root / "claude.exe").touch()
+    else:
+        (root / "claude").symlink_to(sys.executable)
+    [claude] = [row for row in metadata("doctor", "--json") if row["provider"] == "claude"]
+    assert not claude["installed"] and claude["missing"] == ["git"], claude
+    assert b"claude\tagent\tmissing\tgit" in invoke("doctor")[0].splitlines()
+    env["PATH"] = original
     out, err = invoke("run", "--provider", "local", "--", code=125)
     assert not out and err, (out, err)
 

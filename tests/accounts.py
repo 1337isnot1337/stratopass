@@ -30,6 +30,7 @@ with tempfile.TemporaryDirectory(prefix="stratopass accounts ") as tmp:
     def inventory(**expected):
         rows = json.loads(invoke("accounts", "--json"))
         assert {name: row["state"] for name, row in rows.items()} == expected, rows
+        return rows
 
     # A valid profile ensures the conflict test cannot pass just because it is missing.
     profile = {"provider": "ssh", "workspace": "profile-host", "bin": sys.executable}
@@ -173,7 +174,7 @@ with tempfile.TemporaryDirectory(prefix="stratopass accounts ") as tmp:
     assert not list(state.rglob("meta.json"))
 
     # SSH uses the caller's directory. Codex Cloud starts in an empty one.
-    tools = root / "tools"
+    tools = root / "private-canary-tools"
     tools.mkdir()
     suffix = ".exe" if os.name == "nt" else ""
     ssh, codex = tools / ("ssh" + suffix), tools / ("codex" + suffix)
@@ -187,7 +188,8 @@ with tempfile.TemporaryDirectory(prefix="stratopass accounts ") as tmp:
     invoke("accounts", "add", "agent", "--provider", "codex-agent")
     invoke("accounts", "add", "custom", "--provider", "codex-agent", "--bin", codex)
     env["PATH"] = tools.name
-    inventory(direct="ready", agent="unavailable", custom="ready")
+    rows = inventory(direct="ready", agent="unavailable", custom="ready")
+    assert rows["agent"]["missing"] == ["codex"] and "missing" not in rows["custom"], rows
     assert b"agent\tcodex-agent\tunavailable\t" in invoke("accounts", "--brief")
     installed = {row["provider"]: row["installed"] for row in json.loads(invoke("doctor", "--json"))}
     assert installed["ssh"] and not installed["codex-agent"]
@@ -198,4 +200,5 @@ with tempfile.TemporaryDirectory(prefix="stratopass accounts ") as tmp:
     ssh.unlink()
     if os.name == "nt":
         codex.unlink()
-    inventory(direct="unavailable", agent="unavailable", custom="unavailable")
+    rows = inventory(direct="unavailable", agent="unavailable", custom="unavailable")
+    assert rows["direct"]["missing"] == ["ssh"] and rows["custom"]["missing"] == ["--bin"], rows

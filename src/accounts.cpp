@@ -67,22 +67,12 @@ json describe(const Job &job, const json &config, const json &quota,
                 info[key] = it->at(key);
     } else if (record.contains("identity"))
         info["state"] = "unavailable";
-    auto on_path = [path_tools, &provider](const std::string &name) {
-        if (!path_tools) return executable(name, provider);
-        auto [it, inserted] = path_tools->try_emplace(name);
-        if (inserted) it->second = executable(name, provider);
-        return it->second;
-    };
-    const bool installed =
-        job.bin.empty() ? on_path(provider_bin(provider)) : executable(job.bin, provider);
-    if (!installed || (provider == "claude" && !on_path("git")))
+    const auto tools = provider_tools(provider, job.bin, path_tools);
+    if (!tools.installed()) {
         info["state"] = "unavailable";
-#ifdef _WIN32
-    if (provider == "gemini") info["state"] = "unavailable";
-#else
-    if (provider == "gemini" && (!on_path("tmux") || !on_path("python3")))
-        info["state"] = "unavailable";
-#endif
+        if (!tools.supported) info["supported"] = false;
+        else info["missing"] = tools.missing;
+    }
     if (record.value("disabled", false)) info["state"] = "disabled";
     return info;
 }

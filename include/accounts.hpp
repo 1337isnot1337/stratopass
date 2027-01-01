@@ -37,7 +37,13 @@ struct Lock {
 #endif
 
 bool executable(const std::string &name, std::string_view provider = {});
-std::string provider_bin(const std::string &provider);
+struct ProviderTools {
+    bool supported = true;
+    Args missing;
+    bool installed() const { return supported && missing.empty(); }
+};
+ProviderTools provider_tools(const std::string &provider, const std::string &bin = {},
+                             std::map<std::string, bool> *cache = nullptr);
 int accounts(const Args &args);
 Job load_account(const std::string &name, json *preflight);
 struct AccountBusy : std::runtime_error {

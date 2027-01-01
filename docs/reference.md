@@ -45,7 +45,7 @@ ctest --test-dir build -C Release --output-on-failure
 cmake --install build --config Release --prefix "$env:LOCALAPPDATA\StratoPass"
 ```
 
-The tests use local fixtures for provider CLIs. Run `stratopass doctor --json` to check installed executables. Only a real job can verify authorization and connectivity.
+The tests use local fixtures for provider CLIs. Run `stratopass doctor` to see which tools you need. For example, if you have the Claude CLI but lack Git, the Claude row lists `git`. In `doctor --json`, `missing` lists the required executables absent from PATH. A provider with `supported: false` cannot run on this platform. Only a real job verifies authorization and connectivity.
 
 ## First command
 
@@ -103,6 +103,8 @@ Repeating `accounts add` with the same name and settings succeeds without rewrit
 If other agents share an account, add `--wait-slot 30` to `run`, `submit` or a batch row. The job stays queued for up to 30 seconds for that account’s local lock. The default is zero. A waiting job occupies one batch worker. You can cancel it by job ID. StratoPass checks quota once it holds the lock. It never switches accounts or retries a dispatch. A busy slot at expiry returns `blocked` and exit 125. The program’s `--timeout` is separate.
 
 Use `--bin` with an absolute path to select a trusted provider executable. Native Windows requires an .exe or .com file. A Codex agent account can save `--env ID`. A Gemini account can save `--launcher-dir DIR` for an existing, trusted, private empty directory. Keep aliases short and non-sensitive. Job history records them. Do not put credentials in the registry.
+
+If an account is unavailable, check `stratopass accounts --json`. A `missing` list names tools the account needs. If you see `--bin`, check the configured program’s path and execute permissions. The report omits the path.
 
 For `run`, `submit` and each batch row, `--account NAME` selects the provider and workspace. The two other ways to select a target are `--profile NAME` and `--provider NAME`. Each account has one dispatch slot. Use `batch --jobs 1` for sequential work on one alias. Disabling or removing a name affects future dispatches. It does not cancel work already running.
 
