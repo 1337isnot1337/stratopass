@@ -38,10 +38,10 @@ with tempfile.TemporaryDirectory() as tmp:
     check("list", "--json", output=b"[]\n")
     jobs = state / "jobs"
 
-    def save(job, outcome="done", code=0, **data):
+    def save(job, outcome="done", code=0, *, provider="local", **data):
         directory = jobs / job
         directory.mkdir(mode=0o777 if os.name == "nt" else 0o700, exist_ok=True)
-        row = dict(id=job, provider="local", state=outcome, exit=code, **data)
+        row = dict(id=job, provider=provider, state=outcome, exit=code, **data)
         tmp_file = directory / "pending"
         tmp_file.write_text(json.dumps(row), encoding="utf-8")
         tmp_file.replace(directory / "meta.json")
@@ -82,6 +82,18 @@ with tempfile.TemporaryDirectory() as tmp:
     check("wait", first, second, "--brief", output=one + two, code=17)
     check("wait", second, first, "--brief", output=two + one, code=130)
 
+    remote = ids[3]
+    save(remote, "unknown", None, provider="claude")
+    check("status", remote, first, "--brief", output=b"unknown\t-\n" + one)
+    check("wait", remote, first, "--brief", output=b"unknown\t-\n" + one, code=125)
+    check("wait", first, remote, "--brief", output=one + b"unknown\t-\n", code=17)
+    check("status", remote, output=f"{remote}\tclaude\tunknown\tnull\n".encode())
+    reject("wait", remote)
+    for action, code in (("status", 0), ("wait", 125)):
+        p = subprocess.run([binary, action, remote, "--json"], timeout=5, **options)
+        assert p.returncode == code and not p.stderr and json.loads(p.stdout)["state"] == "unknown", p
+        reject(action, remote, first, "--json")
+
     save(last, "running", None)
     lock = jobs / last / "worker.lock"
     check("wait", last, first, "--brief", output=b"unknown\t-\n" + one, code=125)
@@ -102,6 +114,7 @@ with tempfile.TemporaryDirectory() as tmp:
         check("status", last, first, "--brief", output=b"running\t-\n" + one)
         save(second, "failed", 0)
         reject("status", first, second, "--brief")
+        reject("wait", "invalid", last, "--brief")
         reject("wait", last, second, "--brief")
         reject("wait", last, "ffffffffffffffff", "--brief")
         with subprocess.Popen([binary, "wait", first, last, "--brief"], **options) as waiter:
@@ -120,3 +133,16 @@ with tempfile.TemporaryDirectory() as tmp:
                 if waiter.poll() is None:
                     waiter.kill()
     check("status", last, "--brief", output=b"done\t0\n")
+
+    # Losing a report is a CLI failure even for a successful job. Saved results survive.
+    (jobs / last / "stdout").write_bytes(b"ok\n")
+    (jobs / last / "stderr").write_bytes(b"")
+    for args in (("status", first, last, "--brief"), ("wait", first, last, "--brief"),
+                 ("status", last), ("wait", last), ("wait", last, "--brief"),
+                 ("status", last, "--json"), ("wait", last, "--json")):
+        reader, writer = os.pipe()
+        os.close(reader)
+        with os.fdopen(writer, "wb") as sink:
+            p = subprocess.run([binary, *args], timeout=5, **dict(options, stdout=sink))
+        assert p.returncode == 125 and b"cannot write job output" in p.stderr, p
+    check("wait", last, output=b"ok\n")

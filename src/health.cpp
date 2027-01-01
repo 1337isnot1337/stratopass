@@ -17,16 +17,32 @@ const json &field(const json &job, const char *key) {
     return it == job.end() ? missing : *it;
 }
 
-// Match the providers accepted by collect. SSH, Codex SSH and local jobs have no receipt.
-const std::set<std::string> receipt_providers{"codex-agent", "claude", "gemini", "colab",
-                                              "colab-ssh",   "raft",   "dock"};
-
 std::string provider_name(const json &value) {
     if (!value.is_string()) return "unknown";
     const auto &name = value.get_ref<const std::string &>();
-    if (name == "codex" || name == "ssh" || name == "local" || receipt_providers.contains(name))
+    if (name == "codex" || name == "ssh" || name == "local" || receipt_provider(name))
         return name;
     return "unknown";
+}
+
+// Local CLI observations never establish the remote program's exit status.
+const char *cli_reason(const std::string &provider, std::string_view state, const json &message) {
+    const auto *text = message.get_ptr<const std::string *>();
+    if (!text) return nullptr;
+    if (provider == "gemini" && state == "unknown" &&
+        *text == "Gemini terminal input was not confirmed. Check the remote session before retrying")
+        return "terminal_input_unconfirmed";
+    if (provider != "codex-agent") return nullptr;
+    if (state == "blocked" && *text == "Could not start the Codex CLI") return "cli_launch_failed";
+    if (state != "unknown") return nullptr;
+    if (*text == "Codex CLI returned no events") return "cli_no_events";
+    if (*text == "Codex CLI returned an invalid event") return "cli_invalid_event";
+    if (*text == "Codex CLI stream ended before turn completion") return "cli_incomplete_turn";
+    if (*text == "Codex CLI wait was cancelled" || *text == "Codex CLI wait timed out")
+        return "cli_interrupted";
+    if (*text == "Codex CLI event output was truncated") return "cli_output_truncated";
+    if (*text == "Codex CLI exited unsuccessfully") return "cli_exit_error";
+    return nullptr;
 }
 
 // Match only fixed diagnostics from providers that support manual collection.
@@ -35,7 +51,8 @@ bool unconfirmed_receipt(const std::string &provider, const json &message) {
     const auto *text = message.get_ptr<const std::string *>();
     if (!text) return false;
     if (provider == "codex-agent")
-        return *text == "No unique verified Codex receipt" ||
+        return *text == "Codex CLI reported turn completion without a final answer" ||
+               *text == "No unique verified Codex receipt" ||
                *text == "No unique verified Codex receipt (no JSON object)" ||
                *text == "No unique verified Codex receipt (missing closing brace)" ||
                *text == "No unique verified Codex receipt (expected job ID absent)";
@@ -179,6 +196,7 @@ int health(ScanAccountJobs scan, const Args &args) {
     std::map<Key, json, std::greater<>> recent;
     std::set<std::string> collectible;
     size_t declined_count = 0, precondition_count = 0, unconfirmed_count = 0;
+    std::map<std::string, size_t> cli_counts;
     bool limited = false, possible_launch_error = false;
     scan(filter, [&](const json &job) {
         const auto &created = field(job, "created_ms");
@@ -213,7 +231,7 @@ int health(ScanAccountJobs scan, const Args &args) {
             summary.add(kind, truncated);
             if (machine && provider == "codex-agent" && field(job, "mode") == "agent" &&
                 (kind == Success || kind == ProgramFailed || kind == PossibleTimeout ||
-                 (state == "unknown" && job.contains("exit") && job.at("exit").is_null()))) {
+                 state == "unknown")) {
                 const auto values = token_readings(field(job, "usage"));
                 auto &counters = usage_by_account[account];
                 for (size_t i = 0; i < counters.size(); ++i)
@@ -226,12 +244,15 @@ int health(ScanAccountJobs scan, const Args &args) {
             }
         }
         if (kind == Success || kind == Active || kind == Cancelled) return;
-        if ((state == "unknown" || state == "awaiting_receipt") && receipt_providers.contains(provider))
+        if ((state == "unknown" || state == "awaiting_receipt") && receipt_provider(provider))
             collectible.insert(provider);
         if (kind == ProgramFailed && (code == 126 || code == 127)) possible_launch_error = true;
 
-        if (state == "unknown") {
-            const auto &message = field(job, "message");
+        const auto &message = field(job, "message");
+        if (const auto *cause = cli_reason(provider, state, message)) {
+            reason = cause;
+            ++cli_counts[cause];
+        } else if (state == "unknown") {
             if (provider == "codex-agent" &&
                 message == "Codex reported it declined execution; verify the original session") {
                 reason = "provider_declined";
@@ -307,6 +328,7 @@ int health(ScanAccountJobs scan, const Args &args) {
                        {"recent_failures", json::array()},
                        {"recent_failures_truncated", limited},
                        {"hint", hint}};
+        for (const auto &[cause, count] : cli_counts) report["reason_counts"][cause] = count;
         if (invalid_count) report["reason_counts"]["invalid_metadata"] = invalid_count;
         if (unconfirmed_count) report["reason_counts"]["receipt_unconfirmed"] = unconfirmed_count;
         for (const auto &[name, summary] : providers)

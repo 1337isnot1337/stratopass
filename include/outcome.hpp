@@ -4,6 +4,12 @@
 #include <climits>
 
 namespace sf {
+// Only these providers publish results through a verified receipt.
+inline bool receipt_provider(std::string_view name) {
+    return name == "codex-agent" || name == "claude" || name == "gemini" || name == "colab" ||
+           name == "colab-ssh" || name == "raft" || name == "dock";
+}
+
 inline bool active_state(std::string_view state) {
     return state == "queued" || state == "submitting" || state == "running";
 }

@@ -42,6 +42,9 @@ fi
     IFS= read -r code
     IFS= read -r data
 } < "$root/reply"
+if [ -f "$root/incoming" ]; then
+    /bin/mv -f "$root/incoming" "$STRATO_ACCOUNTS"
+fi
 printf '%s\n' "$data"
 if [ "$code" != 0 ]; then printf '%s\n' "$data" >&2; fi
 exit "$code"
@@ -122,6 +125,28 @@ printf dispatched
     set_reply({"edge": unidentified})
     invoke(*pin, code=125, calls="Q")
     assert config.read_bytes() == before
+
+    # An editor can replace the registry without taking the CLI writer lock.
+    # The adapter returns a ready reply for the old binding after the swap.
+    set_reply({"edge": ready})
+    rebound = json.loads(before)
+    rebound["accounts"]["edge"]["workspace"] = "replacement-host"
+    revoked = json.loads(before)
+    del revoked["quota_command"]
+    incoming = root / "incoming"
+    for query, update in ((["accounts", "--brief"], rebound),
+                          (["accounts", "--json"], revoked), (pin, rebound)):
+        payload = json.dumps(update).encode()
+        incoming.write_bytes(payload)
+        incoming.chmod(0o600)
+        assert invoke(*query, code=125, calls="Q") == b""
+        assert config.read_bytes() == payload
+        config.write_bytes(before)
+
+    # A replacement that only changes whitespace keeps the same binding.
+    incoming.write_bytes(json.dumps(json.loads(before)).encode())
+    incoming.chmod(0o600)
+    assert json.loads(invoke("accounts", "--json", calls="Q"))["edge"]["state"] == "ready"
 
     # Pinning and inventory have no job. A caller's cancel file is unrelated.
     cancel = root / "cancel"

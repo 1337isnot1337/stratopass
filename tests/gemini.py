@@ -323,6 +323,10 @@ def check(mode, screens, actions, code=None, workspace=conversation, *, redraw=F
             else:
                 assert not (root / "runs").exists()
             assert not list(state.rglob("stdout"))
+            if mode == "disconnect":
+                report = subprocess.check_output([cli, "health", "--json"], cwd=root, env=env, timeout=5)
+                assert json.loads(report)["reason_counts"]["terminal_input_unconfirmed"] == 1
+                assert b"canary" not in report and b"argv probe" not in report
             if mode.startswith("precondition"):
                 after_enter = calls[calls.index(submit[-1]) + 1:]
                 assert ["display-message", "-p", "#{pane_title}"] in after_enter, calls

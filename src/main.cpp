@@ -742,7 +742,11 @@ int report(const fs::path &dir, const json &m, bool machine, const std::string &
     if (machine)
         std::cout << m.dump() << '\n';
     else {
-        if (logs || m.at("exit").is_number()) {
+        // Receipt streams are replaced separately. Only the final metadata
+        // write publishes both, even after an interrupted collection.
+        const bool unpublished = m.at("state") != "done" && m.at("state") != "failed" &&
+                                 receipt_provider(m.value("provider", ""));
+        if (!unpublished && (logs || m.at("exit").is_number())) {
             std::unique_ptr<Lock> replay_lock;
             if (previous && (strict || m.at("state") == "done")) {
                 // A worker can publish "done" before releasing the lock shared
@@ -979,10 +983,28 @@ int start(Request r, bool submit, json *result = nullptr) {
     if (!owner.held) throw Error("new job already locked");
     m.update({{"id", j.id}, {"state", "queued"}, {"created_ms", now()}});
     persist(j.dir, m);
-    auto deliver = [&] {
-        if (!result) return report(j.dir, m, r.machine);
-        *result = std::move(m);
-        return job_exit(*result);
+    auto deliver = [&](bool detached = false) {
+        if (result) {
+            *result = std::move(m);
+            return job_exit(*result);
+        }
+#ifndef _WIN32
+        // Only the exiting CLI changes SIGPIPE, after the worker or program
+        // has started. A lost reader must not hide the local job ID.
+        std::signal(SIGPIPE, SIG_IGN);
+#endif
+        try {
+            int code = 0;
+            if (detached)
+                std::cout << (r.machine ? m.dump() : j.id) << '\n';
+            else
+                code = report(j.dir, m, r.machine);
+            if (!std::cout.flush()) throw Error("cannot write job output");
+            return code;
+        } catch (...) {
+            std::cerr << "Do not resubmit. Check stratopass status " << j.id << " --json\n";
+            throw;
+        }
     };
     // A remote runner can consume the validated bytes directly. POSIX submit
     // inherits them at fork. A separate Windows worker needs a private file,
@@ -1035,7 +1057,7 @@ int start(Request r, bool submit, json *result = nullptr) {
     auto pid = ::fork();
     if (pid < 0) {
         finish(j.dir, m, {"blocked", {}, "could not create worker"});
-        return report(j.dir, m, r.machine);
+        return deliver();
     }
     if (pid == 0) {
         try {
@@ -1052,8 +1074,7 @@ int start(Request r, bool submit, json *result = nullptr) {
         }
     }
 #endif
-    std::cout << (r.machine ? m.dump() : j.id) << '\n';
-    return 0;
+    return deliver(/*detached=*/true);
 }
 
 int command(const std::string &action, Args args) {
@@ -1146,10 +1167,18 @@ int command(const std::string &action, Args args) {
     }
     const std::set<std::string> verbs{"wait", "status", "logs", "result", "cancel", "collect"};
     if (!verbs.contains(action)) throw Error("unknown command, see --help");
+#ifndef _WIN32
+    // These commands only access saved jobs. No child inherits this disposition.
+    std::signal(SIGPIPE, SIG_IGN);
+#endif
+    const auto delivered = [](int code) {
+        if (!std::cout.flush()) throw Error("cannot write job output");
+        return code;
+    };
     if ((action == "status" || action == "wait") && args.size() > 2 && args.back() == "--brief") {
         if (machine) throw Error("choose --brief or --json");
         args.pop_back();
-        return brief_many(args, action == "wait");
+        return delivered(brief_many(args, action == "wait"));
     }
     const bool compact = (action == "status" || action == "wait" || action == "result") &&
                          args.size() == 2 && args[1] == "--brief";
@@ -1175,7 +1204,7 @@ int command(const std::string &action, Args args) {
     auto m = read_job(dir, action == "wait");
     if (compact) {
         brief(m);
-        return action == "status" ? 0 : job_exit(m);
+        return delivered(action == "status" ? 0 : job_exit(m));
     }
     if (action == "status" || action == "cancel") {
         if (action == "cancel" && !valid_outcome(m, /*allow_omitted_exit=*/true))
@@ -1192,16 +1221,15 @@ int command(const std::string &action, Args args) {
             if (m.contains("message")) std::cout << m.at("message").get<std::string>() << '\n';
             if (m.contains("url")) std::cout << m.at("url").get<std::string>() << '\n';
         }
-        return 0;
+        return delivered(0);
     }
     if (action == "collect") {
         Lock owner(dir / "worker.lock");
         if (!owner.held) throw Error("job still active");
         m = metadata(dir);
-        const std::set<std::string> receipt_providers{"codex-agent", "claude", "gemini", "colab",
-                                                      "colab-ssh",   "raft",   "dock"};
+        if (!valid_outcome(m, /*allow_omitted_exit=*/true)) throw Error("invalid job metadata");
         if ((m.at("state") != "awaiting_receipt" && m.at("state") != "unknown") ||
-            !receipt_providers.contains(m.at("provider").get<std::string>()))
+            !receipt_provider(m.at("provider").get<std::string>()))
             throw Error("job cannot accept a receipt");
         // Manual input is one JSON document. Terminal extraction can discard
         // trailing bytes or remove control sequences inside the object.
@@ -1215,7 +1243,7 @@ int command(const std::string &action, Args args) {
         m["manual"] = true;
         finish(dir, m, outcome);
     }
-    return report(dir, m, machine, action, tail, strict);
+    return delivered(report(dir, m, machine, action, tail, strict));
 }
 } // namespace
 } // namespace sf

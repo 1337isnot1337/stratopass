@@ -167,6 +167,30 @@ with tempfile.TemporaryDirectory() as tmp:
     assert "input_tokens" not in health()
     check_brief(measured, "--brief")
 
+    # Older unconfirmed jobs can omit a null exit. Their measurements and
+    # missing readings still count outside the ten displayed failures.
+    archived = dict(agent, account="archive")
+    record(40, "unknown", 3600, usage=dict(input_tokens=37, output_tokens=66), **archived)
+    record(41, "unknown", 3500, **archived)
+    record(42, "unknown", 3400, exit=None, usage=dict(input_tokens=3), **archived)
+    record(43, "unknown", 3300, exit=None, usage=dict(input_tokens=999, output_tokens=True), **archived)
+    record(44, "unknown", 3200, exit=125, usage=full, **archived)
+    for i in range(50, 114):
+        record(i, "failed", i, exit=23, usage=dict(output_tokens=1), **archived)
+    filtered = ("--account", "archive")
+    window = json.loads(health(*filtered, "--json"))
+    assert window["recent_failures_truncated"] and len(window["recent_failures"]) == 10
+    assert window["reason_counts"]["invalid_metadata"] == 1
+    assert window["account_codex_usage"] == {
+        "archive": dict(input_tokens=dict(known=2, unknown=66, total=40, mean=20),
+                        output_tokens=dict(known=65, unknown=3, total=130, mean=2)),
+    }
+    recent = json.loads(health(*filtered, "--since", "900", "--json"))
+    assert recent["account_codex_usage"] == {
+        "archive": dict(output_tokens=dict(known=64, unknown=0, total=64, mean=1)),
+    }
+    check_brief(window, *filtered, "--brief")
+
     # Keep malformed terminal records visible as unverified, without exposing raw metadata.
     store = Path(tmp) / "malformed"
     env["STRATO_STATE"] = str(store)
@@ -411,6 +435,26 @@ with tempfile.TemporaryDirectory() as tmp:
     assert [row.get("reason") for row in recent] == [None, None] + ["receipt_unconfirmed"] * len(messages)
     assert all(row["kind"] == "unknown" and row["exit"] is None for row in recent[1:])
     check_brief(receipts, "--brief")
+
+    # Classify only fixed local observations, never provider prose, CLI-like exit codes or stale states.
+    store = Path(tmp) / "delivery"
+    env["STRATO_STATE"] = str(store)
+    health("--json")
+    invalid_event = "Codex CLI returned an invalid event"
+    launch = "Could not start the Codex CLI"
+    record(1, "unknown", 1, provider="codex-agent", message=invalid_event + " canary")
+    record(2, "unknown", 2, provider="codex", message=invalid_event)
+    record(3, "failed", 3, provider="codex-agent", message=launch, exit=127)
+    record(4, "unknown", 4, provider="codex-agent", message=launch)
+    record(5, "unknown", 5, provider="codex-agent", message=invalid_event, exit=125)
+    record(6, "unknown", 6, provider="codex-agent", message="Codex CLI wait was cancelled")
+    record(7, "unknown", 7, provider="codex-agent", message="Codex CLI wait timed out")
+    delivery = json.loads(health("--json"))
+    assert delivery["reason_counts"] == dict(empty["reason_counts"], invalid_metadata=1, cli_interrupted=2)
+    assert [f.get("reason") for f in delivery["recent_failures"]] == [
+        None, None, None, None, "invalid_metadata", "cli_interrupted", "cli_interrupted"]
+    assert health().count("reason=cli_interrupted") == 2
+    check_brief(delivery, "--brief")
 
     # Contradictory exits never trigger recovery advice, even with exact diagnostics.
     store = Path(tmp) / "inconsistent"

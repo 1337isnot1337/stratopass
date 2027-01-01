@@ -31,13 +31,22 @@ fs::path slot_path(const fs::path &root, const std::string &name) {
     return root / (name + ".lock");
 }
 
+// Inventory and pinning depend on the whole registry. A single dispatch
+// instead rechecks only the selected account and its quota policy.
+json registry_quota(const json &config, const std::string &command) {
+    auto quota = quota_snapshot(command);
+    if (read_accounts(accounts_path()) != config)
+        throw Error("account registry changed during quota check");
+    return quota;
+}
+
 json snapshot(const json &config, const Job *job = nullptr) {
     const auto it = config.find("quota_command");
     if (it == config.end() || config.at("accounts").empty()) return json::object();
     const auto &command = it->get_ref<const std::string &>();
     if (!executable(command)) return json::object();
-    return job && !job->dir.empty() ? quota_snapshot(command, job->dir / "cancel")
-                                    : quota_snapshot(command);
+    if (!job) return registry_quota(config, command);
+    return job->dir.empty() ? quota_snapshot(command) : quota_snapshot(command, job->dir / "cancel");
 }
 
 json describe(const Job &job, const json &config, const json &quota,
@@ -144,10 +153,8 @@ void configure_quota(json &config, const Args &args) {
         } else
             throw Error("unexpected quota option");
     }
-    config["quota_command"] = args[1];
-    if (!locks.empty()) config["quota_lock_dir"] = locks;
     if (pin) {
-        auto quota = snapshot(config);
+        const auto quota = registry_quota(config, args[1]);
         for (auto &[name, row] : rows.items()) {
             if (!quota.contains(name) || !quota.at(name).contains("identity"))
                 throw Error("cannot pin every configured account");
@@ -160,6 +167,8 @@ void configure_quota(json &config, const Args &args) {
             account_job(name, row);
         }
     }
+    config["quota_command"] = args[1];
+    if (!locks.empty()) config["quota_lock_dir"] = locks;
 }
 
 // A worker must use the same alias, launcher, workspace and quota policy as the caller.

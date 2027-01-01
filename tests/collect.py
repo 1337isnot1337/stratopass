@@ -21,6 +21,43 @@ def receipt(code, out, err):
     return result
 
 
+def interrupted_collection(job, initial, cli, collect):
+    candidate = receipt(17, b"lost", b"old")
+    # An inconsistent saved exit must survive attempted manual recovery.
+    meta = job / "meta.json"
+    conflict = dict(initial, exit=0)
+    meta.write_text(json.dumps(conflict))
+    refused = collect(candidate, 125)
+    assert not refused.stdout and b"invalid job metadata" in refused.stderr, refused
+    assert json.loads(meta.read_bytes()) == conflict
+    meta.write_text(json.dumps(initial))
+
+    # Fail the third replacement, after both streams have been written.
+    blocker = job / "receipt.json"
+    blocker.mkdir()
+    failed = collect(candidate, 125)
+    assert not failed.stdout and b"Unable to store receipt files" in failed.stderr, failed
+    blocker.rmdir()
+    assert json.loads(cli("status", "--json").stdout) == initial
+    logs = cli("logs")
+    assert (logs.stdout, logs.stderr) == (b"", b""), logs
+
+    # Model a collector holding the job lock. An open handle alone conflicts
+    # with the exclusive CreateFileW on Windows. No sleeps or timing races.
+    with (job / "worker.lock").open("r+b") as owner:
+        if os.name != "nt":
+            import fcntl
+            fcntl.flock(owner, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        busy = collect(candidate, 125)
+        assert not busy.stdout and b"job still active" in busy.stderr, busy
+        cancelled = cli("cancel", "--json", expected=125)
+        assert not cancelled.stdout and b"no live local worker" in cancelled.stderr, cancelled
+        assert not (job / "cancel").exists()
+        tail = cli("logs", "--tail", "2")
+        assert (tail.stdout, tail.stderr) == (b"", b""), tail
+        assert json.loads(cli("logs", "--json").stdout) == initial
+
+
 def check(provider, state, code, *, stdin, compact=False):
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp).resolve()
@@ -82,6 +119,9 @@ def check(provider, state, code, *, stdin, compact=False):
             # Both tails are full, so only the checksum rules out these counts.
             reject(dict(valid, od=4))
             reject(dict(valid, ed=valid["ed"] - 1))
+            if state == "submitting":
+                # Interrupt recovery of the abandoned job before retrying below.
+                interrupted_collection(job, initial, cli, collect)
         else:
             valid = receipt(code, out, err)
             reject(dict(valid, stderr_sha256="0" * 64))

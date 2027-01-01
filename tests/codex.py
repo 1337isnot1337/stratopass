@@ -79,8 +79,8 @@ if mode == "declined-earlier-turn":
     event("turn.completed", usage=dict(input_tokens=11, output_tokens=5))
     event("turn.started")
 event("item.completed", item=dict(type="command_execution", aggregated_output=receipt))
-if mode == "malformed":
-    print('{"private-event":')
+if mode in ("malformed", "invalid-kind"):
+    print('{"private-event":' if mode == "malformed" else '{"type":42,"message":"private-event"}')
     sys.exit(0)
 text = receipt
 if mode == "fenced":
@@ -140,6 +140,9 @@ elif mode != "incomplete":
     event("turn.completed", usage=usage)
     if mode == "duplicate-completion":
         event("turn.completed", usage=usage)
+if mode == "cut-event":
+    # A clipped line must not be reported as malformed provider output.
+    sys.stdout.write('{"private-event":"' + "x" * (8 * 1024 * 1024) + '"}\n')
 if mode == "oversize-stdout":
     # All events fit in the prefix. Only the truncation flag invalidates it.
     sys.stdout.write(" " * (8 * 1024 * 1024))
@@ -163,7 +166,7 @@ def check(mode, args, state, code, *, script=None, stdin_script=None, stdout=b""
         account = mode in ("account", "no-ack")
         # For accounts, only the explicit --bin exists. PATH has no default codex.
         tool = root / ("custom codex" if account else "codex")
-        tool.write_text(fake)
+        tool.write_text("private-diagnostic\n" if mode == "launch-failed" else fake)
         tool.chmod(0o700)
         (root / "python3").symlink_to(sys.executable)
         (root / "private").write_text("caller-private")
@@ -230,6 +233,13 @@ def check(mode, args, state, code, *, script=None, stdin_script=None, stdout=b""
         listing = run("list", "--json")
         assert listing.returncode == 0, listing
         [job] = json.loads(listing.stdout)
+        if mode == "launch-failed":
+            assert result.returncode == 125 and job["state"] == "blocked" and job["exit"] is None, job
+            assert job["message"] == "Could not start the Codex CLI" and "remote_id" not in job
+            assert not (root / "calls").exists() and b"private-" not in result.stderr + listing.stdout
+            health = json.loads(run("health", "--json").stdout)
+            assert health["reason_counts"]["cli_launch_failed"] == 1 and "collect" not in health["hint"]
+            return
         expected_thread = None if mode in ("no-ack", "no-thread") else thread
         assert job["state"] == state and job.get("remote_id") == expected_thread, (mode, job, result)
         if mode in ("account", "no-ack", "malformed"):
@@ -261,7 +271,8 @@ def check(mode, args, state, code, *, script=None, stdin_script=None, stdout=b""
             assert secret not in visible and secret not in saved, (mode, secret)
         # A single completed model turn can report usage even for a conflicting
         # receipt. Never present a partial or repeated turn as the job total.
-        if mode in ("no-ack", "oversize-stdout", "no-thread", "no-start", "commentary-only", "malformed",
+        if mode in ("no-ack", "oversize-stdout", "cut-event", "invalid-kind",
+                    "no-thread", "no-start", "commentary-only", "malformed",
                     "failed-turn", "incomplete", "transport-error", "two-answers", "tool-turn",
                     "declined-earlier-turn", "duplicate-completion", "zero-usage"):
             assert "usage" not in job, (mode, job)
@@ -273,6 +284,16 @@ def check(mode, args, state, code, *, script=None, stdin_script=None, stdout=b""
             assert job["usage"] == usage, job
         if state == "unknown":
             assert result.returncode == 125 and job["exit"] is None, (mode, result, job)
+            causes = {"no-ack": "cli_no_events", "malformed": "cli_invalid_event",
+                      "cut-event": "cli_output_truncated", "invalid-kind": "cli_invalid_event",
+                      "incomplete": "cli_incomplete_turn", "commentary-only": "receipt_unconfirmed",
+                      "oversize-stdout": "cli_output_truncated", "transport-error": "cli_exit_error"}
+            if mode in causes:
+                report = run("health", "--json")
+                assert b"private-" not in report.stdout + report.stderr and b"unverified" not in report.stdout
+                health = json.loads(report.stdout)
+                assert health["reason_counts"][causes[mode]] == 1, (mode, health)
+                assert health["recent_failures"][0]["reason"] == causes[mode], (mode, health)
             details = {"no-receipt": "no JSON object", "partial": "missing closing brace",
                        "wrong-job": "expected job ID absent"}
             if mode in details:
@@ -303,7 +324,7 @@ def check(mode, args, state, code, *, script=None, stdin_script=None, stdout=b""
         }
 
 
-for mode in ("partial", "wrong-job", "ambiguous", "no-ack", "oversize-stdout",
+for mode in ("partial", "wrong-job", "ambiguous", "no-ack", "oversize-stdout", "cut-event", "invalid-kind",
              "no-thread", "commentary-only", "no-receipt", "corrupt", "duplicate-completion",
              "tampered-exit", "failed-turn", "incomplete", "transport-error", "malformed",
              "declined", "declined-first", "declined-last", "declined-escape", "two-answers",
@@ -311,6 +332,7 @@ for mode in ("partial", "wrong-job", "ambiguous", "no-ack", "oversize-stdout",
              "declined-extra", "declined-duplicate", "declined-earlier-turn"):
     check(mode, ["/bin/echo", "unverified"], "unknown", 0, stdout=b"unverified\n")
 
+check("launch-failed", ["private-arg"], "blocked", None)
 check("noisy-stderr", ["/bin/sh", "-c", "printf job >&2; exit 23"], "failed", 23, stderr=b"job")
 check("timeout", ["/bin/sleep", "5"], "failed", 124)
 for mode in ("fenced", "no-start", "tool-turn", "zero-usage"):

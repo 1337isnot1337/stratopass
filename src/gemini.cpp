@@ -397,8 +397,9 @@ Outcome run_gemini(const Job &job, const Save &save) {
             throw std::runtime_error("Could not verify the complete Gemini Bash paste");
         save({{"state", "submitting"}, {"remote_id", id}});
         if (cancelled()) return stopped;
-        unconfirmed = "Gemini submission unconfirmed";
+        unconfirmed = "Gemini terminal input was not confirmed";
         terminal.call({"send-keys", "Enter"});
+        unconfirmed = "Gemini submission unconfirmed";
         save({{"state", "running"}});
 
         unconfirmed = "Could not capture Gemini terminal output";

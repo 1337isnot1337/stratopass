@@ -12,6 +12,7 @@
 #include "windows_host.hpp"
 #include <random>
 #else
+#include <csignal>
 #include <cstdlib>
 #include <unistd.h>
 #endif
@@ -133,12 +134,26 @@ int batch(const Args &args, const BatchRun &run) {
     auto report = read_manifest(args.front());
     const auto mode = check ? BatchPass::validate : dry ? BatchPass::plan : BatchPass::execute;
     const int code = run_rows(report.get_ref<json::array_t &>(), run, mode, jobs);
+#ifndef _WIN32
+    // Change SIGPIPE only after all workers have joined.
+    std::signal(SIGPIPE, SIG_IGN);
+#endif
     if (check) {
         if (!code) std::cout << "planned\t" << report.size() << '\n';
-        return code;
+    } else {
+        std::cout << report.dump(as_json ? -1 : 2, ' ', false, json::error_handler_t::replace) << '\n';
     }
-    std::cout << report.dump(as_json ? -1 : 2, ' ', false, json::error_handler_t::replace) << '\n';
-    return code;
+    if (std::cout.flush()) return code;
+    if (mode != BatchPass::execute) throw std::runtime_error("cannot write batch preview");
+
+    // A partial ID list would misalign the status rows with the manifest.
+    std::string lookup = "list --json";
+    if (std::all_of(report.begin(), report.end(), [](const json &row) { return row.contains("id"); })) {
+        lookup = "status";
+        for (const auto &row : report) lookup += " " + row.at("id").get<std::string>();
+        lookup += " --brief";
+    }
+    throw std::runtime_error("cannot write batch report. Do not resubmit. Check stratopass " + lookup);
 }
 
 namespace {

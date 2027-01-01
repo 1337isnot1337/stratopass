@@ -91,3 +91,17 @@ with tempfile.TemporaryDirectory(prefix="stratopass smoke ") as tmp:
     assert stats["providers"] == {"local": overall}, stats
     assert overall["jobs"] == 1 and overall["states"] == {"failed": 1}, overall
     assert overall["unknown_exit"] == 0, overall
+
+    # The reader has gone away, but the original job must still be recoverable.
+    seen = {job["id"]}
+    for action in (["submit"], ["submit", "--json"], ["run"], ["run", "--json"]):
+        reader, writer = os.pipe()
+        os.close(reader)
+        with os.fdopen(writer, "wb") as sink:
+            lost = subprocess.run([cli, *action, *command], cwd=root, env=env, timeout=15,
+                                  stdin=subprocess.DEVNULL, stdout=sink, stderr=subprocess.PIPE)
+        assert lost.returncode == 125 and b"Do not resubmit" in lost.stderr, lost
+        [saved] = [row["id"] for row in metadata("list", "--json") if row["id"] not in seen]
+        assert f"stratopass status {saved} --json".encode() in lost.stderr, lost
+        assert invoke("wait", saved, code=23) == streams
+        seen.add(saved)

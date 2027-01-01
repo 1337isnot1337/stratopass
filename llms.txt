@@ -68,6 +68,6 @@ Put options before `--` and script arguments after. Use `--python FILE` (Python 
 
 Check a batch offline with `stratopass batch FILE --check` (count only). For long jobs, keep the client online. Use `submit` then `stratopass wait ID [ID ...] --brief` once (up to 256 distinct jobs, rows in order). `--brief` with `status`, `wait` or `result` shows state, exit and any dropped byte counts. `wait ID --tail 512` replays tails. `result ID --require-complete` rejects partial logs.
 
-Respect refusals. Never retry automatically. Check unconfirmed jobs in their original session. If automatic collection fails, use `stratopass collect ID receipt.json` with the original local ID and matching final receipt.
+Respect refusals. Never auto-retry. Lost output? Find the ID on stderr or via `stratopass list --limit 10 --json`. Check `stratopass status ID --json`. `blocked` means no dispatch. For unconfirmed jobs check the original account and session. Use `stratopass collect ID receipt.json` with the local ID and matching final JSON.
 
 https://github.com/1337isnot1337/stratopass/blob/v0.3.8/docs/reference.md

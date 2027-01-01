@@ -83,3 +83,24 @@ with tempfile.TemporaryDirectory(prefix="stratopass batch ") as tmp:
     assert changed["state"] == "blocked" and "id" not in changed, changed
     # The unchanged target reaches the existing missing-executable guard.
     assert unchanged["state"] == "blocked" and "id" in unchanged, unchanged
+
+    # Both workers finish before the failed report. Recover in manifest order.
+    manifest.write_text(json.dumps([later, ok]), encoding="utf-8")
+    if os.name != "nt":
+        # A read-only descriptor fails without raising SIGPIPE.
+        with open(os.devnull, "rb") as sink:
+            preview = subprocess.run([cli, "batch", manifest, "--check"], cwd=root, env=env,
+                                     stdin=subprocess.DEVNULL, stdout=sink, stderr=subprocess.PIPE, timeout=10)
+        assert preview.returncode == 125 and b"cannot write batch preview" in preview.stderr, preview
+    for flags in ([], ["--json"]):
+        reader, writer = os.pipe()
+        os.close(reader)
+        with os.fdopen(writer, "wb") as sink:
+            p = subprocess.run([cli, "batch", manifest, "--jobs", "2", *flags], cwd=root, env=env,
+                               stdin=subprocess.DEVNULL, stdout=sink, stderr=subprocess.PIPE, timeout=30)
+        assert p.returncode == 125 and b"Do not resubmit" in p.stderr, p
+        lookup = p.stderr.decode().partition("stratopass status ")[2].split()
+        assert len(lookup) == 3 and lookup[-1] == "--brief", p
+        saved = invoke("status", *lookup)
+        assert saved.returncode == 0 and saved.stdout == b"failed\t7\ndone\t0\n", saved
+        assert invoke("wait", *lookup).returncode == 7

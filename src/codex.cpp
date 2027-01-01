@@ -201,7 +201,13 @@ Outcome run_codex(const Job& j, const Save& save) {
         submitted = true;
         const auto result = execute(p);
         if (result.launch_failed) return {"blocked", {}, "Could not start the Codex CLI"};
-        // Even a failed transport may have returned a usable thread identifier.
+        // Preserve a valid thread ID from the captured prefix. An interrupted or
+        // clipped final line is not evidence that the CLI emitted malformed JSON.
+        const char* delivery_error = nullptr;
+        if (result.cancelled) delivery_error = "Codex CLI wait was cancelled";
+        else if (result.timed_out) delivery_error = "Codex CLI wait timed out";
+        else if (result.stdout_truncated) delivery_error = "Codex CLI event output was truncated";
+        else if (result.code != 0) delivery_error = "Codex CLI exited unsuccessfully";
         std::string_view events = result.out;
         std::optional<std::string> answer;
         bool have_thread = false, complete = false;
@@ -210,11 +216,15 @@ Outcome run_codex(const Job& j, const Save& save) {
         while (!events.empty()) {
             // A single event can contain both Base64 tails. Parse directly from the capture.
             const auto nl = events.find('\n');
+            if (result.stdout_truncated && nl == events.npos) break;
             const auto line = events.substr(0, nl);
             events.remove_prefix(nl == events.npos ? events.size() : nl + 1);
             if (line.find_first_not_of(" \t\r") == line.npos) continue;
-            auto event = json::parse(line.begin(), line.end());
-            const auto& type = event.at("type").get_ref<const std::string&>();
+            auto event = json::parse(line.begin(), line.end(), nullptr, false);
+            const auto kind = event.find("type");
+            if (kind == event.end() || !kind->is_string())
+                return {"unknown", {}, delivery_error ? delivery_error : "Codex CLI returned an invalid event"};
+            const auto& type = kind->get_ref<const std::string&>();
             // Tool-only turns can precede the answer. A later turn must never
             // erase an earlier final answer, including a decline or empty text.
             if (type == "turn.started") {
@@ -266,9 +276,14 @@ Outcome run_codex(const Job& j, const Save& save) {
                 if (measured) pending_usage = std::move(counts);
             }
         }
-        if (result.code != 0 || result.timed_out || result.cancelled || result.stdout_truncated ||
-            !complete || !answer || answer->empty())
-            return {"unknown", {}, "Codex completion could not be confirmed"};
+        if (delivery_error) return {"unknown", {}, delivery_error};
+        if (!complete) {
+            if (result.out.find_first_not_of(" \t\r\n") == std::string::npos)
+                return {"unknown", {}, "Codex CLI returned no events"};
+            return {"unknown", {}, "Codex CLI stream ended before turn completion"};
+        }
+        if (!answer || answer->empty())
+            return {"unknown", {}, "Codex CLI reported turn completion without a final answer"};
         // Only a clean event stream identifies a single completed attempt.
         // Its model usage is independent of whether the program receipt verifies.
         if (!pending_usage.is_null()) save({{"usage", pending_usage}});
