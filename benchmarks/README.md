@@ -137,6 +137,42 @@ The [Linux x86-64 check](https://github.com/1337isnot1337/stratopass/actions/run
 
 With `--one-per-account`, the second worker starts on the other account. [The benchmark](https://github.com/1337isnot1337/stratopass/blob/v0.3.18/benchmarks/batch_accounts.py) checks that jobs on each account run in file order and that results come back in the original order. These timings exclude network and provider startup.
 
+### Finding unconfirmed jobs on one account
+
+The [Linux check](https://github.com/1337isnot1337/stratopass/actions/runs/53114610866/job/164478039009) found the ten newest jobs in state `unknown` for one account. It used a synthetic history of 5,000 jobs on ten accounts with 12 matching records.
+
+| Command | Standard output | Elapsed | CPU | Peak RSS |
+| --- | ---: | ---: | ---: | ---: |
+| v0.3.21, JSON before filtering | 1,267,196 B | 106.2 ms | 106.0 ms | 13.3 MiB |
+| v0.3.22, filtered JSON | 3,022 B | 76.7 ms | 76.5 ms | 6.2 MiB |
+| v0.3.22, filtered `--brief` | 270 B | 75.7 ms | 75.5 ms | 6.2 MiB |
+
+The earlier CLI was given the exact cutoff, `--limit 3803`, needed to include the tenth match. Its timing excludes the extra work of filtering that JSON. The new CLI used `list --account build-3 --state unknown --limit 10`. Filtered JSON kept every field on those ten records. The compact listing kept only IDs, states and exit placeholders. All three commands read the local job metadata.
+
+Run [history.py](https://github.com/1337isnot1337/stratopass/blob/v0.3.22/benchmarks/history.py) on Linux with the older binary first, the newer binary second and `--filter`. Times and peak RSS are medians of three trials after warmup. CPU and elapsed times include the GNU time launcher. Output counts measure the bytes a caller receives.
+
+### Storing completed jobs
+
+The [same Linux check](https://github.com/1337isnot1337/stratopass/actions/runs/53114610866/job/164478039009) collected 64 offline results, including 16 nonzero exits with truncated output. Each version read the other’s history. The test verified both output streams and the dropped-byte counts on every job.
+
+| Version | Files | Disk space | Time to collect 64 results |
+| --- | ---: | ---: | ---: |
+| v0.3.21 | 320 | 1,088 KiB | 275.7 ms |
+| v0.3.22 | 256 | 832 KiB | 267.7 ms |
+
+StratoPass now stores both byte counts in the job record, saving one file per result. [storage.py](https://github.com/1337isnot1337/stratopass/blob/v0.3.22/benchmarks/storage.py) reports medians of three runs after warmup. Disk space includes the blocks allocated to the files and job directories. Allocation varies by filesystem. Collection time includes CLI startup for each job.
+
+### Planning a batch with shared files
+
+The [Linux run](https://github.com/1337isnot1337/stratopass/actions/runs/53114610866/job/164478039009) planned 256 commands with the same 16 local files. Each row’s files and headers totaled 1 MiB. Both versions read each file once. In v0.3.22, the dry run counts the bytes in each row without copying the contents into a separate request.
+
+| Version | Elapsed | CPU |
+| --- | ---: | ---: |
+| v0.3.21 | 288.18 ms | 288.09 ms |
+| v0.3.22 | 8.99 ms | 8.90 ms |
+
+Both CLIs returned the same 36,246-byte JSON plan. No jobs ran. [batch_scripts.py](https://github.com/1337isnot1337/stratopass/blob/v0.3.22/benchmarks/batch_scripts.py) takes the older binary, the newer binary and `--files`. Times are medians of three runs after warmup.
+
 ### Compiling a local file
 
 The [Linux comparison](https://github.com/1337isnot1337/stratopass/actions/runs/53111078795/job/164467844545) built the same 186-byte C++ file using the [v0.3.20 Python wrapper](https://github.com/1337isnot1337/stratopass/blob/v0.3.20/docs/reference.md#compile-and-run-a-single-file) and the [v0.3.21 command](https://github.com/1337isnot1337/stratopass/blob/v0.3.21/docs/reference.md#compile-and-run-a-single-file). Both passed one argument containing a space, preserved stdout and stderr, returned exit 23 and removed their temporary build directory.
