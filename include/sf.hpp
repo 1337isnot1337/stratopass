@@ -94,6 +94,9 @@ std::string sha256(std::string_view s); // lower hex
 std::string sha256_base64(std::string_view s);
 std::string b64_encode(const std::string &s);
 std::string b64_decode(const std::string &s);
+inline constexpr size_t terminal_command_limit = 128 * 1024;
+inline constexpr char terminal_size_error[] =
+    "Encoded command must be under 128 KiB. Split the input or use SSH.";
 std::string remote_command(const Job &j);
 // SSH can send these as separate binary frames after the wrapper.
 struct CaptureInputs {

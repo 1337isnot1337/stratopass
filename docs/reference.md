@@ -237,7 +237,7 @@ Codex event limits are 32 MiB per stream, 16 MiB per line and 8 MiB for the even
 
 For Codex agent jobs, `cli_launch_failed` means the local client could not start and the job was `blocked`. Other CLI diagnostics leave the job `unknown`. Check the original session before retrying. `health --json` counts empty, malformed, incomplete and truncated event streams under `cli_no_events`, `cli_invalid_event`, `cli_incomplete_turn` and `cli_output_truncated`. A cancelled or timed-out wait is `cli_interrupted`. A nonzero client exit is `cli_exit_error` when no earlier event explains the failure. A completed turn with no final answer counts as `receipt_unconfirmed`. For Gemini, `terminal_input_unconfirmed` means the local terminal did not confirm sending Enter. The remote command may have run.
 
-StratoPass retains the last screen in its private tmux session for up to 30 seconds after the Gemini client exits. If the reply starts above the visible screen, StratoPass checks the original pane and its scrollback together. It accepts only a complete reply that extends into the visible screen and passes both output checks. It can repeat one failed, empty read. If the terminal has closed and no part of the result appeared, StratoPass can reopen the original conversation once by its full UUID and wait up to 30 seconds for it to load. This recovery sends no input. It checks the idle conversation ID before and after reading the visible reply, then verifies the job ID, exit code and both streams. It never runs the command again.
+StratoPass retains the last screen in its private tmux session for up to 30 seconds after the Gemini client exits. If the reply starts above the visible screen, StratoPass checks the original pane and its scrollback together. It accepts only a complete reply that extends into the visible screen and passes both output checks. If a read fails without returning any bytes, StratoPass can repeat it once. The pane, its history and the session title share that single retry. If the terminal has closed and no part of the result appeared, StratoPass can reopen the original conversation once by its full UUID and wait up to 30 seconds for it to load. This recovery sends no input. It checks the idle conversation ID before and after reading the visible reply, then verifies the job ID, exit code and both streams. It never runs the command again.
 
 If the idle prompt appears before the reply, StratoPass allows up to two seconds for the conversation to redraw within the same 30-second limit. It stops if the session changes or shows a partial result.
 
@@ -322,7 +322,9 @@ The selected provider receives the input. On `codex-agent` it becomes part of th
 
 Direct SSH scripts also need `/bin/sh` and `/bin/cat` on the host. An incomplete transfer reports `unknown` with no exit code. A verified script that returns 125 reports `failed` with exit 125.
 
-Both script options accept up to 1 MiB before transport-specific limits. Dock accepts up to 96 KiB and needs an encoded request under 112 KiB. Gemini and Raft need a shell command under 128 KiB after encoding. The encoded limits include input data.
+Both script options accept up to 1 MiB before transport-specific limits. Dock accepts up to 96 KiB and needs an encoded request under 112 KiB. The encoded limits include input data.
+
+Gemini and Raft need a shell command under 128 KiB after encoding. If the command is too large, StratoPass tries stronger compression locally on the same input. If it still won’t fit, the job is `blocked` without sending the command. Check `command_bytes` in `stratopass status ID --json` for the final size and `reason_counts.command_too_large` in `stratopass health --json` for the count. Split the input or use an SSH workspace.
 
 ### Run a command with local files
 

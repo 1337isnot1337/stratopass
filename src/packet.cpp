@@ -6,30 +6,30 @@ namespace sf {
 namespace {
 // Stop if compression cannot save at least 64 bytes. Limit the time spent
 // compressing large binary transfers that can go straight to SSH.
-std::string packed_bytes(const std::string& input, bool binary) {
+std::string packed_bytes(const std::string& input, bool binary, int level) {
     if (input.size() < 192 || input.size() > 4 * 1024 * 1024) return {};
     const auto size = static_cast<uLong>(input.size());
     uLongf len = binary && size >= 64 * 1024 ? 3 * (size / 4) : size - 64;
     std::string packed(len, '\0');
     if (compress2(reinterpret_cast<Bytef*>(packed.data()), &len,
-                  reinterpret_cast<const Bytef*>(input.data()), size, Z_BEST_SPEED) != Z_OK ||
+                  reinterpret_cast<const Bytef*>(input.data()), size, level) != Z_OK ||
         len + 64 >= size)
         return {};
     packed.resize(len);
     return packed;
 }
 
-std::string decoded_bytes(const std::string& input) {
-    const auto packed = packed_bytes(input, false);
+std::string decoded_bytes(const std::string& input, int level) {
+    const auto packed = packed_bytes(input, false, level);
     if (!packed.empty())
         return "__import__('zlib').decompress(b.b64decode('" + b64_encode(packed) + "'))";
     return "b.b64decode('" + b64_encode(input) + "')";
 }
 
-std::string decoded_input(const Script& bytes, Script* frame, const char* name) {
+std::string decoded_input(const Script& bytes, Script* frame, const char* name, int level) {
     // Text-only transports still need a self-contained Python program.
-    if (!frame) return decoded_bytes(*bytes);
-    auto packed = packed_bytes(*bytes, true);
+    if (!frame) return decoded_bytes(*bytes, level);
+    auto packed = packed_bytes(*bytes, true, level);
     if (packed.empty()) {
         *frame = bytes;
         return name;
@@ -62,11 +62,15 @@ bool inline_python(const std::string& body, bool utf8_checked) {
     }
     return true;
 }
-} // namespace
+
+Script script_bytes(const Job& j) {
+    if (j.script.empty() || j.script_body) return j.script_body;
+    return std::make_shared<const std::string>(read_file(j.script, 1024 * 1024));
+}
 
 // These bytes are sent to a VM on every request. Encode inputs separately
 // from code and keep just the requested suffix of each pipe in memory.
-std::string python_source(const Job& j, CaptureInputs* frames) {
+std::string program(const Job& j, const Script& bytes, CaptureInputs* frames, int level) {
     if (frames) *frames = {};
     if (j.script.empty() && (j.argv.empty() || j.argv.front().empty()))
         throw std::invalid_argument("Expected a command or script");
@@ -103,17 +107,15 @@ std::string python_source(const Job& j, CaptureInputs* frames) {
         }
         const bool single = j.argv.size() == 1;
         source += single ? "a=[" : "a=";
-        source += decoded_bytes(packed);
+        source += decoded_bytes(packed, level);
         source += single ? "]\n" : ".split(b'\\0')\n";
     }
     std::string pass;
     if (!j.script.empty()) {
-        auto bytes = j.script_body;
-        if (!bytes)
-            bytes = std::make_shared<const std::string>(read_file(j.script, 1024 * 1024));
         const auto& body = *bytes;
-        const auto script = readable ? json(body).dump() + ".encode()"
-                                     : decoded_input(bytes, frames ? &frames->script : nullptr, "script");
+        const auto script = readable
+                                ? json(body).dump() + ".encode()"
+                                : decoded_input(bytes, frames ? &frames->script : nullptr, "script", level);
         std::string prefix;
         // The VM may have no writable temporary directory. Small scripts fit
         // in one exec argument. Python supplies '-c' as argv[0] itself.
@@ -159,7 +161,7 @@ del body
     const bool small_stdin = (readable || j.capture) && feed && j.stdin_body->size() <= 512;
     const bool multiplex = feed && !small_stdin;
     if (feed) {
-        const auto input = decoded_input(j.stdin_body, frames ? &frames->input : nullptr, "payload");
+        const auto input = decoded_input(j.stdin_body, frames ? &frames->input : nullptr, "payload", level);
         if (small_stdin)
             source += "rd,w=os.pipe()\nos.write(w," + input + ")\nos.close(w)\n";
         else
@@ -267,8 +269,8 @@ r['h']=B()py" + digest + ")\n";
     return source;
 }
 
-std::string remote_command(const Job& j) {
-    const auto source = python_source(j);
+std::string terminal_command(const Job& j, const Script& bytes, int level) {
+    const auto source = program(j, bytes, nullptr, level);
     // Gemini and Raft need one printable shell command. Leave the encoded
     // data intact inside a single shell-quoted Python bytes literal.
     constexpr char hex[] = "0123456789abcdef";
@@ -306,6 +308,23 @@ std::string remote_command(const Job& j) {
                                                  "\\\"\\\"" + j.id.substr(8) + "\\\"");
     }
     return command;
+}
+
+} // namespace
+
+std::string python_source(const Job& j, CaptureInputs* frames) {
+    return program(j, script_bytes(j), frames, Z_BEST_SPEED);
+}
+
+std::string remote_command(const Job& j) {
+    const auto bytes = script_bytes(j);
+    {
+        auto command = terminal_command(j, bytes, Z_BEST_SPEED);
+        if (command.size() < terminal_command_limit) return command;
+    }
+    // Repack the same snapshot locally. Both transports check the new
+    // size before launching their client. No second dispatch is possible.
+    return terminal_command(j, bytes, Z_BEST_COMPRESSION);
 }
 
 std::string make_prompt(const Job& j) {

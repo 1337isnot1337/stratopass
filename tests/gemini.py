@@ -222,6 +222,12 @@ elif args[:3] == ["capture-pane", "-p", "-J"]:
             if args[3:]:
                 assert len(args) == 5 and args[3] == "-S" and int(args[4]) < 0
                 history = -int(args[4])
+                if mode in ("scrollback-missed", "scrollback-lost", "scrollback-partial",
+                            "scrollback-changed", "scrollback-double") and (
+                        not seen_history or mode == "scrollback-lost"):
+                    if mode == "scrollback-partial":
+                        print(text[:64])
+                    sys.exit(1)
             # The footer changes between the first visible pane and the combined capture.
             if redraw and (history or seen_history):
                 rows.append("remote workspace")
@@ -282,8 +288,15 @@ elif args == ["display-message", "-p", "#{pane_title}"]:
             title = title[:-1] + "2"
         if mode in ("precondition-busy", "scrollback", "read-busy") and args not in calls[calls.index(enter) + 1:]:
             title = title.replace(" idle ", " busy ")
-        if mode == "scrollback-switched" and any(c[0] == "capture-pane" and "-S" in c for c in calls):
-            title = title[:-1] + "2"
+        if mode.startswith("scrollback"):
+            seen_history = any(c[0] == "capture-pane" and "-S" in c for c in calls)
+            titles = calls[calls.index(enter) + 1:].count(args)
+            if mode in ("scrollback-title", "scrollback-double") and titles == 0:
+                sys.exit(1)
+            if mode == "scrollback-final" and seen_history and titles == 1:
+                sys.exit(1)
+            if mode in ("scrollback-switched", "scrollback-changed") and seen_history:
+                title = title[:-1] + "2"
     if mode == "reopen-redraw" and starts == 2:
         (root / "checked").touch()
     print("agy idle · remote" if mode == "local" else title)
@@ -453,12 +466,20 @@ def check(mode, screens, actions, code=None, workspace=conversation, *, redraw=F
             if scrollback:
                 assert job["remote_id"] == conversation, job
                 histories = [i for i, c in enumerate(calls) if c[0] == "capture-pane" and "-S" in c]
-                assert len(histories) == (2 if redraw else 1), calls
+                attempts = 2 if redraw or mode in ("scrollback-missed", "scrollback-lost") else 1
+                assert len(histories) == attempts, (mode, calls)
                 title = ["display-message", "-p", "#{pane_title}"]
                 before = calls[calls.index(submit[-1]) + 1:histories[0]]
                 assert before.count(title) >= (2 if mode == "scrollback" else 1), calls
                 for history in histories:
-                    assert calls[history - 1] == calls[history + 1] == title, calls
+                    assert calls[history - 1] == title, calls
+                    if mode in ("scrollback-partial", "scrollback-double") or (
+                            mode == "scrollback-lost" and history == histories[-1]):
+                        assert calls[history + 1] == ["kill-server"], calls
+                    else:
+                        assert calls[history + 1] == title, calls
+                if mode in ("scrollback-title", "scrollback-final"):
+                    assert calls[calls.index(submit[-1]) + 1:].count(title) == 3, calls
             captures = calls.count(["capture-pane", "-p", "-J"])
             if redraw:
                 # The busy title on success costs one extra visible read.
@@ -492,9 +513,11 @@ def check(mode, screens, actions, code=None, workspace=conversation, *, redraw=F
             else:
                 assert not (root / "runs").exists()
             assert not list(state.rglob("stdout"))
-            if reopened or mode.startswith("read-") or mode in ("visible-conflict", "scrollback-switched"):
+            if reopened or mode.startswith("read-") or mode in (
+                    "visible-conflict", "scrollback-switched", "scrollback-changed",
+                    "scrollback-lost", "scrollback-partial", "scrollback-double"):
                 cause = "terminal_capture_failed"
-                if mode in ("read-switched", "read-busy", "read-redraw", "scrollback-switched",
+                if mode in ("read-switched", "read-busy", "read-redraw", "scrollback-switched", "scrollback-changed",
                             "reopen-switched", "reopen-redraw", "reopen-busy"):
                     cause = "session_unverified"
                 elif mode in ("visible-conflict", "reopen-conflict"):
@@ -639,6 +662,12 @@ for lost in ("reopen-missing", "reopen-partial", "reopen-busy", "reopen-switched
 check("damaged", [remote, bash, collapsed], submit)
 check("tampered", [remote, bash, collapsed], submit)
 check("scrollback", [remote, bash, collapsed], submit, 17)
+# The visible pane, history and title checks share one retry. A partial
+# capture or a changed conversation must never authorize another read.
+for phase in ("title", "missed", "final"):
+    check("scrollback-" + phase, [remote, bash, collapsed], submit, 17)
+for failure in ("lost", "partial", "changed", "double"):
+    check("scrollback-" + failure, [remote, bash, collapsed], submit)
 check("scrollback-switched", [remote, bash, collapsed], submit)
 check("scrollback-conflict", [remote, bash, collapsed], submit)
 error = "\n  ⎿  sending command to remote terminal: failed_precondition: canary"

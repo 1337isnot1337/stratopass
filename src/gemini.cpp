@@ -396,13 +396,52 @@ struct GeminiReceipts {
     }
 };
 
-std::optional<std::string> recover_receipt(const Terminal &terminal, const std::string &conversation,
-                                           GeminiReceipts &receipts, std::string_view visible,
-                                           bool &pane_only) {
+// A single empty read may be transient when the client exits. Share the
+// allowance across the pane, its history and the surrounding title checks.
+// Never repeat input or replace a read that already yielded bytes.
+struct ReplyReads {
+    const Terminal &terminal;
+    const std::string &conversation;
+    const Job &job;
+    const Clock::time_point &until;
+    bool retried = false;
+
+    bool retry(const Terminal::CaptureError &error) {
+        if (retried || !error.empty_read || Clock::now() >= until || fs::exists(job.dir / "cancel"))
+            return false;
+        retried = true;
+        return true;
+    }
+
+    bool idle() {
+        try {
+            return idle_conversation(terminal).id == conversation;
+        } catch (const Terminal::CaptureError &error) {
+            if (!retry(error)) throw;
+            return idle_conversation(terminal).id == conversation;
+        }
+    }
+
+    std::string history() {
+        const Args args{"capture-pane", "-p", "-J", "-S", "-768"};
+        std::string frame;
+        try {
+            frame = terminal.call(args);
+        } catch (const Terminal::CaptureError &error) {
+            if (!retry(error)) throw;
+            if (!idle()) throw SessionChanged{};
+            frame = terminal.call(args);
+        }
+        if (!idle()) throw SessionChanged{};
+        return unwrap(frame);
+    }
+};
+
+std::optional<std::string> recover_receipt(ReplyReads &reads, GeminiReceipts &receipts,
+                                           std::string_view visible, bool &pane_only) {
     // Capture history and the pane together. Never splice two snapshots or
     // import a receipt entirely in history, even if it has the expected ID.
-    const auto history = unwrap(terminal.call({"capture-pane", "-p", "-J", "-S", "-768"}));
-    if (idle_conversation(terminal).id != conversation) throw SessionChanged{};
+    const auto history = reads.history();
     // Check the whole capture even when a redraw prevents import. Paging
     // may evict this claim before the next pane or history read.
     size_t start;
@@ -539,8 +578,10 @@ Outcome run_gemini(const Job &job, const Save &save) {
                                            [](unsigned char c) { return c < 32 || c > 126; }))
             throw std::runtime_error("Gemini requires a single printable command");
         // The remote Python -c argument must fit Linux's per-argument limit.
-        if (command.size() >= 128 * 1024)
-            throw std::runtime_error("Gemini command too large. Use a smaller script");
+        if (command.size() >= terminal_command_limit) {
+            save({{"command_bytes", command.size()}});
+            return {"blocked", {}, terminal_size_error};
+        }
 
         auto dir = launcher(job);
         auto p = client(dir);
@@ -656,7 +697,7 @@ Outcome run_gemini(const Job &job, const Save &save) {
         auto until = Clock::now() + std::chrono::seconds(job.timeout) + 45s;
         auto delay = 125ms;
         bool expanded = false, can_expand = false, partial = false, rejected = false;
-        bool reread = false;
+        ReplyReads reads{terminal, id, job, until};
         GeminiReceipts receipts{job.id, marker};
         std::optional<std::string> clipped;
         std::string resized_suffix;
@@ -676,10 +717,7 @@ Outcome run_gemini(const Job &job, const Save &save) {
             try {
                 screen = reply_frame(terminal, closed);
             } catch (const Terminal::CaptureError &error) {
-                // One empty pane read may be transient. Do not repeat input,
-                // discard partial output, or accept data from a new session.
-                if (reread || !error.empty_read || cancelled() || Clock::now() >= until) throw;
-                reread = true;
+                if (!reads.retry(error)) throw;
                 try {
                     if (idle_conversation(terminal).id != id) throw SessionChanged{};
                 } catch (const Terminal::CaptureError &title) {
@@ -741,10 +779,9 @@ Outcome run_gemini(const Job &job, const Save &save) {
             }
             // The final reply can cross the top of a retained pane. Read
             // the same pane with its history before giving up on a dead client.
-            if (clipped && screen && (!closed || (!partial && !cancelled())) &&
-                idle_conversation(terminal).id == id) {
+            if (clipped && screen && (!closed || (!partial && !cancelled())) && reads.idle()) {
                 bool pane_only = false;
-                if (auto receipt = recover_receipt(terminal, id, receipts, *clipped, pane_only))
+                if (auto receipt = recover_receipt(reads, receipts, *clipped, pane_only))
                     return finish_receipt(*receipt, closed);
                 if (closed) break;
                 if (pane_only && initial < full && !partial && receipts.observed.empty() &&
