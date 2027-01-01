@@ -77,6 +77,11 @@ with tempfile.TemporaryDirectory(prefix="stratopass files ") as tmp:
     bulk.write_bytes(b"x" * (limit - head))
     large = [*local, "--file", bulk.name, *noop]
     run("run", "--dry-run", *large)
+    assert run("batch", rows(large, large), "--check") == b"planned\t2\n"
+    # The first file fits exactly. Even an empty second file needs a frame.
+    extra = [*local, "--file", bulk.name, "--file", "./-", *noop]
+    for flags in (("--check",), ("--dry-run", "--json"), ()):
+        assert b"1 MiB" in reject("batch", rows(touch, extra), *flags)
     with bulk.open("ab") as stream:
         stream.write(b"x")
     assert b"1 MiB" in reject("run", "--dry-run", *large)

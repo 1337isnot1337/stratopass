@@ -32,9 +32,12 @@ std::string relative_name(std::string path) {
 
 // Frame the exact snapshots on the existing binary stdin channel. Names,
 // lengths and contents all count toward the transport's input limit.
-Script file_input(const Args &paths, size_t limit, const std::function<Script(const std::string &)> &load) {
+Script file_input(const Args &paths, size_t limit, bool validate_only,
+                  const std::function<Script(const std::string &)> &load) {
     std::set<std::string> names;
-    auto input = std::make_shared<std::string>();
+    // Preflight still reads every snapshot and measures each actual header.
+    // Only execution needs a contiguous copy for the transport.
+    auto input = validate_only ? nullptr : std::make_shared<std::string>();
     for (const auto &path : paths) {
         auto name = relative_name(path);
         if (!names.insert(name).second) throw std::runtime_error("duplicate --file path");
@@ -51,9 +54,11 @@ Script file_input(const Args &paths, size_t limit, const std::function<Script(co
         } catch (const json::type_error &) {
             throw std::runtime_error("--file paths must be valid UTF-8");
         }
-        if (header.size() + body->size() > limit - input->size())
+        const auto size = header.size() + body->size();
+        if (size > limit)
             throw std::runtime_error("--file inputs exceed 1 MiB including names and framing");
-        input->append(header).append(*body);
+        limit -= size;
+        if (input) input->append(header).append(*body);
     }
     return input;
 }

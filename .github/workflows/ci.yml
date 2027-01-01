@@ -365,7 +365,7 @@ jobs:
           python3 -I benchmarks/file_command.py "$RUNNER_TEMP/v0320/bin/stratopass" "$PWD/stage/bin/stratopass"
           bash scripts/install.sh --from "$PWD/dist" --prefix "$RUNNER_TEMP/v0320"
           cmp "$RUNNER_TEMP/v0320/bin/stratopass" "$PWD/stage/bin/stratopass"
-      - name: Check job history, disk usage and upgrades from v0.3.21
+      - name: Check job history, file batches and upgrades from v0.3.21
         run: |
           curl --proto '=https' --proto-redir '=https' -fsSL --retry 2 https://github.com/1337isnot1337/stratopass/releases/download/v0.3.21/stratopass-linux-x86_64.tar.gz -o "$RUNNER_TEMP/v0321.tar.gz"
           echo "eabef38a5302125b315e1d58f3353c8da033a3b7618464a5c60b96c03070c46b  $RUNNER_TEMP/v0321.tar.gz" | sha256sum -c -
@@ -373,6 +373,7 @@ jobs:
           tar -xzf "$RUNNER_TEMP/v0321.tar.gz" -C "$RUNNER_TEMP/v0321" bin/stratopass
           python3 -I benchmarks/history.py "$RUNNER_TEMP/v0321/bin/stratopass" "$PWD/stage/bin/stratopass" --filter
           python3 -I benchmarks/storage.py "$RUNNER_TEMP/v0321/bin/stratopass" "$PWD/stage/bin/stratopass"
+          python3 -I benchmarks/batch_scripts.py "$RUNNER_TEMP/v0321/bin/stratopass" "$PWD/stage/bin/stratopass" --files
           bash scripts/install.sh --from "$PWD/dist" --prefix "$RUNNER_TEMP/v0321"
           cmp "$RUNNER_TEMP/v0321/bin/stratopass" "$PWD/stage/bin/stratopass"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9

@@ -417,10 +417,11 @@ Request parse(const Args &args, json *preflight = nullptr, Script body = {},
         throw Error("expected -- PROGRAM [ARG ...], --script FILE or --python FILE");
     if (!files.empty()) {
         j.files = files.size();
-        j.stdin_body = file_input(files, stdin_limit, [&](const std::string &path) -> Script {
+        const auto load = [&](const std::string &path) -> Script {
             if (cache) return cache->input(path, preflight != nullptr, true);
             return std::make_shared<const std::string>(read_relative_file(path, stdin_limit));
-        });
+        };
+        j.stdin_body = file_input(files, stdin_limit, r.dry || preflight, load);
     } else if (input != options.end()) {
         const auto &path = input->second;
         if (cache)
