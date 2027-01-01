@@ -62,7 +62,7 @@ After a successful remote check, offer to add the [optional instructions under S
 
 ## Requested jobs
 
-Follow the project’s compute policy. If an account is `busy`, use `stratopass health --account NAME` to check how many jobs are queued and how long the oldest has waited. Check VM load separately. Run locally only when authorized.
+Follow the project’s compute policy. If an account is `busy`, use `stratopass health --account NAME` to check how long the current job has been active and how many jobs are queued. Check VM load separately. Run locally only when authorized.
 
 Add `--wait-slot SEC` to `--account NAME` to wait for a slot. Workers sharing the same local registry and alias take turns in queue order. The wait defaults to zero and is separate from `--timeout`. With a positive limit, `status ID --json` reports the actual wait in `slot_wait_ms`.
 

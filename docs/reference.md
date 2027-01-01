@@ -213,7 +213,9 @@ Health reads local job metadata for the last day by default. Use `--brief` for a
 
 When an account lock prevents dispatch, the job counts as `blocked`. For these jobs, `health --json` includes the total in `reason_counts.account_slot_busy` and counts by alias in `account_slot_busy_counts`. Both fields are omitted when there are no matches. The full text report shows `slot_busy` on affected account lines. Counts cover the entire reporting window and exclude older diagnostics that also indicated quota or configuration problems.
 
-Run `stratopass health --account NAME` to see how many jobs are queued and how old the oldest one is. In JSON, `account_queue` lists `jobs` and `oldest_ms` for accounts with queued jobs in the selected time window. These jobs count toward `active`. Their age includes preflight checks and time waiting for the account.
+Run `stratopass health --account NAME` to see what’s running and what’s waiting. `in_flight` counts jobs in `submitting` or `running`. `oldest_in_flight_ms` measures elapsed time since the first of those jobs started, including provider setup. `queued` and `oldest_queued_ms` cover preflight checks and time waiting for the account.
+
+In JSON, `account_in_flight` and `account_queue` list `jobs` and `oldest_ms` for each affected account in the selected window. Both groups count toward `active`. StratoPass omits the elapsed time if it can’t verify every start time. Check VM load separately.
 
 `health --json` groups completed waits by account in `account_slot_wait_ms`. Each entry gives the total and mean in milliseconds, including zero waits, cancellations and expired waits. `known` counts the measurements. Jobs with a wait budget but no usable measurement count as `unknown` and don’t affect the mean. The text report shows the total with `+?` if any measurements are missing.
 

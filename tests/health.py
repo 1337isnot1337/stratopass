@@ -667,23 +667,42 @@ with tempfile.TemporaryDirectory() as tmp:
         with ExitStack() as stack:
             for i, account, state, age in [(27, "build-1", "queued", 80), (28, "build-1", "queued", 21),
                                            (29, "lab", "queued", 40), (30, "lab", "running", 50)]:
-                path = record(i, state, age, account=account, wait_slot=300)
+                path = record(i, state, age, account=account, wait_slot=300,
+                              **({"started_ms": now - 12000} if state == "running" else {}))
                 lock = stack.enter_context((path / "worker.lock").open("w"))
                 fcntl.flock(lock, fcntl.LOCK_EX)
             begin = int(time.time() * 1000)
             backlog = json.loads(health("--json"))
             end = int(time.time() * 1000)
             queue = backlog["account_queue"]
+            assert set(backlog["account_in_flight"]) == {"lab"}, backlog
+            occupied = backlog["account_in_flight"]["lab"]
+            assert occupied["jobs"] == 1
+            assert begin - now + 12000 <= occupied["oldest_ms"] <= end - now + 12000, occupied
+            assert "in_flight=1 oldest_in_flight_ms=" in health("--account", "lab")
             assert set(queue) == {"build-1", "lab"} and backlog["overall"]["active"] == 4, backlog
             for name, count, age in (("build-1", 2, 80000), ("lab", 1, 40000)):
                 assert queue[name]["jobs"] == count, backlog
                 assert begin - now + age <= queue[name]["oldest_ms"] <= end - now + age, queue
             filtered = json.loads(health("--account", "build-1", "--since", "60", "--json"))
             assert set(filtered["account_queue"]) == {"build-1"}, filtered
+            assert "account_in_flight" not in filtered
             assert filtered["account_queue"]["build-1"]["jobs"] == 1, filtered
             assert "queued=2 oldest_queued_ms=" in health("--account", "build-1")
             check_brief(backlog, "--brief")
-        assert "account_queue" not in json.loads(health("--json"))
+            # Preflight, a missing clock, or a time outside the job's
+            # lifetime cannot tell us when the oldest job started.
+            for i, start in enumerate((None, now + 1000000, now - 60000, "canary", False), 41):
+                alias = "clock-" + str(i)
+                fields = {} if start is None else {"started_ms": start}
+                path = record(i, "submitting", 20, account=alias, **fields)
+                lock = stack.enter_context((path / "worker.lock").open("w"))
+                fcntl.flock(lock, fcntl.LOCK_EX)
+            clocks = json.loads(health("--json"))["account_in_flight"]
+            assert all(clocks["clock-" + str(i)] == {"jobs": 1} for i in range(41, 46))
+            assert "oldest_in_flight_ms" not in health("--account", "clock-41")
+        settled = json.loads(health("--json"))
+        assert "account_queue" not in settled and "account_in_flight" not in settled
 
     # A local signal can explain an unconfirmed job even if a new client
     # could not start. It never substitutes for the program's exit code.

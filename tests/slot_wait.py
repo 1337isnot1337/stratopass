@@ -118,6 +118,10 @@ with tempfile.TemporaryDirectory(prefix="stratopass slot ") as tmp:
         until(calls.exists, "fake SSH did not start")
         edge = invoke("accounts", "--json")["edge"]
         assert edge["state"] == "busy" and edge["busy"] is True, edge
+        active_now = invoke("health", "--account", "edge", "--json")
+        assert "account_queue" not in active_now
+        owner_info = active_now["account_in_flight"]["edge"]
+        assert owner_info["jobs"] == 1 and owner_info["oldest_ms"] >= 0
         immediate = blocked("edge")
         assert immediate.get("wait_slot", 0) == 0, immediate
         assert "slot_wait_ms" not in immediate, immediate
@@ -127,6 +131,9 @@ with tempfile.TemporaryDirectory(prefix="stratopass slot ") as tmp:
         registered(1)
         successor = submit("next", "--wait-slot", "30")
         registered(2)
+        occupied = invoke("health", "--account", "edge", "--json")
+        assert occupied["account_queue"]["edge"]["jobs"] == 2
+        assert occupied["account_in_flight"]["edge"]["jobs"] == 1
         start, before = time.monotonic(), os.times()
         expired = blocked("edge", "--wait-slot", "1")
         assert expired["wait_slot"] == 1 and time.monotonic() - start >= 0.9, expired
@@ -192,6 +199,8 @@ with tempfile.TemporaryDirectory(prefix="stratopass slot ") as tmp:
         if os.name == "nt":
             windows_cleanup()
             assert calls.read_bytes() == b"HNNHNXHN"
+
+        assert "account_in_flight" not in invoke("health", "--account", "edge", "--json")
 
         # Adjacent rows target the same account. The second worker must reach
         # the other alias before the first command can finish.
