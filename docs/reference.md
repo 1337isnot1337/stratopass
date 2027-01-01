@@ -241,6 +241,7 @@ stratopass health --provider codex-agent --since 86400 --json
 stratopass list --provider codex-agent --state unknown --limit 10 --brief
 stratopass list --limit 10 --json
 stratopass list --account build --state unknown --limit 10 --brief
+stratopass list --state done --truncated --brief
 stratopass prune --older-than 604800
 ```
 
@@ -283,6 +284,8 @@ When a saved message gives no more detail, health uses `submission_unconfirmed` 
 For Codex agent jobs, `health --json` groups reported token counts by alias under `account_codex_usage`. Each field shows the total and mean across measured jobs, plus counts of jobs with a reading (`known`) and without one (`unknown`). This includes program failures and unconfirmed executions. Missing, all-zero or inconsistent readings count as unknown. Fields without any measurements are omitted. Overflow sets both values to null and adds `overflow`. These are recorded turns only. Billing may include other activity.
 
 `list` shows the newest jobs first. Filter by the exact recorded account name with `--account NAME`, even if you’ve removed the alias. Use `--state` to select one of `queued`, `submitting`, `running`, `awaiting_receipt`, `done`, `failed`, `blocked`, `cancelled` or `unknown`. StratoPass checks for abandoned workers on matching accounts before it filters by state.
+
+Use `list --truncated` to find jobs that dropped stdout or stderr bytes during capture. Add `--state done` to find successful commands with incomplete output. The filter uses the same counts as `health`. Pruning logs or replaying a shorter tail does not count as truncation.
 
 `--limit N` keeps the newest N matches in memory. Ties go to the higher job ID. The CLI still reads local metadata to find the matches. `--brief` prints the local job ID, state and exit code (`-` if unconfirmed). If output was truncated, the last two columns show bytes dropped from stdout and stderr. Use `--json` for complete records.
 

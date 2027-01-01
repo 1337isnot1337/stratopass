@@ -206,6 +206,7 @@ complete -c stratopass -n '__stratopass_command list health prune; and not conta
 complete -c stratopass -n '__stratopass_command health; and not contains -- --json (commandline -opc); and not contains -- --brief (commandline -opc)' -l brief -d 'Print job totals on one line'
 complete -c stratopass -n '__stratopass_command list; and not contains -- --limit (commandline -opc)[3..-2]' -l limit -x -d 'Maximum number of jobs to list'
 complete -c stratopass -n '__stratopass_command list; and not contains -- --json (commandline -opc); and not contains -- --brief (commandline -opc)' -l brief -d 'Print job IDs with compact statuses'
+complete -c stratopass -n '__stratopass_command list; and not contains -- --truncated (commandline -opc)' -l truncated -d 'Show jobs with dropped output bytes'
 complete -c stratopass -n '__stratopass_command list; and not contains -- --state (commandline -opc)[3..-2]' -l state -x -a 'queued submitting running done failed unknown blocked awaiting_receipt cancelled' -d 'Filter jobs by state'
 complete -c stratopass -n '__stratopass_command list health stats; and not contains -- --provider (commandline -opc)[3..-2]' -l provider -x -a '(__stratopass_options providers)' -d 'Filter jobs by recorded provider'
 complete -c stratopass -n '__stratopass_command list health stats; and not contains -- --account (commandline -opc)[3..-2]' -l account -x -d 'Filter jobs by recorded account name'

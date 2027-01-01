@@ -53,6 +53,16 @@ inline unsigned gemini_client_signal(const json &m) {
     return n < 128 ? static_cast<unsigned>(n) : 0;
 }
 
+// Count only recorded drops. A short replay or pruned file says nothing
+// about how many bytes the original capture retained.
+inline bool output_truncated(const json &job) {
+    const auto dropped = [&](const char *key) {
+        const auto value = job.find(key);
+        return value != job.end() && value->is_number_unsigned() && *value != 0;
+    };
+    return dropped("stdout_dropped") || dropped("stderr_dropped");
+}
+
 inline bool valid_program_exit(const json &m) {
     const auto it = m.find("exit");
     if (it == m.end() || !it->is_number_integer()) return false;

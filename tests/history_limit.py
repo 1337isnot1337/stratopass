@@ -134,7 +134,7 @@ with tempfile.TemporaryDirectory() as tmp:
                   ("--brief", "--json"), ("--account",), ("--state",), ("--account", "../bad"),
                   ("--account", "build", "--account", "other"), ("--state", "err"),
                   ("--state", "queued", "--state", "unknown"), ("--brief", "--brief"),
-                  ("--limit", "2", "--limit", "1")):
+                  ("--limit", "2", "--limit", "1"), ("--truncated", "--truncated")):
         p = listing(*flags)
         assert p.returncode == 125 and not p.stdout and p.stderr, flags
 
@@ -149,6 +149,25 @@ with tempfile.TemporaryDirectory() as tmp:
     staged.write_bytes(b"never read")
     archived = listing("--state", "unknown", "--account", "archive", "--json")
     assert json.loads(archived.stdout) == [legacy] and staged.exists()
+
+    # A successful exit can still have incomplete output. Filter before
+    # limiting, and skip unrelated cleanup for jobs without recorded drops.
+    cut = save(211, "build-alt", "done", 0, 211, provider="codex", stderr_dropped=4)
+    save(212, "build-alt", "done", 0, 212, stdout_dropped=0, stderr_dropped=0)
+    save(213, "build-alt", "done", 0, 213, logs_pruned=True)
+    for offset, value in enumerate((-1, "2", True, 0.5, None)):
+        save(220 + offset, "invalid", "done", 0, 220 + offset, stdout_dropped=value)
+    assert json.loads(listing("--truncated", "--json").stdout) == [cut, fail]
+    assert staged.exists()
+    assert listing("--truncated", "--state", "failed", "--brief").stdout == lines[0].encode()
+    assert listing("--state", "done", "--limit", "1", "--truncated", "--brief").stdout == (
+        f"{cut['id']}\tdone\t0\t0\t4\n".encode())
+    assert json.loads(listing("--account", "build", "--truncated", "--json").stdout) == [fail]
+    assert listing("--truncated", "--provider", "gemini", "--state", "done", "--brief").stdout == b""
+    assert json.loads(listing("--limit", "1", "--truncated", "--provider", "codex", "--json").stdout) == [cut]
+    health = subprocess.check_output([binary, "health", "--since", "4294967295", "--json"],
+                                     cwd=tmp, env=env, timeout=10)
+    assert json.loads(health)["overall"]["truncated"] == 2
 
     # A dead worker becomes unconfirmed when inspected. A filter for a
     # different account must leave the worker and its staged input untouched.

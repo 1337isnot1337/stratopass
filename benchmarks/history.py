@@ -41,7 +41,7 @@ class HistoryError(Exception):
     """Benchmark checks whose messages are safe to display."""
 
 
-def seed(root, large=False, remote=False, filtered=False, by_provider=False, timings=False):
+def seed(root, large=False, remote=False, filtered=False, by_provider=False, timings=False, truncated=False):
     jobs = root / "jobs"
     jobs.mkdir(mode=0o700)
     records = []
@@ -66,6 +66,11 @@ def seed(root, large=False, remote=False, filtered=False, by_provider=False, tim
             if i % 41 == 0:
                 row.update(state="unknown", exit=None)
                 del row["stdout_dropped"], row["stderr_dropped"]
+        if truncated:
+            if i % 125 == 0:
+                row["stderr_dropped" if i % 250 else "stdout_dropped"] = i + 1
+            if i % 100 == 0:
+                row.update(state="failed", exit=23)
         if timings:
             # Most jobs start promptly. A few wait two minutes for a slot.
             wait = 120000 if i % 11 == 0 else 0
@@ -186,6 +191,32 @@ def measure_cases(cases, env):
             if trial:
                 samples[name].append(result)
     return {name: summarize(runs, True) for name, runs in samples.items()}
+
+
+def compare_truncated(baseline, candidate):
+    def compact(rows):
+        lines = []
+        for row in rows:
+            line = [row["id"], row["state"], row["exit"]]
+            drops = [row["stdout_dropped"], row["stderr_dropped"]]
+            if any(drops):
+                line.extend(drops)
+            lines.append("\t".join(map(str, line)) + "\n")
+        return "".join(lines).encode("ascii")
+
+    with tempfile.TemporaryDirectory() as tmp:
+        env = {"HOME": tmp, "STRATO_STATE": tmp, "PATH": os.defpath}
+        history = seed(Path(tmp), remote=True, truncated=True)
+        successful = [r for r in history if r["state"] == "done"]
+        matches = [r for r in successful if r["stdout_dropped"] or r["stderr_dropped"]]
+        flags = ["list", "--state", "done", "--brief"]
+        report = measure_cases([
+            ("listing", [baseline, *flags], compact(successful)),
+            ("truncated", [candidate, *flags, "--truncated"], compact(matches)),
+        ], env)
+    report.update(jobs=JOBS, successful=len(successful), matches=len(matches), samples=SAMPLES,
+                  passed=0 < report["truncated"]["output_bytes"] * 50 < report["listing"]["output_bytes"])
+    return report
 
 
 def compare_timings(baseline, candidate):
@@ -324,10 +355,13 @@ if __name__ == "__main__":
     modes.add_argument("--provider", action="store_true", help="find jobs from one provider across accounts")
     modes.add_argument("--accounts", action="store_true", help="compare separate and grouped account stats")
     modes.add_argument("--timings", action="store_true", help="compare timing percentiles with a full listing")
+    modes.add_argument("--truncated", action="store_true", help="find successful jobs with dropped output")
     args = parser.parse_args()
     try:
         paths = [str(path.resolve(strict=True)) for path in (args.baseline, args.candidate)]
-        if args.timings:
+        if args.truncated:
+            report = compare_truncated(*paths)
+        elif args.timings:
             report = compare_timings(*paths)
         elif args.accounts:
             report = compare_accounts(*paths)

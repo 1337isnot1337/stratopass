@@ -54,7 +54,7 @@ const std::map<std::string, Provider> providers{{"ssh", {"ssh", "direct", true, 
                                                 {"claude", {"claude", "agent", false, run_claude}},
                                                 {"local", {"", "local", false, run_local}}};
 
-constexpr auto usage = R"(StratoPass 0.3.34  |  Run programs on cloud workspaces in your subscription
+constexpr auto usage = R"(StratoPass 0.3.35  |  Run programs on cloud workspaces in your subscription
 
   stratopass run     [options] -- PROGRAM [ARG ...]
   stratopass submit  [options] -- PROGRAM [ARG ...]
@@ -72,7 +72,8 @@ constexpr auto usage = R"(StratoPass 0.3.34  |  Run programs on cloud workspaces
   stratopass doctor [--json]
   stratopass stats [--by-account] [--timings] [--since SECONDS] [--provider NAME] [--account NAME] [--json]
   stratopass completion bash|fish        print the shell completion script
-  stratopass list [--provider NAME] [--account NAME] [--state STATE] [--limit N] [--brief|--json]
+  stratopass list [--provider NAME] [--account NAME] [--state STATE] [--truncated]
+                  [--limit N] [--brief|--json]
   stratopass accounts [--brief|--ready|--json]
   stratopass accounts add NAME --provider NAME [-w WORKSPACE] [--bin PATH]
                         [--env ID] [--launcher-dir DIR]
@@ -853,7 +854,7 @@ std::string brief_summary(const json &m) {
 
 int list_jobs(const Args &args) {
     std::string_view account, provider, state;
-    bool machine = false, compact = false;
+    bool machine = false, compact = false, truncated = false;
     int limit = 0;
     for (size_t i = 0; i < args.size(); ++i) {
         const auto &key = args[i];
@@ -872,15 +873,17 @@ int list_jobs(const Args &args) {
             if (!active_state(state) && state != "done" && state != "failed" && state != "unknown" &&
                 state != "awaiting_receipt" && state != "cancelled" && state != "blocked")
                 throw Error("unknown job state");
+        } else if (key == "--truncated" && !truncated) {
+            truncated = true;
         } else if (key == "--limit" && !limit && i + 1 < args.size()) {
             limit = number(args[++i], 1, 100000);
         } else {
             throw Error("expected list [--provider NAME] [--account NAME] [--state STATE] "
-                        "[--limit N] [--brief|--json]");
+                        "[--truncated] [--limit N] [--brief|--json]");
         }
     }
 
-    // Match the recorded provider and account before any recovery or cleanup.
+    // Match the recorded provider, account and drops before recovery or cleanup.
     // An abandoned worker can change state during inspection, so apply the
     // state filter afterwards and the count limit last.
     const auto selected = [&](const json &m) {
@@ -888,9 +891,10 @@ int list_jobs(const Args &args) {
         return value && *value == state;
     };
     JobFilter include;
-    if (!provider.empty() || !account.empty() || !state.empty()) {
+    if (!provider.empty() || !account.empty() || !state.empty() || truncated) {
         include = [&](const json &m) {
             if (!matches_target(m, account, provider)) return false;
+            if (truncated && !output_truncated(m)) return false;
             return state.empty() || selected(m) || active(m);
         };
     }
@@ -1348,7 +1352,7 @@ int command(const std::string &action, Args args) {
         return 0;
     }
     if (action == "--version") {
-        std::cout << "stratopass 0.3.34\n";
+        std::cout << "stratopass 0.3.35\n";
         return 0;
     }
     if (action == "completion") {

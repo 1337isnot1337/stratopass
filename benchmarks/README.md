@@ -137,6 +137,19 @@ The [Linux x86-64 check](https://github.com/1337isnot1337/stratopass/actions/run
 
 With `--one-per-account`, the second worker starts on the other account. [The benchmark](https://github.com/1337isnot1337/stratopass/blob/v0.3.18/benchmarks/batch_accounts.py) checks that jobs on each account run in file order and that results come back in the original order. These timings exclude network and provider startup.
 
+### Finding successful jobs with incomplete output
+
+A program can exit successfully even when its logs exceed the capture limit. In the [Linux comparison](https://github.com/1337isnot1337/stratopass/actions/runs/53154763176/job/164604048693), 4,950 of 5,000 offline jobs succeeded. 30 of those successes dropped stdout or stderr bytes.
+
+| Median of three runs after warmup | v0.3.34, `list --state done --brief` | v0.3.35, adding `--truncated` |
+| --- | ---: | ---: |
+| Output | 119,004 bytes | 924 bytes |
+| Peak RSS | 6.89 MiB | 6.22 MiB |
+| CPU | 56.24 ms | 51.60 ms |
+| Elapsed | 56.43 ms | 51.82 ms |
+
+Both commands read the same history. The filter selects rows before sorting and printing. The comparison checks every output byte and excludes the caller’s work to filter the original listing. CPU includes GNU time. Run `python3 -I benchmarks/history.py V0334 CANDIDATE --truncated` on Linux to reproduce it.
+
 ### Saving binary output to a new file
 
 The [Linux comparison](https://github.com/1337isnot1337/stratopass/actions/runs/53151329709/job/164593986433) saved 1 MiB of stdout from a completed job that also had 1 MiB of stderr. Both commands verified the same receipt and wrote identical files.

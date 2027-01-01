@@ -69,6 +69,8 @@ Run `python3 -I benchmarks/input_transfer_cost.py V0331 CANDIDATE --output` to m
 
 Run `python3 -I benchmarks/install_download.py scripts/install.sh dist` on Linux with a matching release directory. A local `curl` stand-in serves the verified release. It counts the payload bytes requested on the first install and two reinstalls, one with an archive-only manifest and one with executable digests. These counts exclude the installer script and HTTP headers.
 
+Run `python3 -I benchmarks/history.py V0334 CANDIDATE --truncated` to find successful jobs with dropped output among 5,000 saved jobs. Both commands request brief rows. The baseline returns every successful job. The candidate returns only the rows with recorded drops. The benchmark checks both outputs byte for byte.
+
 Run `python3 -I benchmarks/history.py V0332 CANDIDATE --timings` on Linux to compare a full listing with the p50 and p95 report for 5,000 jobs on 13 accounts. The benchmark independently sorts the known waits and durations for each account. It omits the time a caller would need to parse the listing and compute the same report.
 
 Run `python3 -I benchmarks/file_list.py V0332 CANDIDATE` from a Linux Git checkout. The benchmark previews the same build inputs using individual paths and the output of `git ls-files -z`. It compares argument and pipe sizes, checks 256 jobs with the same inputs and runs the package tests from six selected files. The batch check compares the full JSON plans, then measures CLI CPU for three validation runs after warmup.
