@@ -137,6 +137,28 @@ The [Linux x86-64 check](https://github.com/1337isnot1337/stratopass/actions/run
 
 With `--one-per-account`, the second worker starts on the other account. [The benchmark](https://github.com/1337isnot1337/stratopass/blob/v0.3.18/benchmarks/batch_accounts.py) checks that jobs on each account run in file order and that results come back in the original order. These timings exclude network and provider startup.
 
+### Sending files, scripts and stdin over SSH
+
+With `--capture`, StratoPass v0.3.25 sends scripts and input data after the Python wrapper. The VM checks each length and rejects trailing bytes before starting the program. In v0.3.24, the wrapper contained Base64 copies of scripts and most stdin data.
+
+The [Linux comparison](https://github.com/1337isnot1337/stratopass/actions/runs/53123096309/job/164504576431) used a local SSH stand-in. Byte counts include the remote command, stdin and both response streams before SSH framing, encryption or compression.
+
+| Input | v0.3.24 | v0.3.25 | Reduction |
+| --- | ---: | ---: | ---: |
+| C++ sources in one file | 160,395 B | 121,012 B | 24.6% |
+| Generated Python script | 411,073 B | 308,874 B | 24.9% |
+| Python script with separate stdin | 673,493 B | 571,292 B | 15.2% |
+| 32 KiB of random data | 45,804 B | 34,875 B | 23.9% |
+| 1 MiB of random data | 1,050,685 B | 1,050,685 B | 0% |
+| 1 MiB, half random and half repeating | 708,152 B | 531,644 B | 24.9% |
+| 1 MiB of repeating bytes | 13,079 B | 10,339 B | 20.9% |
+
+The source file held 352,179 bytes from this project. The generated script contained a 256 KiB lookup table. In the third case it also read 256 KiB from stdin. Each run checked the digest and size of the data the program read, both output streams and exit 23. All three runs after warmup had identical byte counts.
+
+```sh
+python3 -I benchmarks/input_transfer_cost.py /path/to/v0.3.24/stratopass /path/to/v0.3.25/stratopass --framed
+```
+
 ### Reporting a batch of 128 jobs
 
 The [Linux check](https://github.com/1337isnot1337/stratopass/actions/runs/53120033199/job/164495778834) ran 64 local commands and 64 commands through a local SSH stand-in. The SSH commands split evenly between the `ssh` and `codex` providers. Each job printed to both streams and exited with 0, 7, 23 or 125.
