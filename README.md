@@ -1,11 +1,8 @@
 <p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/1337isnot1337/stratopass/main/docs/assets/stratopass-dark.svg">
-    <img src="https://raw.githubusercontent.com/1337isnot1337/stratopass/main/docs/assets/stratopass-light.svg" width="340" alt="StratoPass">
-  </picture>
+  <img src="https://raw.githubusercontent.com/1337isnot1337/stratopass/main/docs/assets/stratopass-wordmark.svg" width="364" alt="StratoPass">
 </p>
 
-<p align="center"><strong>Run builds, tests and scripts on the cloud machines included in your AI subscriptions.</strong></p>
+<p align="center"><strong>Give your coding agent the cloud compute included in your AI subscriptions.</strong></p>
 
 <p align="center">
   <a href="https://github.com/1337isnot1337/stratopass/releases/latest"><img src="https://img.shields.io/github/v/release/1337isnot1337/stratopass?style=flat-square&amp;color=187ddc" alt="Latest release"></a>
@@ -23,7 +20,7 @@
   <a href="https://itsdavis.com/stratopass/">Watch with sound · 0:32</a>
 </p>
 
-Your coding agent gets stdout, stderr and the exit code. With SSH enabled on a Codex workspace, each command runs directly, with no extra model call.
+StratoPass is a CLI that sends scripts from your laptop to a Codex, Claude or Gemini cloud workspace. The remote machine runs your builds and tests. Your agent gets the output and exit code back, and your laptop stays free.
 
 ## Set up
 
