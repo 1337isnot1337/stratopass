@@ -137,6 +137,17 @@ The [Linux x86-64 check](https://github.com/1337isnot1337/stratopass/actions/run
 
 With `--one-per-account`, the second worker starts on the other account. [The benchmark](https://github.com/1337isnot1337/stratopass/blob/v0.3.18/benchmarks/batch_accounts.py) checks that jobs on each account run in file order and that results come back in the original order. These timings exclude network and provider startup.
 
+### Cancelling a Gemini wait
+
+The [Linux comparison](https://github.com/1337isnot1337/stratopass/actions/runs/53161676740/job/164625994311) issued `stratopass cancel` about 100 ms into the two-second gap between terminal reads. A local stand-in counted submissions without executing the command. The test measured how quickly the original CLI returned.
+
+| Median of three runs after warmup | v0.3.35 | v0.3.36 |
+| --- | ---: | ---: |
+| Time from cancellation to CLI exit | 1903.58 ms | 3.23 ms |
+| CPU for the whole fixture | 25.20 ms | 24.24 ms |
+
+The test cancelled before submission, while sending Enter, during a read and between reads. Before submission both versions returned `cancelled`. In the other cases v0.3.36 reported `wait_cancelled` and kept the remote result `unknown`. A later matching receipt still supplied the program’s actual exit code. The delay covers local cancellation only. Run `python3 -I benchmarks/gemini_cancel.py V0335 CANDIDATE` on Linux to reproduce the checks.
+
 ### Finding successful jobs with incomplete output
 
 A program can exit successfully even when its logs exceed the capture limit. In the [Linux comparison](https://github.com/1337isnot1337/stratopass/actions/runs/53154763176/job/164604048693), 4,950 of 5,000 offline jobs succeeded. 30 of those successes dropped stdout or stderr bytes.
