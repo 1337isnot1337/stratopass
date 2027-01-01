@@ -226,6 +226,23 @@ with tempfile.TemporaryDirectory(prefix="stratopass slot ") as tmp:
         assert len({job["id"] for job in jobs}) == 4 and calls.read_bytes() == before
         for name in ("first.ready", "peer.ready", "first.done", "peer.done"):
             assert (root / name).read_bytes() == b"x"
+
+        # A different process still owns the account. Do not send either
+        # blocked row to the idle peer or start it on the occupied account.
+        owner = submit("hold")
+        until(lambda: calls.read_bytes() == before + b"H", "external owner did not start")
+        manifest.write_text(json.dumps([
+            ["--account", "edge", "--", "probe"],
+            ["--account", "edge", "--wait-slot", "1", "--", "probe"],
+            ["--account", "peer", "--", "next"]]))
+        jobs = invoke(*options, "--json", code=125)
+        assert [job["state"] for job in jobs] == ["blocked", "blocked", "done"], jobs
+        assert [job["account"] for job in jobs] == ["edge", "edge", "peer"]
+        assert jobs[1]["slot_wait_ms"] >= 900 and calls.read_bytes() == before + b"HN"
+        assert invoke("accounts", "--json")["edge"]["busy"] is True
+        cancel(owner)
+        wait(owner, 125)
+        registered(0)
     finally:
         for job in reversed(active):
             invoke("cancel", job, code=None)
