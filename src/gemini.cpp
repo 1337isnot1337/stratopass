@@ -57,9 +57,10 @@ PaneSize pane_size(size_t command, size_t tail, bool modern) {
     // Reserve 1 KiB per stream for ordinary jobs. For large pastes or output
     // limits, allow 4 KiB before relying on a redraw of the original pane.
     const auto limit = std::min<size_t>(tail, command > 4096 || full > 512 ? 4096 : 1024);
-    // We verify the paste before Enter. It can scroll away as the reply
-    // arrives, so the initial view only needs to fit the larger of the two.
-    const auto cells = std::max(command, 512 + 8 * ((limit + 2) / 3));
+    // Current clients usually show large pastes as a single line with the
+    // exact length. Keep space for the reply and widen if the paste is clipped.
+    const auto paste = command >= 16 * 1024 ? size_t{3072} : command;
+    const auto cells = std::max(paste, 512 + 8 * ((limit + 2) / 3));
     const auto columns = std::max<size_t>(160, (pane_columns(cells) + 31) / 32 * 32);
     if (columns == full) return {full, 80, full};
     const auto usable = columns - 16;
@@ -617,8 +618,15 @@ Outcome run_gemini(const Job &job, const Save &save) {
         size_t previous_hints = 0;
         std::string previous;
         bool compact = false;
+        const bool narrow = command.size() > (initial - 16) * (rows - 20);
+        bool widened = false;
+        auto widen = [&] {
+            terminal.call({"resize-window", "-x", std::to_string(full), "-y", "80"});
+            widened = true;
+        };
         auto wait_ready = [&](bool bash, auto duration, std::string_view paste = {}) {
-            const auto until = Clock::now() + duration;
+            const auto start = Clock::now();
+            const auto until = start + duration;
             auto delay = 50ms;
             bool matched = false, next_compact = compact;
             std::optional<Clock::time_point> missing_since;
@@ -659,6 +667,14 @@ Outcome run_gemini(const Job &job, const Save &save) {
                     }
                     if (bash)
                         throw std::runtime_error("Gemini conversation changed before submission");
+                }
+                // A client that displays the full paste may have scrolled
+                // the prompt off screen. Reveal it without pasting again.
+                // The same command, session and original deadline still apply.
+                if (!paste.empty() && !matched && narrow && !widened && Clock::now() - start >= 350ms) {
+                    widen();
+                    delay = 50ms;
+                    continue;
                 }
                 // During startup an idle title can precede the next poll.
                 // It only wakes the reader. The prompt and session must still match.
@@ -759,8 +775,18 @@ Outcome run_gemini(const Job &job, const Save &save) {
                 constexpr std::string_view error =
                     "sending command to remote terminal: failed_precondition:";
                 const auto failure = view.rfind(error);
-                rejected = pos == view.npos && failure != view.npos &&
-                           std::string_view(view).substr(0, failure).ends_with(command);
+                const auto echo = std::string_view(view).substr(0, failure);
+                rejected = pos == view.npos && failure != view.npos && echo.ends_with(command);
+                // A clipped echo only justifies a wider read. Require the
+                // whole command next to the error before reporting rejection.
+                if (narrow && !widened && !closed && !partial && resized_suffix.empty() &&
+                    receipts.observed.empty() && failure != view.npos && !rejected &&
+                    echo.ends_with(std::string_view(command).substr(command.size() - 1024)) &&
+                    reads.idle()) {
+                    widen();
+                    delay = 125ms;
+                    continue;
+                }
                 // A fully collapsed reply may hide its ID alongside older
                 // collapsed replies. Require an additional hint in that case.
                 can_expand = pos == view.npos ? expansion_count(view) > previous_hints
@@ -784,7 +810,7 @@ Outcome run_gemini(const Job &job, const Save &save) {
                 if (auto receipt = recover_receipt(reads, receipts, *clipped, pane_only))
                     return finish_receipt(*receipt, closed);
                 if (closed) break;
-                if (pane_only && initial < full && !partial && receipts.observed.empty() &&
+                if (pane_only && initial < full && !widened && !partial && receipts.observed.empty() &&
                     clipped->find(job.id) == clipped->npos && clipped->find("\\u") == clipped->npos &&
                     !cancelled() && Clock::now() < until) {
                     // The client kept no scrollback. Require the entire visible

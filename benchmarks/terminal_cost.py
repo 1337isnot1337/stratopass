@@ -13,6 +13,7 @@ Use --reuse with v0.3.18 first to check replies that scroll the paste off the sc
 Use --wake with v0.3.15 first to measure collection after an idle update.
 Use --startup with v0.3.18 first to measure activation after an idle update.
 Use --redraw with v0.3.19 first to size a redraw with short or full stderr.
+Use --pastes with v0.3.26 first to check the initial view of a large folded paste.
 """
 from base64 import b64encode
 from hashlib import shake_256
@@ -98,7 +99,13 @@ case "$0" in
                 fi
                 if [ "${4-}" = ';' ]; then printf '0\n'; fi ;;
             load-buffer) /bin/cat >wire ;;
-            paste-buffer) printf '! %s\nactivated bash mode\n' "$(/bin/cat wire)" >pane ;;
+            paste-buffer)
+                if [ -f folded ]; then
+                    count=$(/usr/bin/wc -c <wire)
+                    printf '! [Pasted text #1 %d chars]\nactivated bash mode\n' "$count" >pane
+                else
+                    printf '! %s\nactivated bash mode\n' "$(/bin/cat wire)" >pane
+                fi ;;
             send-keys)
                 case "$2" in
                     -l)
@@ -136,7 +143,8 @@ assert title.strip() == b"stratopass idle @SESSION@"
 """.replace("@SESSION@", SESSION)
 
 
-def sample(binary, provider, workspace, args, tail, *, viewport=False, streams=None, wake=False, startup=False):
+def sample(binary, provider, workspace, args, tail, *, viewport=False, streams=None, wake=False,
+           startup=False, folded=False):
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp).resolve()
         state = root / "state"
@@ -148,6 +156,8 @@ def sample(binary, provider, workspace, args, tail, *, viewport=False, streams=N
             (root / "announce").write_text(ANNOUNCE)
         if viewport:
             (root / "viewport").touch()
+        if folded:
+            (root / "folded").touch()
         if streams is not None:
             (root / "sample.out").write_bytes(streams[0])
             (root / "sample.err").write_bytes(streams[1])
@@ -207,7 +217,7 @@ def sample(binary, provider, workspace, args, tail, *, viewport=False, streams=N
                 reply = json.loads(pane[len(wire) + 1:])
                 err = reply["stderr_zlib"] if "stderr_zlib" in reply else reply["stderr"]
                 required = len(wire) + 512 + 4 * ((tail + 2) // 3) + len(err)
-            if ((columns - 16) * (rows - 20) < len(wire) or
+            if ((not folded and (columns - 16) * (rows - 20) < len(wire)) or
                     (width - 16) * (height - 20) < max(required, len(pane) - len(wire) - 1)):
                 raise ValueError("undersized terminal")
             return dict(columns=columns, rows=rows, cells=columns * rows, paste_bytes=len(wire),
@@ -314,14 +324,42 @@ def redraw(builds):
     return report
 
 
+def pastes(builds):
+    # A folded prompt still has to carry the exact byte count. Shell probes
+    # verify all arguments, including the one that scrolled off the screen.
+    arg = b64encode(shake_256(b"large terminal input").digest(72 * 1024)).decode("ascii")
+    report = {}
+    for name, tail, size in (("short", 512, 320), ("ordinary", 4096, 4096),
+                             ("redraw", 44000, 44000), ("scrollback", 1048576, 320)):
+        streams = (shake_256(b"out").digest(size), shake_256(b"err").digest(size))
+        old, new = (sample(cli, "gemini", SESSION, [*ARGS, arg], tail, viewport=True,
+                           streams=streams, folded=True) for cli in builds)
+        if old["paste_bytes"] != new["paste_bytes"] or old["paste_bytes"] < 90000:
+            raise ValueError("different command bytes")
+        if name == "scrollback":
+            if new != old:
+                raise ValueError("changed the widest view")
+        elif new["cells"] * 6 > old["cells"]:
+            raise ValueError("large paste kept a wide starting view")
+        if (new["final_cells"] > new["cells"]) != (name == "redraw"):
+            raise ValueError("unexpected redraw")
+        if name == "redraw" and new["final_cells"] != old["final_cells"]:
+            raise ValueError("lost room to redraw both streams")
+        report[name] = dict(baseline=old, candidate=new, tail=tail)
+    return report
+
+
 def main():
     modes = ("--viewport", "--receipts", "--compact", "--ordinary", "--reuse", "--wake",
-             "--startup", "--redraw")
+             "--startup", "--redraw", "--pastes")
     if len(sys.argv) not in (3, 4) or (len(sys.argv) == 4 and sys.argv[3] not in modes):
         raise SystemExit("usage: terminal_cost.py BASELINE CANDIDATE [" + " | ".join(modes) + "]")
     builds = [Path(arg).resolve(strict=True) for arg in sys.argv[1:3]]
     if builds[0].samefile(builds[1]):
         raise SystemExit("terminal benchmark requires distinct builds")
+    if sys.argv[3:] == ["--pastes"]:
+        print(json.dumps(pastes(builds), separators=(",", ":")))
+        return
     if sys.argv[3:] == ["--redraw"]:
         print(json.dumps(redraw(builds), separators=(",", ":")))
         return
