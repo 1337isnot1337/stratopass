@@ -9,6 +9,7 @@ Cell counts describe terminal size. Measure CPU, memory and network use separate
 With v0.3.11 first, append --receipts to count both the command and reply.
 Append --compact to compare initial and final sizes with v0.3.12.
 Use --ordinary with v0.3.16 first to check short and full replies at typical limits.
+Use --reuse with v0.3.18 first to check replies that scroll the paste off the screen.
 Use --wake with v0.3.15 first to measure collection after an idle update.
 """
 from base64 import b64encode
@@ -77,8 +78,12 @@ case "$0" in
                     printf 'working\n0\n'
                     exit 0
                 fi
-                if [ -f done ] && [ ! -f resized ] && [ -f viewport ]; then
-                    read -r cols height <dimensions
+                if [ -f viewport ]; then
+                    if [ -f resized ]; then
+                        read -r cols height <resized
+                    else
+                        read -r cols height <dimensions
+                    fi
                     /usr/bin/tail -c "$(( (cols-16)*(height-20) ))" pane
                 else
                     /bin/cat pane
@@ -89,7 +94,14 @@ case "$0" in
             send-keys)
                 case "$2" in
                     -l) [ "$3" = '!' ]; printf '!\nactivated bash mode\n' >pane ;;
-                    Enter) dispatch >pane; : >done ;;
+                    Enter)
+                        : >pane
+                        if [ -f viewport ]; then
+                            /bin/cat wire >pane
+                            printf '\n' >>pane
+                        fi
+                        dispatch >>pane
+                        : >done ;;
                     *) exit 1 ;;
                 esac ;;
             kill-server) : ;;
@@ -165,12 +177,17 @@ def sample(binary, provider, workspace, args, tail, *, viewport=False, streams=N
                 width, height = map(int, resized.read_text().split())
                 if width <= columns or report.get("terminal_resized") is not True:
                     raise ValueError("unexpected terminal resize")
-            # The initial screen must fit the command. A redraw must
-            # fit both full tails even when only one stream was large.
+            # The reply may scroll the verified command off the screen.
+            # A full redraw still has room for the paste and both full tails.
+            pane = (root / "pane").read_bytes()
+            if not pane.startswith(wire + b"\n"):
+                raise ValueError("missing command echo")
             capture = tail if resized.exists() else min(tail, max(len(direct.stdout), len(direct.stderr)))
-            required = len(wire) + 512 + 8 * ((capture + 2) // 3)
+            required = 512 + 8 * ((capture + 2) // 3)
+            if resized.exists():
+                required += len(wire)
             if ((columns - 16) * (rows - 20) < len(wire) or
-                    (width - 16) * (height - 20) < required):
+                    (width - 16) * (height - 20) < max(required, len(pane) - len(wire) - 1)):
                 raise ValueError("undersized terminal")
             return dict(columns=columns, rows=rows, cells=columns * rows, paste_bytes=len(wire),
                         final_columns=width, final_cells=width * height)
@@ -206,16 +223,23 @@ def receipts(builds):
     return report
 
 
-def compact(builds, ordinary=False):
+def compact(builds, mode):
     # Check both ends of the normal-size range and a redraw. Compare the
     # exact same command and output, including replies that cannot compress.
     noise = shake_256(b"both streams").digest(2 * 44500)
     report = {}
     full_streams = (("normal", 4096, 4096, ARGS), ("retained", 4500, 4500, ARGS))
-    if ordinary:
+    long_arg = b64encode(shake_256(b"paste").digest(8192)).decode("ascii")
+    if mode == "--ordinary":
         cases = (("small", 4096, 512, ARGS), ("boundary", 4500, 1024, ARGS), *full_streams)
+    elif mode == "--reuse":
+        cases = (
+            ("typical", 4500, 1024, ARGS),
+            ("script", 1750, 1750, [*ARGS, long_arg]),
+            ("large_limit", 44500, 4096, ARGS),
+            ("long_paste", 44500, 4096, [*ARGS, long_arg]),
+            ("redraw", 44500, 44500, [*ARGS, long_arg]))
     else:
-        long_arg = b64encode(shake_256(b"paste").digest(8192)).decode("ascii")
         cases = (
             ("short", 7, 7, ARGS),
             ("brief", 512, 512, ARGS),
@@ -231,10 +255,16 @@ def compact(builds, ordinary=False):
         if (new["paste_bytes"] != old["paste_bytes"] or new["cells"] > old["cells"] or
                 new["final_cells"] > old["final_cells"] or new["rows"] < 40 or new["columns"] < 160):
             raise ValueError("unexpected pane dimensions for " + name)
-        if (ordinary or name in ("short", "brief", "large_limit")) and new["cells"] >= old["cells"]:
+        if (mode != "--compact" or name in ("short", "brief", "large_limit")) and new["cells"] >= old["cells"]:
             raise ValueError("expected a smaller initial pane for " + name)
         if (new["cells"] < new["final_cells"]) != (name in ("normal", "retained", "redraw")):
             raise ValueError("unexpected redraw for " + name)
+        if mode == "--reuse":
+            if name == "redraw" and new["final_cells"] != old["final_cells"]:
+                raise ValueError("changed redraw capacity")
+            capacity = (new["columns"] - 16) * (new["rows"] - 20)
+            if new["paste_bytes"] + 8 * ((size + 2) // 3) <= capacity:
+                raise ValueError("probe does not scroll the command")
         if name == "scrollback" and new != old:
             raise ValueError("the widest view must retain its full scrollback capacity")
         report[name] = dict(baseline=old, candidate=new, tail=tail, stream_bytes=size)
@@ -242,7 +272,7 @@ def compact(builds, ordinary=False):
 
 
 def main():
-    modes = ("--viewport", "--receipts", "--compact", "--ordinary", "--wake")
+    modes = ("--viewport", "--receipts", "--compact", "--ordinary", "--reuse", "--wake")
     if len(sys.argv) not in (3, 4) or (len(sys.argv) == 4 and sys.argv[3] not in modes):
         raise SystemExit("usage: terminal_cost.py BASELINE CANDIDATE [" + " | ".join(modes) + "]")
     builds = [Path(arg).resolve(strict=True) for arg in sys.argv[1:3]]
@@ -252,8 +282,8 @@ def main():
         old, new = (sample(path, "gemini", SESSION, ARGS, 7, wake=True) for path in builds)
         print(json.dumps(dict(v0315=old, candidate=new), separators=(",", ":")))
         return
-    if sys.argv[3:] in (["--compact"], ["--ordinary"]):
-        print(json.dumps(compact(builds, ordinary=sys.argv[3] == "--ordinary"), separators=(",", ":")))
+    if sys.argv[3:] in (["--compact"], ["--ordinary"], ["--reuse"]):
+        print(json.dumps(compact(builds, sys.argv[3]), separators=(",", ":")))
         return
     if sys.argv[3:] == ["--receipts"]:
         print(json.dumps(receipts(builds), separators=(",", ":")))
