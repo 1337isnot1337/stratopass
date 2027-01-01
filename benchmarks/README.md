@@ -113,6 +113,21 @@ We closed the Gemini client after a real VM had printed the complete result, bef
 
 This was one forced disconnect per build. The [offline test](https://github.com/1337isnot1337/stratopass/blob/v0.3.10/tests/gemini_disconnect.py) covers both a client exit and the loss of the entire terminal.
 
+### Gemini command and reply bytes
+
+The [v0.3.12 release check](https://github.com/1337isnot1337/stratopass/actions/runs/53088944761/job/164397980062) ran the same command through both Linux x86-64 builds with a simulated terminal. Each total includes the command sent to the VM and its JSON reply. It excludes terminal formatting and network overhead. Both builds returned the same retained bytes, omitted-byte counts and exit code.
+
+| Output | Bytes per stream requested | v0.3.11 total | v0.3.12 total |
+| --- | ---: | ---: | ---: |
+| Build log at the default limit | 4,096 | 7,111 | 7,111 |
+| Three bytes on stdout | 44,500 | 1,636 | 1,802 |
+| CLI reference | 44,500 | 50,700 | 22,755 |
+| Repetitive build log on both streams | 44,500 | 120,312 | 6,692 |
+| Binary stdout and a repetitive log on stderr | 44,500 | 120,309 | 63,916 |
+| Incompressible binary output | 44,500 | 120,306 | 120,472 |
+
+The log is synthetic. In a separate replay of the 64 passing test lines from [Linux CI](https://github.com/1337isnot1337/stratopass/actions/runs/53085413327/job/164384539596), the total fell from 7,764 to 3,379 bytes. Short or incompressible replies cost 166 extra command bytes at the larger limit. Run [terminal_cost.py](https://github.com/1337isnot1337/stratopass/blob/v0.3.12/benchmarks/terminal_cost.py) with the two binaries in version order and append `--receipts` to reproduce the table.
+
 ### Large output limits and short replies
 
 With agy 1.6.7 or later, StratoPass can start a command in a smaller terminal and widen it only if the reply gets cut off.
