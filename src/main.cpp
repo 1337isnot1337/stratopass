@@ -529,7 +529,7 @@ void finish(const fs::path &dir, json &m, const Outcome &o) {
     persist(dir, m);
 }
 
-enum class HistoryView { full, summary, health };
+enum class HistoryView { full, health };
 
 // A lock covers the entire lifetime of a worker, including the fork handoff.
 // Death between submission and acknowledgement must never trigger a replay.
@@ -591,7 +591,6 @@ void scan_matching(const JobFilter &include, const JobVisitor &visit) {
         } catch (const std::exception &) {
             continue;
         } // incomplete or unsafe entry
-        if constexpr (view == HistoryView::summary) keep_summary_fields(row);
         visit(std::move(row));
     }
 }
@@ -621,18 +620,6 @@ void scan_locked(const LockedJobVisitor &visit) {
         }
         visit(dir, std::move(row));
     }
-}
-
-json history(ScanJobs scan) {
-    json rows = json::array();
-    scan([&](json row) { rows.push_back(std::move(row)); });
-    auto created = [](const json &job) -> std::uint64_t {
-        const auto t = job.find("created_ms");
-        return t != job.end() && t->is_number_unsigned() ? t->get<std::uint64_t>() : 0;
-    };
-    std::sort(rows.begin(), rows.end(),
-              [&](const json &a, const json &b) { return created(a) > created(b); });
-    return rows;
 }
 
 #ifndef _WIN32
@@ -839,13 +826,6 @@ int report(const fs::path &dir, const json &m, bool machine, const std::string &
         }
     }
     return logs ? 0 : job_exit(m);
-}
-
-void summarize(const json &m) {
-    std::cout << m.at("id").get<std::string>() << '\t' << m.at("provider").get<std::string>() << '\t'
-              << m.at("state").get<std::string>() << '\t' << m.value("exit", json(nullptr));
-    if (m.contains("remote_id")) std::cout << '\t' << m.at("remote_id").get<std::string>();
-    std::cout << '\n';
 }
 
 void work(Job &j, json &m) {
@@ -1191,19 +1171,18 @@ int command(const std::string &action, Args args) {
     bool machine = std::erase(args, "--json") > 0;
     if (action == "prune") return prune(args, scan_locked, machine);
     if (action == "list") {
-        json rows;
-        if (args.empty())
-            rows = history(machine ? scan_history<HistoryView::full> : scan_history<HistoryView::summary>);
-        else if (args.size() == 2 && args.front() == "--limit")
-            rows = latest(scan_history<HistoryView::full>, number(args.back(), 1, 100000),
-                          machine ? nullptr : keep_summary_fields);
-        else
-            throw Error("unexpected arguments");
+        if (args.empty()) {
+            write_history(scan_history<HistoryView::full>, machine, std::cout);
+            return 0;
+        }
+        if (args.size() != 2 || args.front() != "--limit") throw Error("unexpected arguments");
+        const auto rows = latest(scan_history<HistoryView::full>, number(args.back(), 1, 100000),
+                                 machine ? nullptr : keep_summary_fields);
         if (machine)
             std::cout << rows << '\n';
         else
             for (const auto &row : rows)
-                summarize(row);
+                std::cout << job_summary(row);
         return 0;
     }
     if (action == "doctor" || action == "stats") {
@@ -1264,7 +1243,7 @@ int command(const std::string &action, Args args) {
         if (machine)
             std::cout << m.dump() << '\n';
         else {
-            summarize(m);
+            std::cout << job_summary(m);
             if (m.contains("message")) std::cout << job_message(m) << '\n';
             if (m.contains("url")) std::cout << m.at("url").get<std::string>() << '\n';
         }
