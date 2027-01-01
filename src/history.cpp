@@ -32,6 +32,8 @@ ReportOptions::ReportOptions(const Args &args, View view) {
             brief = true;
         } else if (view == View::stats && args[i] == "--by-account" && !by_account) {
             by_account = true;
+        } else if (view == View::stats && args[i] == "--timings" && !timings) {
+            timings = true;
         } else if (args[i] == "--account" && account.empty() && i + 1 < args.size()) {
             check_account_name(args[++i]);
             account = args[i];
@@ -47,7 +49,7 @@ ReportOptions::ReportOptions(const Args &args, View view) {
         } else {
             if (view == View::stats)
                 throw std::invalid_argument(
-                    "expected stats [--by-account] [--since SECONDS] [--provider NAME] [--account NAME] [--json]");
+                    "expected stats [--by-account] [--timings] [--since SECONDS] [--provider NAME] [--account NAME] [--json]");
             throw std::invalid_argument(
                 "expected health [--since SECONDS] [--provider NAME] [--account NAME] [--brief|--json]");
         }

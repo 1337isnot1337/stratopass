@@ -89,10 +89,11 @@ function __stratopass_options
                 set -a used workspace
             case --bin
                 set -a used bin
-            case --file
+            case --file --files0-from
                 set -a used source stdin
+                test "$words[1]" = --files0-from; and set -a used file-list
             case --script --python --stdin
-                set -a used file
+                set -a used file file-list
                 if test "$words[1]" = --stdin
                     set -a used stdin
                 else
@@ -129,7 +130,7 @@ function __stratopass_options
             not contains -- workspace $used; and contains -- "$provider" '' --account
         case pipe
             echo -
-        case bin source stdin file
+        case bin source stdin file file-list
             return 0
         case providers
             if contains -- env $used
@@ -161,6 +162,7 @@ complete -c stratopass -n "$run; and __stratopass_options wait-slot" -l wait-slo
 set -l source_file "$run; and __stratopass_options source"
 complete -c stratopass -n "$source_file" -l script -rF -a '(__stratopass_options pipe)' -d 'Shell script file or - for stdin'
 complete -c stratopass -n "$source_file" -l python -rF -a '(__stratopass_options pipe)' -d 'Python 3 script file or - for stdin'
+complete -c stratopass -n "$run; and __stratopass_options file-list" -l files0-from -rF -a '-' -d 'Read NUL-terminated file paths from a file or stdin'
 complete -c stratopass -n "$run; and __stratopass_options file" -l file -rF -d 'Copy a relative file into a temporary directory'
 complete -c stratopass -n "$run; and __stratopass_options stdin" -l stdin -rF -a '(__stratopass_options pipe)' -d 'Binary input file or - for stdin'
 complete -c stratopass -n "$run" -a -- -d 'Pass the program and arguments'
@@ -208,6 +210,7 @@ complete -c stratopass -n '__stratopass_command list; and not contains -- --stat
 complete -c stratopass -n '__stratopass_command list health stats; and not contains -- --provider (commandline -opc)[3..-2]' -l provider -x -a '(__stratopass_options providers)' -d 'Filter jobs by recorded provider'
 complete -c stratopass -n '__stratopass_command list health stats; and not contains -- --account (commandline -opc)[3..-2]' -l account -x -d 'Filter jobs by recorded account name'
 complete -c stratopass -n '__stratopass_command stats; and not contains -- --by-account (commandline -opc)[3..-1]' -l by-account -d 'Group job statistics by saved account name'
+complete -c stratopass -n '__stratopass_command stats; and not contains -- --timings (commandline -opc)[3..-1]' -l timings -d 'Show p50 and p95 start delays, runtimes and slot waits'
 complete -c stratopass -n '__stratopass_command health stats; and not contains -- --since (commandline -opc)[3..-2]' -l since -x -d 'Look back this many seconds'
 complete -c stratopass -n '__stratopass_command prune; and not contains -- --older-than (commandline -opc)[3..-2]' -l older-than -x -d 'Minimum job age in seconds'
 complete -c stratopass -n '__stratopass_command prune; and not contains -- --apply (commandline -opc)' -l apply -d 'Delete the selected logs'

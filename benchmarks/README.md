@@ -137,6 +137,41 @@ The [Linux x86-64 check](https://github.com/1337isnot1337/stratopass/actions/run
 
 With `--one-per-account`, the second worker starts on the other account. [The benchmark](https://github.com/1337isnot1337/stratopass/blob/v0.3.18/benchmarks/batch_accounts.py) checks that jobs on each account run in file order and that results come back in the original order. These timings exclude network and provider startup.
 
+### Selecting build inputs with Git
+
+The [file list check](https://github.com/1337isnot1337/stratopass/actions/runs/53147070344/job/164580188726) previewed the same 49 build files twice. Repeating `--file` used 1,257 bytes of command arguments. The `--files0-from -` option used 16 argument bytes and read 914 bytes from Git on stdin. The file contents sent to a provider are the same either way.
+
+The check also ran the project’s release packaging tests in a fresh directory using just the six selected files. Run `python3 -I benchmarks/file_list.py V0332 CANDIDATE` on Linux to repeat both checks with the local provider.
+
+For 256 rows using the same files, StratoPass can reuse the last validated selection. Changing a path, the order of the paths or the list file makes it check the new selection.
+
+| Planning 256 jobs | Batch and file list | Median CLI CPU |
+| --- | ---: | ---: |
+| v0.3.32, repeated `--file` | 388,243 B | 19.23 ms |
+| v0.3.33, repeated `--file` | 388,243 B | 11.09 ms |
+| v0.3.33, shared `--files0-from` | 27,941 B | 3.24 ms |
+
+All three JSON plans matched. The byte counts exclude the files themselves. CPU figures are medians of three `batch --check` runs after a warmup. No jobs ran during planning.
+
+### Comparing typical and long waits
+
+The [Linux benchmark](https://github.com/1337isnot1337/stratopass/actions/runs/53147070344/job/164580188726) checked p50 and p95 across 5,000 simulated jobs on 13 accounts. With v0.3.32 the caller needed the individual timestamps from `list --json` to compute percentiles. Version 0.3.33 printed them with `stats --by-account --timings --json`. The benchmark sorted each account’s samples independently to check every result.
+
+| Median of three runs | Full listing | Timing report |
+| --- | ---: | ---: |
+| Output | 1,679,957 B | 2,469 B |
+| CLI and launcher CPU | 86.39 ms | 81.09 ms |
+| Elapsed | 86.54 ms | 81.22 ms |
+| Peak RSS | 8.14 MiB | 6.46 MiB |
+
+The report printed 99.85% fewer bytes. Both commands read the same local job history. The listing measurement excludes parsing and calculating percentiles in the caller. Run `python3 -I benchmarks/history.py V0332 CANDIDATE --timings` to reproduce the comparison.
+
+### Running Gemini with a CPU time limit
+
+With a five-second soft CPU limit on each local process, a [simulated client](https://github.com/1337isnot1337/stratopass/actions/runs/53147070344/job/164580188726) started with 224 × 76 cells on v0.3.32 and 160 × 44 on v0.3.33. Both versions widened to 2048 columns for two full 44,000-byte streams.
+
+The smaller view can add a redraw. With a folded paste and 4,096 bytes on each stream, v0.3.32 read the reply immediately. The new version widened the same terminal. Both verified every byte and returned exit code 23. This test measures terminal size. It cannot tell us how much CPU the live client saves. Run `python3 -I benchmarks/terminal_cost.py V0332 CANDIDATE --cpu-limit` to repeat it.
+
 ### Sending large results back over SSH
 
 A [Linux benchmark](https://github.com/1337isnot1337/stratopass/actions/runs/53143879916/job/164570137171) ran the real `--capture 1048576` wrapper with a local SSH stand-in. It read the project’s 361,717 bytes of C++ source files on the stand-in and sent the bytes back. Two more runs used 1 MiB of pseudorandom bytes and 1 MiB of zeros to test the extremes. Both versions returned the exact bytes and exit code.

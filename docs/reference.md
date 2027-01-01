@@ -220,6 +220,10 @@ To compare accounts in one pass, use `stratopass stats --by-account --since 3600
 
 To see how long jobs on one account took over the past hour, run `stratopass stats --account build --since 3600 --json`. Compare `start_delay_ms` (from job creation to the start of the provider call) with `wall_ms` (from that point to completion). The first includes queue time and the second includes provider startup. Without `--since`, `stats` covers all saved jobs. Both reports select jobs by creation time.
 
+Use `stratopass stats --timings --by-account --since 3600` to compare typical and long waits. Each row gives the sample count, p50 and p95 in milliseconds for the start delay, runtime and recorded account slot wait. Add `--json` for `start_delay_ms`, `wall_ms` and `slot_wait_ms`. Omit `--by-account` to group by provider.
+
+Percentiles use the nearest rank. For 20 samples, p50 is the tenth shortest and p95 is the nineteenth. StratoPass skips missing or reversed timestamps for each measurement separately. A dash (`null` in JSON) means no samples. Slot waits can overlap the start delay. Neither measures CPU load on the VM.
+
 For jobs with a positive `--wait-slot`, `status ID --json` reports `slot_wait_ms` once the wait ends. Zero means the job didn’t have to wait. The timer excludes quota checks, provider startup and program execution. A busy account slot alone tells you nothing about CPU load on the VM.
 
 ```sh
@@ -256,6 +260,8 @@ If the idle prompt appears before the reply, StratoPass allows up to two seconds
 With agy 1.6.7 or later, StratoPass starts with a smaller terminal for typical commands. For large pastes, it checks the character count shown by the client. If the command scrolls out of view before that check, StratoPass widens the same terminal and checks again without pasting twice. The initial size does not change your `--tail` limit. If only the end of the reply fits and there is no scrollback, it widens the same terminal once. If all of stderr is visible, StratoPass can reserve less space for that stream. `terminal_resized: true` records the attempt. The complete reply must match the visible bytes, the original session and job IDs, and both output digests. StratoPass never joins fragments from different screens.
 
 `stratopass status JOB_ID --json` includes `terminal_frame_recovered: true` for a result verified from the retained terminal, or `terminal_reopened: true` when the recovery terminal started. Before trying to reconnect, StratoPass records whether the local client exited (`terminal_loss: client_exit`) or the tmux server disappeared (`terminal_loss: server_missing`). If tmux reports a signal, `terminal_signal` records its number even when the recovery terminal fails to start.
+
+If the launcher has a finite CPU time limit, `status JOB_ID --json` records its soft limit in seconds as `terminal_cpu_limit_s` at submission. A signal alone cannot tell you whether the client reached that limit. With Antigravity CLI 1.6.7 or later, StratoPass starts eligible large jobs in a smaller terminal and widens it if needed to read the reply. This leaves `--tail` and the VM timeout unchanged.
 
 If the job stays `unknown`, `run`, `status`, `wait` and `result` show the local signal when available. `health` prints `local_client_signal` on the affected row, and `health --json` includes `terminal_signal` in that entry in `recent_failures`. The remote program may still have finished. Check the original session before retrying.
 
@@ -350,9 +356,18 @@ stratopass run --account NAME --file pricing.py --file tests/test_pricing.py -- 
 
 The VM needs Python 3 and any dependencies your command uses. StratoPass creates the directory under the system temp directory or, with `--cwd DIR`, inside `DIR`. It removes the directory when the program exits. A forced stop can leave it behind. You get stdout, stderr and the exit code. Generated files stay on the VM until cleanup.
 
-Use relative paths to regular files. Prefix names starting with `-` with `./`. Absolute paths, `..`, symlinks and duplicate names are rejected. Run scripts through their interpreter because file permissions aren’t copied. Use `--file` with `-- PROGRAM`. It cannot be combined with `--stdin`, `--python` or `--script`.
+To select several tracked files from your working tree, pipe `git ls-files -z` to `--files0-from -`. Run both commands in the same directory. Review the selection before sending it. StratoPass reads the files on disk, including uncommitted edits.
 
-Each job accepts up to 1 MiB including names and framing, subject to the transport limits above. A batch reads up to 4 MiB across distinct `--file` and `--stdin` paths before starting any jobs. Dry runs read the files locally.
+```sh
+git ls-files -z -- 'src/*.py' 'tests/*.py' pyproject.toml |
+  stratopass run --account NAME --files0-from - -- python3 -m pytest
+```
+
+You can also pass `--files0-from FILE`. The list must contain one or more UTF-8 paths, each ending in a NUL byte, and fit in 1 MiB. Batch rows require a named list. You can add individual `--file` paths, and each path must be unique across the whole selection.
+
+Use relative paths to regular files. Prefix names starting with `-` with `./`. Absolute paths, `..`, symlinks and duplicate names are rejected. Run scripts through their interpreter because file permissions aren’t copied. Use `--file` and `--files0-from` with `-- PROGRAM`. Neither option can be combined with `--stdin`, `--python` or `--script`.
+
+Each job accepts up to 1 MiB including names and framing, subject to the transport limits above. A batch reads up to 4 MiB across distinct `--file`, `--files0-from` and `--stdin` paths before starting any jobs. Dry runs read the files locally.
 
 Job metadata records the count in `files`. Providers receive both names and contents. On `codex-agent` they’re part of the prompt. Anything your program prints can appear in job logs.
 

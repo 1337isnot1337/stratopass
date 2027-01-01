@@ -66,9 +66,11 @@ with tempfile.TemporaryDirectory() as tmp:
               {"--account", "--json", "--brief"})
         check(shell, "list --state unknown --json --", {"--limit", "--account"}, {"--state", "--brief"})
         check(shell, "health --", {"--account", "--provider", "--since", "--brief", "--json"})
-        check(shell, "stats --", {"--account", "--provider", "--since", "--by-account", "--json"}, {"--brief"})
+        check(shell, "stats --", {"--account", "--provider", "--since", "--by-account", "--timings", "--json"}, {"--brief"})
+        check(shell, "stats --timings --", {"--by-account", "--json", "--provider"}, {"--timings"})
+        check(shell, "stats --by-account --timings --", {"--since", "--json"}, {"--timings", "--by-account"})
         check(shell, "stats --by-account --", {"--account", "--json", "--provider"}, {"--by-account"})
-        check(shell, "health --", {"--since"}, {"--by-account"})
+        check(shell, "health --", {"--since"}, {"--by-account", "--timings"})
         check(shell, "list --", {"--account"}, {"--by-account"})
         check(shell, "stats --since 3600 --account lab --", {"--provider", "--json"},
               {"--account", "--since", "--brief"})
@@ -86,17 +88,20 @@ with tempfile.TemporaryDirectory() as tmp:
         check(shell, "run --json --", {"--dry-run"}, {"--brief"})
         check(shell, "run --dry-run --", {"--json"}, {"--brief"})
         for action in ("run", "submit"):
-            check(shell, action + " --account edge --", {"--file", "--stdin", "--python", "--script", "--wait-slot"})
+            check(shell, action + " --account edge --", {"--file", "--files0-from", "--stdin", "--python", "--script", "--wait-slot"})
             check(shell, action + " --python - --wait-slot 1 --", {"--stdin", "--account"},
                   {"--python", "--script", "--wait-slot", "--provider", "--workspace"})
             check(shell, action + " --stdin sample.bin --script - --provider local --",
                   {"--timeout"}, {"--stdin", "--python", "--script", "--wait-slot"})
             check(shell, action + " --account edge --wait-slot ", (), {"--stdin", "--python", "--wait-slot"})
             check(shell, action + " --file ", {"sample.bin"}, {"-"})
-            check(shell, action + " --file sample.bin --", {"--file", "--timeout"},
+            check(shell, action + " --files0-from ", {"sample.bin", "-"})
+            check(shell, action + " --files0-from - --", {"--file", "--timeout"},
+                  {"--script", "--python", "--stdin", "--files0-from"})
+            check(shell, action + " --file sample.bin --", {"--file", "--files0-from", "--timeout"},
                   {"--script", "--python", "--stdin"})
-            check(shell, action + " --stdin sample.bin --", {"--script", "--python"}, {"--file"})
-            check(shell, action + " --script sample.bin --", {"--stdin"}, {"--file"})
+            check(shell, action + " --stdin sample.bin --", {"--script", "--python"}, {"--file", "--files0-from"})
+            check(shell, action + " --script sample.bin --", {"--stdin"}, {"--file", "--files0-from"})
             check(shell, action + " --stdin ", {"-", "sample.bin"})
             check(shell, action + " --stdin - --python ", {"sample.bin"}, {"-"})
         check(shell, "batch sample.bin --", {"--check", "--json", "--dry-run", "--brief", "--jobs", "--one-per-account"})

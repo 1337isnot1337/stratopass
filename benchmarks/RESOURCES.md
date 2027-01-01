@@ -67,6 +67,10 @@ Run `python3 -I benchmarks/input_transfer_cost.py V0331 CANDIDATE --output` to m
 
 Run `python3 -I benchmarks/install_download.py scripts/install.sh dist` on Linux with a matching release directory. A local `curl` stand-in serves the verified release. It counts the payload bytes requested on the first install and two reinstalls, one with an archive-only manifest and one with executable digests. These counts exclude the installer script and HTTP headers.
 
+Run `python3 -I benchmarks/history.py V0332 CANDIDATE --timings` on Linux to compare a full listing with the p50 and p95 report for 5,000 jobs on 13 accounts. The benchmark independently sorts the known waits and durations for each account. It omits the time a caller would need to parse the listing and compute the same report.
+
+Run `python3 -I benchmarks/file_list.py V0332 CANDIDATE` from a Linux Git checkout. The benchmark previews the same build inputs using individual paths and the output of `git ls-files -z`. It compares argument and pipe sizes, checks 256 jobs with the same inputs and runs the package tests from six selected files. The batch check compares the full JSON plans, then measures CLI CPU for three validation runs after warmup.
+
 Run `python3 -I benchmarks/history.py V0330 CANDIDATE --accounts` on Linux to compare 13 individual account queries with a single `stats --by-account --json` report. Both versions read the same history of 5,000 jobs. The script checks all 13 summaries and the combined totals. It measures three runs after warmup.
 
 Run `python3 -I benchmarks/command_limit.py V0329 CANDIDATE --batch` on Linux to compare CPU time spent preparing 16 jobs that use one 720,469-byte input. A held account slot stops each row after encoding. Each version runs the same batch three times with a Python script, three times with stdin and three times with `--file`.
@@ -96,6 +100,8 @@ Run `python3 -I benchmarks/codex_noise.py V038 CANDIDATE --tools` on Linux to co
 `input_transfer_cost.py` feeds 1 MiB of random, mixed and repetitive data through SSH capture. Its local SSH stand-in runs the actual wrapper and checks both output streams, the exit code and the digest of the input. Byte counts cover the remote command, stdin and replies before SSH framing and encryption. CI checks byte savings on random and mixed input and allows up to 512 bytes of overhead on repetitive input. Timing includes the stand-in and workload. Smaller cases exercise the 512-byte boundary and compare command arguments with stdin. The CLI memory sample comes from the end of the request.
 
 With `--framed`, `input_transfer_cost.py` compares captured uploads against v0.3.24. The cases include the project’s C++ sources, a generated Python script, that script with separate stdin and four binary inputs. CI requires at least 10% fewer bytes in six cases and no increase for 1 MiB of random data. The test checks the digest and size of what the program read, both output streams and exit 23.
+
+Run `python3 -I benchmarks/terminal_cost.py V0332 CANDIDATE --cpu-limit` on Linux to compare terminal dimensions under a five-second soft CPU limit. The stand-in executes the command once, then returns short or full binary streams. The benchmark checks the arguments, output, exit code and room for a redraw. Terminal dimensions do not measure CPU time.
 
 Run `python3 -I benchmarks/terminal_cost.py V0326 CANDIDATE --pastes` to measure the number of terminal cells a large Gemini command uses. The stand-in displays a paste length and runs the actual command. The benchmark checks all arguments, both output streams, the exit code and how much space remains for a large reply. It leaves the widest scrollback case unchanged. Cell counts describe terminal dimensions. Measure CPU and memory separately.
 

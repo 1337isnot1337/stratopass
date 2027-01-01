@@ -53,7 +53,7 @@ const std::map<std::string, Provider> providers{{"ssh", {"ssh", "direct", true, 
                                                 {"claude", {"claude", "agent", false, run_claude}},
                                                 {"local", {"", "local", false, run_local}}};
 
-constexpr auto usage = R"(StratoPass 0.3.32  |  Run programs on cloud workspaces in your subscription
+constexpr auto usage = R"(StratoPass 0.3.33  |  Run programs on cloud workspaces in your subscription
 
   stratopass run     [options] -- PROGRAM [ARG ...]
   stratopass submit  [options] -- PROGRAM [ARG ...]
@@ -68,7 +68,7 @@ constexpr auto usage = R"(StratoPass 0.3.32  |  Run programs on cloud workspaces
   stratopass collect ID FILE [--json]     use - for standard input
   stratopass push|pull (-w SSH_ALIAS | --account NAME) SOURCE DEST
   stratopass doctor [--json]
-  stratopass stats [--by-account] [--since SECONDS] [--provider NAME] [--account NAME] [--json]
+  stratopass stats [--by-account] [--timings] [--since SECONDS] [--provider NAME] [--account NAME] [--json]
   stratopass completion bash|fish        print the shell completion script
   stratopass list [--provider NAME] [--account NAME] [--state STATE] [--limit N] [--brief|--json]
   stratopass accounts [--brief|--ready|--json]
@@ -93,6 +93,7 @@ constexpr auto usage = R"(StratoPass 0.3.32  |  Run programs on cloud workspaces
   --script FILE       send a shell script (- reads stdin), args follow --
   --python FILE       send a Python 3 script (- reads stdin), args follow --
   --file PATH         copy a relative file into a temporary directory (repeatable)
+  --files0-from FILE  read NUL-terminated relative paths (use - for stdin)
                       use with -- PROGRAM and Python 3 on the execution host
                       1 MiB total including names and framing
   --stdin FILE        up to 1 MiB of binary input (- reads stdin)
@@ -266,6 +267,13 @@ struct BatchCache {
     std::map<std::string, Job> profiles;
     size_t remaining = 4 * stdin_limit;
     CommandPreview commands;
+    // Preflight fixes the bytes of every path before dispatch. Reuse one
+    // exact selection, including its order, without retaining every frame.
+    struct Selection {
+        Args paths;
+        Script list;
+        FileInput input{};
+    } selection;
 
     // Resolve each named profile once during serial planning. Workers must not
     // switch targets if an earlier row rewrites the profile before dispatch.
@@ -315,7 +323,7 @@ Request parse(const Args &args, std::string_view action, json *preflight = nullp
     static const std::set<std::string> allowed{
         "--account",  "--env",       "--capture", "--profile", "--provider", "--workspace",
         "--timeout",  "--tail",      "--script",  "--python",  "--cwd",      "--stdin",
-        "--wait-slot", "--file"};
+        "--wait-slot", "--file",      "--files0-from"};
     auto it = args.begin();
     for (; it != args.end() && *it != "--"; ++it) {
         auto key = *it == "-w" ? "--workspace" : *it;
@@ -341,9 +349,10 @@ Request parse(const Args &args, std::string_view action, json *preflight = nullp
     }
     if (r.compact && (r.dry || r.machine))
         throw Error("run --brief cannot be combined with --dry-run or --json");
-    if (!files.empty() && (options.contains("--stdin") || options.contains("--script") ||
-                           options.contains("--python")))
-        throw Error("use --file with -- PROGRAM, without --stdin, --script or --python");
+    const auto selection = options.find("--files0-from");
+    const bool staging = !files.empty() || selection != options.end();
+    if (staging && (options.contains("--stdin") || options.contains("--script") || options.contains("--python")))
+        throw Error("use --file or --files0-from with -- PROGRAM, without --stdin, --script or --python");
     if (options.contains("--python") && options.contains("--script"))
         throw Error("choose --python or --script");
     auto &j = r.job;
@@ -426,13 +435,34 @@ Request parse(const Args &args, std::string_view action, json *preflight = nullp
         throw Error("expected -- PROGRAM [ARG ...], --script FILE or --python FILE");
     const bool preview = r.dry || preflight;
     const auto limit = command_limit(j.provider);
-    if (!files.empty()) {
-        j.files = files.size();
+    if (staging) {
+        Script names;
+        if (selection != options.end()) {
+            const auto &path = selection->second;
+            if (cache && path == "-") throw Error("batch requires a named file for --files0-from");
+            try {
+                names = cache ? cache->input(path, preflight != nullptr)
+                              : std::make_shared<const std::string>(read_stdin_body(path));
+            } catch (const std::exception &) {
+                throw Error("cannot read --files0-from list (1 MiB limit, 4 MiB across batch inputs)");
+            }
+        }
         const auto load = [&](const std::string &path) -> Script {
             if (cache) return cache->input(path, preflight != nullptr, true);
             return std::make_shared<const std::string>(read_relative_file(path, stdin_limit));
         };
-        j.stdin_body = file_input(files, stdin_limit, preview && !limit.bytes, load);
+        const bool validate_only = preview && !limit.bytes;
+        const auto *previous = cache ? &cache->selection : nullptr;
+        if (previous && previous->list == names && previous->paths == files &&
+            (validate_only || previous->input.body)) {
+            j.files = previous->input.count;
+            if (!validate_only) j.stdin_body = previous->input.body;
+        } else {
+            auto staged = file_input(files, names, stdin_limit, validate_only, load);
+            if (cache && preflight) cache->selection = {std::move(files), names, staged};
+            j.files = staged.count;
+            j.stdin_body = std::move(staged.body);
+        }
     } else if (input != options.end()) {
         const auto &path = input->second;
         if (cache)
@@ -1288,7 +1318,7 @@ int command(const std::string &action, Args args) {
         return 0;
     }
     if (action == "--version") {
-        std::cout << "stratopass 0.3.32\n";
+        std::cout << "stratopass 0.3.33\n";
         return 0;
     }
     if (action == "completion") {

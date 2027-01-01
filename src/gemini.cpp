@@ -13,6 +13,7 @@
 #include <poll.h>
 #include <set>
 #include <string_view>
+#include <sys/resource.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/un.h>
@@ -49,14 +50,16 @@ size_t redraw_columns(size_t command, size_t tail, std::string_view suffix = {})
     return std::clamp<size_t>((width + 127) / 128 * 128, 256, 4096);
 }
 
-PaneSize pane_size(size_t command, size_t tail, bool modern) {
+PaneSize pane_size(size_t command, size_t tail, bool modern, bool cpu_limited) {
     const auto full = redraw_columns(command, tail);
     // Keep the widest view when even a full redraw may need scrollback.
     if (!modern || full == 4096) return {full, 80, full};
 
-    // Reserve 1 KiB per stream for ordinary jobs. For large pastes or output
-    // limits, allow 4 KiB before relying on a redraw of the original pane.
-    const auto limit = std::min<size_t>(tail, command > 4096 || full > 512 ? 4096 : 1024);
+    // A smaller pane reduces the client's redraw work during long waits.
+    // With a CPU limit, reserve 1 KiB per stream even for large jobs. The
+    // original pane can still expand to fit the full reply after completion.
+    const bool large = command > 4096 || full > 512;
+    const auto limit = std::min<size_t>(tail, large && !cpu_limited ? 4096 : 1024);
     // Current clients usually show large pastes as a single line with the
     // exact length. Keep space for the reply and widen if the paste is clipped.
     const auto paste = command >= 16 * 1024 ? size_t{3072} : command;
@@ -597,7 +600,9 @@ Outcome run_gemini(const Job &job, const Save &save) {
         p.limit = 4 * 1024 * 1024;
         Terminal terminal(p);
         const bool modern = major > 1 || minor > 6 || patch >= 7;
-        const auto [initial, rows, full] = pane_size(command.size(), job.tail, modern);
+        struct rlimit cpu{};
+        const bool limited = ::getrlimit(RLIMIT_CPU, &cpu) == 0 && cpu.rlim_cur != RLIM_INFINITY;
+        const auto [initial, rows, full] = pane_size(command.size(), job.tail, modern, limited);
         // Keep the job's notification address stable if the client is reopened.
         const auto settings = client_settings(modern, terminal.socket_directory());
         auto launch = [&](size_t columns, size_t height = 80) {
@@ -697,7 +702,9 @@ Outcome run_gemini(const Job &job, const Save &save) {
         terminal.call({"set-hook", "-g", "pane-died", "run-shell -b -d 30 -C kill-server", ";",
                        "set-option", "-p", "remain-on-exit", "on", ";", "set-option", "-pq",
                        "remain-on-exit-format", ""});
-        save({{"state", "submitting"}, {"remote_id", id}});
+        json submitting = {{"state", "submitting"}, {"remote_id", id}};
+        if (limited) submitting["terminal_cpu_limit_s"] = cpu.rlim_cur;
+        save(submitting);
         if (cancelled()) return stopped;
         unconfirmed = "Gemini terminal input was not confirmed";
         terminal.call({"send-keys", "Enter"});

@@ -123,6 +123,8 @@ def check(root, retained, resize=None, *, tail=4500):
     job, = json.loads(subprocess.check_output([cli, "list", "--json"], cwd=tmp, env=env, timeout=5))
     assert (root / "runs").read_bytes() == b"x" and not (root / "unexpected_key").exists()
     if resize:
+        assert job["terminal_cpu_limit_s"] == budget
+        assert int((root / "columns").read_text()) == 160
         assert (root / "resized").exists() and job.get("terminal_resized") is True, job
         assert (root / "clients").read_text().splitlines() == [conversation]
         width = int((root / "resized").read_text())
@@ -156,6 +158,13 @@ for retained in (True, False):
     with tempfile.TemporaryDirectory() as tmp:
         check(Path(tmp), retained)
 
+# Exercise the original tmux pane under a small CPU allowance. Only this
+# test process and its children inherit the lowered soft limit.
+import resource
+
+soft, hard = resource.getrlimit(resource.RLIMIT_CPU)
+budget = 5 if soft == resource.RLIM_INFINITY else min(soft, 5)
+resource.setrlimit(resource.RLIMIT_CPU, (budget, hard))
 for mode in ("complete", "stdout-only", "switched", "conflict"):
     with tempfile.TemporaryDirectory() as tmp:
         check(Path(tmp), True, mode, tail=44500)
