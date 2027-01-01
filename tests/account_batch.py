@@ -76,3 +76,12 @@ exit "$rc"
     jobs = json.loads(invoke(*batch, code=125).stdout)
     assert [(j["state"], j["exit"]) for j in jobs] == [("done", 0), ("blocked", None)], jobs
     assert calls.read_text().splitlines() == ["start build-host", "end build-host 0"]
+
+    # A blocked row without a job ID still occupies its original line.
+    invoke("accounts", "enable", "check")
+    calls.write_text("")
+    compact = invoke(*batch[:-1], "--brief", code=125)
+    first, second = compact.stdout.splitlines()
+    assert not compact.stderr and first[16:] == b"\tdone\t0" and second == b"-\tblocked\t-"
+    assert invoke("status", first[:16].decode(), "--brief").stdout == b"done\t0\n"
+    assert calls.read_text().splitlines() == ["start build-host", "end build-host 0"]

@@ -80,7 +80,7 @@ stratopass run --account NAME --file pricing.py --file tests/test_pricing.py -- 
 
 To configure, build and test in one job, use `--script` with a shell script that starts with `set -eu`. This takes the slot once. Use a batch for separate results.
 
-Check a batch offline with `stratopass batch FILE --check` (count only). For repeated account names, `stratopass batch FILE --one-per-account` runs each account’s rows in order while other accounts work in parallel.
+Check a batch offline with `stratopass batch FILE --check` (count only). Use `stratopass batch FILE --brief` for one job ID, state and exit code per row in input order. For repeated account names, `stratopass batch FILE --one-per-account` runs each account’s rows in order while other accounts work in parallel.
 
 For noisy commands, use `stratopass run --account NAME --brief -- make test`. It prints the job ID, state and exit code and keeps logs for `stratopass result ID --tail 4096`.
 

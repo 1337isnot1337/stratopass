@@ -1,4 +1,5 @@
 #include "sf.hpp"
+#include "outcome.hpp"
 
 #include <algorithm>
 #include <ostream>
@@ -18,6 +19,23 @@ bool newer(const json &a, const json &b) {
     return left != right ? left > right : a.at("id") > b.at("id");
 }
 } // namespace
+
+void write_brief(std::ostream &stream, const json &m, bool allow_omitted_exit) {
+    if (!valid_outcome(m, allow_omitted_exit)) throw std::runtime_error("invalid job metadata");
+    const auto bytes = [&](const char *key) {
+        const auto value = m.find(key);
+        if (value == m.end()) return std::uint64_t{0};
+        if (!value->is_number_unsigned()) throw std::runtime_error("invalid job metadata");
+        return value->get<std::uint64_t>();
+    };
+    const auto out = bytes("stdout_dropped"), err = bytes("stderr_dropped");
+    const auto code = m.find("exit");
+    stream << m.at("state").get_ref<const std::string &>() << '\t';
+    if (code == m.end() || code->is_null()) stream << '-';
+    else stream << *code;
+    if (out || err) stream << '\t' << out << '\t' << err;
+    stream << '\n';
+}
 
 std::string job_summary(const json &row) {
     auto line = row.at("id").get<std::string>();

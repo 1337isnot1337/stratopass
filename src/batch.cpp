@@ -9,6 +9,7 @@
 #include <mutex>
 #include <optional>
 #include <queue>
+#include <sstream>
 #include <system_error>
 #include <thread>
 #include <utility>
@@ -141,10 +142,11 @@ int run_rows(json::array_t &rows, const BatchRun &run, BatchPass mode, size_t jo
 } // namespace
 
 int batch(const Args &args, const BatchRun &run) {
-    if (args.empty() || preview_option(args.front()))
+    if (args.empty() || preview_option(args.front()) || args.front() == "--brief")
         throw std::invalid_argument("batch requires a JSON file");
     size_t jobs = 2;
-    bool dry = false, check = false, as_json = false, have_jobs = false, per_account = false;
+    bool dry = false, check = false, as_json = false, compact = false;
+    bool have_jobs = false, per_account = false;
     for (size_t i = 1; i < args.size(); ++i) {
         if (args[i] == "--dry-run")
             dry = true;
@@ -152,6 +154,8 @@ int batch(const Args &args, const BatchRun &run) {
             check = true;
         else if (args[i] == "--json")
             as_json = true;
+        else if (args[i] == "--brief" && !compact)
+            compact = true;
         else if (args[i] == "--one-per-account" && !per_account)
             per_account = true;
         else if (args[i] == "--jobs" && !have_jobs && i + 1 < args.size()) {
@@ -165,6 +169,8 @@ int batch(const Args &args, const BatchRun &run) {
             throw std::invalid_argument("invalid batch option");
     }
 
+    if (compact && (check || dry || as_json))
+        throw std::invalid_argument("use --brief separately from --check, --dry-run and --json");
     if (check && (dry || as_json))
         throw std::invalid_argument("use --check separately from --dry-run and --json");
 
@@ -178,6 +184,14 @@ int batch(const Args &args, const BatchRun &run) {
 #endif
     if (check) {
         if (!code) std::cout << "planned\t" << report.size() << '\n';
+    } else if (compact) {
+        // Keep a row for a job blocked before an ID could be assigned.
+        std::ostringstream lines;
+        for (const auto &row : report) {
+            lines << row.value("id", "-") << '\t';
+            write_brief(lines, row);
+        }
+        std::cout << lines.str();
     } else {
         std::cout << report.dump(as_json ? -1 : 2, ' ', false, json::error_handler_t::replace) << '\n';
     }
@@ -230,9 +244,9 @@ int run_rows(json::array_t &rows, const BatchRun &run, BatchPass mode, size_t jo
             const std::string *account = nullptr;
             for (size_t i = 0; i < command.size() && command[i] != "--"; i += 2) {
                 // Staging can replace a script path before the run parser sees it.
-                if (preview_option(command[i]) || command[i] == "--json" ||
+                if (preview_option(command[i]) || command[i] == "--json" || command[i] == "--brief" ||
                     (i + 1 < command.size() && preview_option(command[i + 1])))
-                    throw std::invalid_argument("use --check, --dry-run and --json on batch only");
+                    throw std::invalid_argument("use --check, --dry-run, --json and --brief on batch only");
                 const bool script_option = command[i] == "--script" || command[i] == "--python";
                 if (script_option && script)
                     throw std::invalid_argument("use only one --script or --python option");

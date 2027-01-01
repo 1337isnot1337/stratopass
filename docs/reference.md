@@ -386,7 +386,7 @@ Use `stratopass run --profile ci -- make test`. For a batch, save a JSON array o
 ```sh
 stratopass batch batch.json --check
 stratopass batch batch.json --dry-run
-stratopass batch batch.json --jobs 2 --json
+stratopass batch batch.json --jobs 2 --brief
 ```
 
 If several rows use the same saved account, run `stratopass batch batch.json --jobs 2 --one-per-account`. For rows targeting `build`, `build` and `docs`, the first build and the docs job can start together. The second build starts after the first finishes, even if the first failed. Reports stay in manifest order.
@@ -396,5 +396,7 @@ This option runs at most one row per `--account` name at a time within the batch
 Use `--check` when you only need to validate a manifest. It runs the same offline checks as `--dry-run` and prints `planned`, a tab and the row count on success. A bad row returns 125 with its one-based index on stderr and no partial output. It creates no jobs and checks no live quota. Use `--dry-run --json` instead to inspect the selected targets. In batches, spell a path named `--check` as `./--check`.
 
 The CLI checks all rows offline before starting any. Repeated script paths share a snapshot during execution. StratoPass caches up to 4 MiB of script contents per batch and stores overflow in private temporary files. Dry runs never stage files. Reports stay in input order. The default is two concurrent jobs, with a limit of ten. A batch of agent jobs sends a separate request for each row. To use one model turn for several checks, put them in one script.
+
+Use `batch FILE --brief` for one tab-separated line per row in input order. Each line has the job ID, state and exit code, just like `run --brief`. A dash in the first column means the row has no saved job ID. A dash in the third means the exit code is unknown. Use `--json` instead for full metadata. Put output options on the batch command itself.
 
 A batch waits for every row and returns the first nonzero exit in input order, or 0 if all succeeded. If writing the report fails, the CLI returns 125 and gives a local lookup command on stderr. Use that command to check saved jobs without resubmitting the batch. A failed write of a `status` or `wait` response also returns 125.

@@ -142,6 +142,7 @@ int stats(ScanJobs scan, bool as_json);
 using JobFilter = std::function<bool(const json &)>;
 using ScanMatchingJobs = void (*)(const JobFilter &, const JobVisitor &);
 int health(ScanMatchingJobs scan, const Args &args);
+void write_brief(std::ostream &stream, const json &row, bool allow_omitted_exit = false);
 std::string job_summary(const json &row);
 using HistoryText = std::string (*)(const json &);
 void write_history(const ScanJobs &scan, bool as_json, std::ostream &out, HistoryText render = job_summary);

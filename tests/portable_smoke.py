@@ -159,12 +159,14 @@ with tempfile.TemporaryDirectory(prefix="stratopass smoke ") as tmp:
 
         manifest = root / "no stdout.json"
         manifest.write_text(json.dumps([row, command]), encoding="utf-8")
-        err = closed_stdout("batch", manifest, "--jobs", "2")
-        lookup = err.decode().partition("stratopass status ")[2].split()
-        assert len(lookup) == 3 and lookup[-1] == "--brief", err
-        assert len(set(lookup[:2]) - seen) == 2, err
-        assert b"cannot write job output" in closed_stdout("status", *lookup)
-        assert invoke("status", *lookup) == (b"done\t0\nfailed\t23\n", b"")
+        for options in ([], ["--brief"]):
+            err = closed_stdout("batch", manifest, "--jobs", "2", *options)
+            lookup = err.decode().partition("stratopass status ")[2].split()
+            assert len(lookup) == 3 and lookup[-1] == "--brief", err
+            assert len(set(lookup[:2]) - seen) == 2, err
+            assert b"cannot write job output" in closed_stdout("status", *lookup)
+            assert invoke("status", *lookup) == (b"done\t0\nfailed\t23\n", b"")
+            seen.update(lookup[:2])
 
     # Only the delivery format changes. Both binary streams remain available.
     for code in (0, 23, 125):
@@ -187,3 +189,15 @@ assert running["provider"] == "local" and running["exit"] is None
 assert running["started_ms"] >= running["created_ms"] > 0
 """
     assert invoke("run", *command[:-1], inspect) == (b"", b"")
+
+    # A faster later row must not change the output order or the batch exit.
+    manifest = root / "compact.json"
+    failed = [*command[:-1], "import time; time.sleep(.1); " + child]
+    manifest.write_text(json.dumps([failed, row, [*command[:-1], child.replace("exit(23)", "exit(125)")]]))
+    output, err = invoke("batch", manifest, "--jobs", "2", "--brief", code=23)
+    lines = output.splitlines()
+    assert not err and [line[16:] for line in lines] == [b"\tfailed\t23", b"\tdone\t0", b"\tfailed\t125"]
+    ids = [line[:16].decode() for line in lines]
+    assert invoke("status", *ids, "--brief") == (b"failed\t23\ndone\t0\nfailed\t125\n", b"")
+    for saved, code in ((ids[0], 23), (ids[2], 125)):
+        assert invoke("result", saved, "--require-complete", code=code) == streams

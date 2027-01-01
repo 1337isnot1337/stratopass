@@ -58,7 +58,7 @@ constexpr auto usage = R"(StratoPass 0.3.23  |  Run programs on cloud workspaces
   stratopass run     [options] -- PROGRAM [ARG ...]
   stratopass submit  [options] -- PROGRAM [ARG ...]
   stratopass batch   FILE [--jobs N] [--one-per-account] [--dry-run] [--json]
-  stratopass batch   FILE [--jobs N] [--one-per-account] --check
+  stratopass batch   FILE [--jobs N] [--one-per-account] --brief|--check
   stratopass run|submit [options] (--script|--python) FILE [-- ARG ...]
   stratopass status|cancel ID [--json]
   stratopass status|wait ID [ID ...] --brief   1 to 256 distinct jobs
@@ -102,7 +102,7 @@ constexpr auto usage = R"(StratoPass 0.3.23  |  Run programs on cloud workspaces
   --tail BYTES        per-stream receipt limit, 0..1048576
   --dry-run           check the request offline without creating a job
   --check             validate a batch offline and print only the planned count
-  --brief             for run, print the job ID, state and exit code without logs
+  --brief             for run and batch, print each job ID, state and exit code without logs
   --json              print metadata, use logs ID for raw output
 
   stratopass run -w my-codex --dry-run -- make test
@@ -718,23 +718,6 @@ int job_exit(const json &m) {
     return m.at("state") == "cancelled" ? 130 : 125;
 }
 
-void brief(const json &m, std::ostream &stream = std::cout, bool legacy = false) {
-    if (!valid_outcome(m, legacy)) throw Error("invalid job metadata");
-    const auto bytes = [&](const char *key) {
-        const auto value = m.find(key);
-        if (value == m.end()) return std::uint64_t{0};
-        if (!value->is_number_unsigned()) throw Error("invalid job metadata");
-        return value->get<std::uint64_t>();
-    };
-    const auto out = bytes("stdout_dropped"), err = bytes("stderr_dropped");
-    const auto code = m.find("exit");
-    stream << m.at("state").get_ref<const std::string &>() << '\t';
-    if (code == m.end() || code->is_null()) stream << '-';
-    else stream << *code;
-    if (out || err) stream << '\t' << out << '\t' << err;
-    stream << '\n';
-}
-
 json read_job(const fs::path &dir, bool wait) {
     std::string input;
     auto m = inspect(dir, input, wait);
@@ -756,7 +739,7 @@ json read_job(const fs::path &dir, bool wait) {
 std::string brief_summary(const json &m) {
     std::ostringstream text;
     text << m.at("id").get_ref<const std::string &>() << '\t';
-    brief(m, text, true); // Older history records can omit a null exit.
+    write_brief(text, m, true); // Older history records can omit a null exit.
     return text.str();
 }
 
@@ -836,7 +819,7 @@ int brief_many(const Args &ids, bool wait) {
     };
     auto format = [](const json &m) {
         std::ostringstream line;
-        brief(m, line);
+        write_brief(line, m);
         return Row{line.str(), job_exit(m), active(m)};
     };
     // Validate every record before waiting. Keep only the bounded printable fields.
@@ -1350,7 +1333,7 @@ int command(const std::string &action, Args args) {
     auto dir = job_root() / args[0];
     auto m = read_job(dir, action == "wait");
     if (compact) {
-        brief(m);
+        write_brief(std::cout, m);
         return delivered(action == "status" ? 0 : job_exit(m));
     }
     if (action == "status" || action == "cancel") {

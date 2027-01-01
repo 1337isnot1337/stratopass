@@ -170,13 +170,13 @@ _stratopass() {
                 elif (( COMP_CWORD > 3 )) && [[ $prev == --jobs ]]; then
                     words='1 2 3 4 5 6 7 8 9 10'
                 else
-                    words='--jobs --one-per-account --json --dry-run --check'
+                    words='--jobs --one-per-account --json --dry-run --check --brief'
                     for ((i = 3; i < COMP_CWORD; ++i)); do
                         case ${COMP_WORDS[i]} in
                             --jobs) words=${words/--jobs/} ;;
                             --one-per-account) words=${words/--one-per-account/} ;;
-                            --check) words=${words%%--json*} ;;
-                            --dry-run|--json) words=${words/--check/} ;;
+                            --check|--brief) words=${words%%--json*} ;;
+                            --dry-run|--json) words=${words%%--check*} ;;
                         esac
                     done
                 fi
