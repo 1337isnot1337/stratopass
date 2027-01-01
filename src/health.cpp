@@ -29,9 +29,17 @@ std::string provider_name(const json &value) {
 const char *cli_reason(const std::string &provider, std::string_view state, const json &message) {
     const auto *text = message.get_ptr<const std::string *>();
     if (!text) return nullptr;
-    if (provider == "gemini" && state == "unknown" &&
-        *text == "Gemini terminal input was not confirmed. Check the remote session before retrying")
-        return "terminal_input_unconfirmed";
+    if (provider == "gemini" && state == "unknown") {
+        if (*text == "Gemini terminal input was not confirmed. Check the remote session before retrying")
+            return "terminal_input_unconfirmed";
+        if (*text == "Gemini terminal capture failed. Check the remote session before retrying")
+            return "terminal_capture_failed";
+        if (*text == "Gemini session changed or was busy during result recovery. "
+                     "Check the remote session before retrying")
+            return "session_unverified";
+        if (*text == "Conflicting Gemini receipts. Check the remote session before retrying")
+            return "receipt_conflict";
+    }
     // These messages span multiple failure points in older job records.
     // Neither establishes which step failed or whether a program started.
     if (provider == "gemini" && state == "unknown" &&

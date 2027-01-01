@@ -237,6 +237,9 @@ bool clipped_receipt(std::string_view view) {
     return end != view.npos && view.find('{') > end && view.find("\"stderr_sha256\":\"") < end;
 }
 
+struct ReceiptConflict {};
+struct SessionChanged {};
+
 struct GeminiReceipts {
     const std::string &job_id;
     const std::string &marker;
@@ -247,7 +250,7 @@ struct GeminiReceipts {
         auto receipt = find_receipt(frame, job_id, false, offset);
         if (receipt) {
             if (!observed.empty() && *receipt != observed)
-                throw std::runtime_error("Conflicting Gemini receipts");
+                throw ReceiptConflict{};
         } else {
             // A partial or collapsed packet can grow. If a complete packet
             // was rejected in context, paging must not erase that ambiguity.
@@ -255,7 +258,7 @@ struct GeminiReceipts {
             const auto start = frame.find(marker);
             const auto end = frame.find('}', start);
             if (end != frame.npos && find_receipt(frame.substr(start, end - start + 1), job_id))
-                throw std::runtime_error("Ambiguous Gemini receipt");
+                throw ReceiptConflict{};
         }
         return receipt;
     }
@@ -266,8 +269,7 @@ std::optional<std::string> recover_receipt(const Terminal &terminal, const std::
     // Capture history and the pane together. Never splice two snapshots or
     // import a receipt entirely in history, even if it has the expected ID.
     const auto history = unwrap(terminal.call({"capture-pane", "-p", "-J", "-S", "-768"}));
-    if (idle_conversation(terminal).id != conversation)
-        throw std::runtime_error("Gemini conversation changed during receipt recovery");
+    if (idle_conversation(terminal).id != conversation) throw SessionChanged{};
     // Check the whole capture even when a redraw prevents import. Paging
     // may evict this claim before the next pane or history read.
     size_t start;
@@ -406,12 +408,25 @@ Outcome run_gemini(const Job &job, const Save &save) {
         const auto until = Clock::now() + std::chrono::seconds(job.timeout) + 45s;
         auto delay = 125ms;
         bool expanded = false, can_expand = false, partial = false, rejected = false;
+        bool reread = false;
         GeminiReceipts receipts{job.id, marker};
         std::optional<std::string> clipped;
         while (Clock::now() < until && !cancelled()) {
             std::this_thread::sleep_until(std::min(until, Clock::now() + delay));
             delay = std::min(delay * 2, 2000ms);
-            if (auto screen = terminal.screen(); screen != previous) {
+            std::string screen;
+            try {
+                screen = terminal.screen();
+            } catch (const Terminal::CaptureError &error) {
+                // One empty pane read may be transient. Do not repeat input,
+                // discard partial output, or accept data from a new session.
+                if (reread || !error.empty_read || cancelled() || Clock::now() >= until) throw;
+                reread = true;
+                if (idle_conversation(terminal).id != id) throw SessionChanged{};
+                screen = terminal.screen();
+                if (idle_conversation(terminal).id != id) throw SessionChanged{};
+            }
+            if (screen != previous) {
                 previous = std::move(screen);
                 clipped.reset();
                 auto view = unwrap(previous);
@@ -471,6 +486,18 @@ Outcome run_gemini(const Job &job, const Save &save) {
             "unknown",
             {},
             "Gemini disconnected without a verified receipt. Check the remote session before retrying"};
+    } catch (const ReceiptConflict &) {
+        return {"unknown", {}, "Conflicting Gemini receipts. Check the remote session before retrying"};
+    } catch (const SessionChanged &) {
+        return {"unknown", {}, "Gemini session changed or was busy during result recovery. "
+                               "Check the remote session before retrying"};
+    } catch (const Terminal::CaptureError &e) {
+        if (unconfirmed)
+            return {"unknown", {},
+                    "Gemini terminal capture failed. Check the remote session before retrying"};
+        std::error_code ec;
+        if (fs::exists(job.dir / "cancel", ec)) return stopped;
+        return {"blocked", {}, e.what()};
     } catch (const std::exception &e) {
         if (unconfirmed)
             return {"unknown", {}, std::string(unconfirmed) + ". Check the remote session before retrying"};

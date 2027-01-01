@@ -96,7 +96,7 @@ if(BUILD_TESTING)
       continue()
     endif()
     add_test(NAME cli_${name} COMMAND ${Python3_EXECUTABLE} -I ${src} $<TARGET_FILE:stratopass>)
-    if(APPLE AND name STREQUAL "gemini")
+    if(name STREQUAL "gemini")
       # The fake terminal starts hundreds of isolated Python processes.
       set_tests_properties(cli_${name} PROPERTIES TIMEOUT 180)
     else()

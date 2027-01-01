@@ -65,6 +65,11 @@ elif args[:3] == ["capture-pane", "-p", "-J"]:
     # Scripted history may remain visible after Enter, before the receipt appears.
     if index >= len(screens) and (root / "receipt").exists():
         text = (root / "receipt").read_text()
+        if mode.startswith("read-") and (index == len(screens) or mode == "read-lost"):
+            if mode == "read-partial":
+                print(text, end="")
+            print("private-terminal-canary", file=sys.stderr)
+            sys.exit(2 if mode == "read-error" else 1)
         if mode == "visible-conflict":
             # Two top-level claims remain ambiguous even if just one uses compact JSON.
             if index > len(screens):
@@ -150,9 +155,10 @@ elif args == ["display-message", "-p", "#{pane_title}"]:
         title = title.replace(fresh_id, fresh_id[:-1] + "2")
     enter = ["send-keys", "Enter"]
     if enter in calls:
-        if mode == "precondition-wrong-id":
+        if mode in ("precondition-wrong-id", "read-switched") or (
+                mode == "read-redraw" and sum(c[0] == "capture-pane" for c in calls) > 4):
             title = title[:-1] + "2"
-        if mode in ("precondition-busy", "scrollback") and args not in calls[calls.index(enter) + 1:]:
+        if mode in ("precondition-busy", "scrollback", "read-busy") and args not in calls[calls.index(enter) + 1:]:
             title = title.replace(" idle ", " busy ")
         if mode == "scrollback-switched" and any(c[0] == "capture-pane" and "-S" in c for c in calls):
             title = title[:-1] + "2"
@@ -298,6 +304,10 @@ def check(mode, screens, actions, code=None, workspace=conversation, *, redraw=F
             if redraw:
                 # The busy title on success costs one extra visible read.
                 assert captures == len(screens) + (3 if mode == "scrollback" else 2), calls
+            if mode == "read-recovered":
+                title = ["display-message", "-p", "#{pane_title}"]
+                read = ["capture-pane", "-p", "-J"]
+                assert calls[calls.index(submit[-1]) + 1:-1] == [read, title, read, title], calls
             if mode in ("fresh-uninitialized", "fresh-null", "fresh-absent"):
                 assert 1 < captures <= len(screens), (mode, calls)
                 assert (root / "title").read_text().strip() == "stratopass idle"
@@ -316,13 +326,25 @@ def check(mode, screens, actions, code=None, workspace=conversation, *, redraw=F
         if code is None:
             expected = "unknown" if submit[-1] in actions else "blocked"
             assert result.returncode != 0 and job["state"] == expected, (mode, job, result)
-            if scrollback or mode in ("damaged", "tampered", "visible-conflict"):
+            if scrollback or mode.startswith("read-") or mode in ("damaged", "tampered", "visible-conflict"):
                 assert captures > len(screens) and (root / "runs").read_bytes() == b"ran\n", calls
                 assert not result.stdout
                 assert not list(state.rglob("stderr")) and not list(state.rglob("receipt.json"))
             else:
                 assert not (root / "runs").exists()
             assert not list(state.rglob("stdout"))
+            if mode.startswith("read-") or mode in ("visible-conflict", "scrollback-switched"):
+                cause = "terminal_capture_failed"
+                if mode in ("read-switched", "read-busy", "read-redraw", "scrollback-switched"):
+                    cause = "session_unverified"
+                elif mode == "visible-conflict":
+                    cause = "receipt_conflict"
+                if mode.startswith("read-"):
+                    assert captures == len(screens) + (2 if mode in ("read-lost", "read-redraw") else 1), calls
+                report = subprocess.check_output([cli, "health", "--json"], cwd=root, env=env, timeout=5)
+                assert json.loads(report)["reason_counts"].get(cause) == 1, (mode, job, report)
+                assert b"canary" not in report + result.stderr + listing.stdout
+                assert b"argv probe" not in report
             if mode == "disconnect":
                 report = subprocess.check_output([cli, "health", "--json"], cwd=root, env=env, timeout=5)
                 assert json.loads(report)["reason_counts"]["terminal_input_unconfirmed"] == 1
@@ -400,6 +422,10 @@ check("lost-paste", [remote, bash, bash], paste)
 check("wrong-length", [remote, bash, "! [Pasted text #1 42 chars]\n" + bash], paste)
 check("not-bash", [remote, bash, "❯ [Pasted text #1 $N chars]"], paste)
 check("disconnect", [remote, bash, collapsed], submit)
+# Only an empty read may be retried, once, while the original session is still idle.
+check("read-recovered", [remote, bash, collapsed], submit, 0)
+for lost in ("read-lost", "read-partial", "read-error", "read-switched", "read-busy", "read-redraw"):
+    check(lost, [remote, bash, collapsed], submit)
 check("damaged", [remote, bash, collapsed], submit)
 check("tampered", [remote, bash, collapsed], submit)
 check("scrollback", [remote, bash, collapsed], submit, 17)
