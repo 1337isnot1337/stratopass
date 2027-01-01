@@ -49,7 +49,7 @@ too busy to finish sooner. Follow the project’s limits on local compute.
 ## How it works
 
 1. **Your agent stays on your laptop.** In the example above, `--account chatgpt` selects your saved Codex Cloud connection. StratoPass sends the command after `--` to the VM over SSH.
-2. **The VM runs `pytest`** using its own checkout and installed dependencies. Local edits don’t sync automatically. Use `--cwd` to choose a remote directory. You can also send a local shell script with `--script` or a Python file with `--python`.
+2. **The VM runs `pytest`** in its own checkout. Use `--cwd` to choose a remote directory. Local edits don’t sync automatically. To test local changes, pass `--file PATH` for each file the command needs. StratoPass runs that job in a temporary directory.
 3. **StratoPass returns stdout, stderr and the exit code** to your terminal. If a test fails, your agent can read the traceback and fix the code.
 
 Codex SSH and Gemini’s remote Bash mode run commands without an extra model call. With `codex-agent` or `claude`, StratoPass asks a cloud agent to run the command and checks the result it sends back.

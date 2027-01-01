@@ -137,6 +137,19 @@ The [Linux x86-64 check](https://github.com/1337isnot1337/stratopass/actions/run
 
 With `--one-per-account`, the second worker starts on the other account. [The benchmark](https://github.com/1337isnot1337/stratopass/blob/v0.3.18/benchmarks/batch_accounts.py) checks that jobs on each account run in file order and that results come back in the original order. These timings exclude network and provider startup.
 
+### Compiling a local file
+
+The [Linux comparison](https://github.com/1337isnot1337/stratopass/actions/runs/53111078795/job/164467844545) built the same 186-byte C++ file using the [v0.3.20 Python wrapper](https://github.com/1337isnot1337/stratopass/blob/v0.3.20/docs/reference.md#compile-and-run-a-single-file) and the [v0.3.21 command](https://github.com/1337isnot1337/stratopass/blob/v0.3.21/docs/reference.md#compile-and-run-a-single-file). Both passed one argument containing a space, preserved stdout and stderr, returned exit 23 and removed their temporary build directory.
+
+| Command | Shell input | SSH request | Elapsed | CPU |
+| --- | ---: | ---: | ---: | ---: |
+| v0.3.20, `--stdin` and `--python` | 374 B | 1,840 B | 82.5 ms | 81.3 ms |
+| v0.3.21, `--file` | 131 B | 1,800 B | 77.5 ms | 73.9 ms |
+
+Shell input includes the full example, including the final newline. The SSH request counts the remote command and stdin before transport framing or compression. Both replies contained 20 bytes. These byte counts do not measure model tokens or billed usage.
+
+[Run file_command.py](https://github.com/1337isnot1337/stratopass/blob/v0.3.21/benchmarks/file_command.py) with the older binary first. It alternates the two builds, discards a warmup and reports medians over three runs. Times include the local SSH stand-in, compiler and program. They exclude network latency and cloud startup.
+
 ### Counting jobs waiting for a slot
 
 In the [Linux check](https://github.com/1337isnot1337/stratopass/actions/runs/53108852313/job/164460033211), two jobs waited for one busy account. StratoPass v0.3.19 used `accounts --json` followed by `health --account edge --json` to count them. In v0.3.20 the account listing itself reported `slot_waiters`.

@@ -2,6 +2,7 @@
 import json
 import os
 from pathlib import Path
+import shlex
 import shutil
 import subprocess
 import sys
@@ -250,17 +251,17 @@ raise SystemExit(255)
 
 
 def check_one_file():
-    # Run the reference guide's exact wrapper through direct SSH and the receipt packet.
+    # Run the reference guide's command through direct SSH and the receipt packet.
     guide = (Path(__file__).resolve().parents[1] / "docs" / "reference.md").read_text(encoding="utf-8")
-    _, start, rest = guide.partition("--stdin main.cpp --python - -- 'two words' <<'PY'\n")
-    runner, end, _ = rest.partition("\nPY\n")
-    assert start and end
+    example = next(line for line in guide.splitlines() if line.startswith("stratopass run --account NAME --file main.cpp "))
+    invocation = shlex.split(example)[4:]
+    assert invocation[:2] == ["--file", "main.cpp"] and invocation[-1] == "two words"
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
         env = ssh_env(root)
         remote = root / "remote"
         (remote / "python3").symlink_to(sys.executable)
-        source = root / "main ' $(touch injected).cpp"
+        source = root / "main.cpp"
         source.write_bytes(br"""#include <cstdio>
 int main(int argc, char **argv) {
     if (std::getchar() != EOF) return 91;
@@ -273,9 +274,9 @@ int main(int argc, char **argv) {
 
         def run(options, code, output):
             before = set(remote.iterdir())
-            cmd = [cli, "run", "--provider", "ssh", "-w", "build", "--json", *options,
-                   "--stdin", source.name, "--python", "-", "--", *args]
-            result = subprocess.run(cmd, input=(runner + "\n").encode(), cwd=root, env=env,
+            cmd = [cli, "run", "--provider", "ssh", "-w", "build", "--json",
+                   *options, *invocation, *args[1:]]
+            result = subprocess.run(cmd, stdin=subprocess.DEVNULL, cwd=root, env=env,
                                     capture_output=True, timeout=15)
             assert result.returncode == code and not result.stderr, result
             job = json.loads(result.stdout)
@@ -295,6 +296,51 @@ int main(int argc, char **argv) {
         run(["--capture", "512"], 37, b"")
 
 
+def check_files():
+    # Both SSH modes must stage the same bytes without changing the target checkout.
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        env = ssh_env(root)
+        remote = root / "remote"
+        (remote / "python3").symlink_to(sys.executable)
+        name = "inputs/a ' $(touch injected).bin"
+        (root / "inputs").mkdir()
+        data = b"\0private-stdin-bytes\xff\r\n" * 128
+        (root / name).write_bytes(data)
+        (root / "read.py").write_text(
+            "from pathlib import Path\nimport sys\n"
+            "assert not sys.stdin.buffer.read() and Path.cwd().parent.name == 'remote'\n"
+            f"sys.stdout.buffer.write(Path({name!r}).read_bytes())\n"
+            "sys.stderr.buffer.write(b'error\\0')\nsys.exit(23)\n")
+        for mode in ([], ["--capture", "512"]):
+            cmd = [cli, "run", "--provider", "ssh", "-w", "build", "--cwd", ".", *mode,
+                   "--file", "read.py", "--file", name, "--", "python3", "read.py"]
+            before = set(remote.iterdir())
+            p = subprocess.run(cmd, cwd=root, env=env, capture_output=True, timeout=15)
+            assert (p.returncode, p.stderr) == (23, b"error\0"), (p.returncode, p.stderr[:200])
+            assert p.stdout == (data[-512:] if mode else data)
+            assert set(remote.iterdir()) == before and not list(root.rglob("injected"))
+
+        # A short upload cannot start a program or masquerade as a genuine exit 125.
+        for provider in ("ssh", "codex"):
+            prefix = [cli, "run", "--json", "--provider", provider, "-w", "build",
+                      "--file", "read.py", "--file", name, "--", "python3", "-c"]
+            for cut in (True, False):
+                marker = root / "started"
+                probe = "from pathlib import Path; Path(" + repr(str(marker)) + ").touch(); raise SystemExit(125)"
+                test_env = dict(env, CHECK_STDIN="truncate" if cut else "keep")
+                p = subprocess.run([*prefix, probe], cwd=root, env=test_env, capture_output=True, timeout=15)
+                assert p.returncode == 125 and marker.exists() == (not cut), (p.returncode, p.stderr[:200])
+                job = json.loads(p.stdout)
+                expected = ("unknown", None) if cut else ("failed", 125)
+                assert (job["state"], job["exit"]) == expected
+                assert b"private-stdin-bytes" not in p.stdout + p.stderr
+                if not cut:
+                    marker.unlink()
+                assert set(remote.iterdir()) == before
+
+
+check_files()
 check_one_file()
 check_batch()
 check_large_status()

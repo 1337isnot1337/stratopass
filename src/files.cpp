@@ -32,12 +32,19 @@ struct Fd {
 void check_path(const fs::path& p) {
     if (p.native().find('\0') != std::string::npos) fail("invalid path", p, EINVAL);
 }
-} // namespace
 
-std::string read_file(const fs::path& p, size_t limit, std::string result) {
+#if defined(O_PATH)
+constexpr int access_mode = O_PATH;
+#elif defined(O_SEARCH)
+constexpr int access_mode = O_SEARCH;
+#else
+constexpr int access_mode = O_RDONLY;
+#endif
+
+std::string read_at(int dir, const fs::path& p, size_t limit, std::string result) {
     check_path(p);
     // Reject a final symlink at open time and avoid blocking on a FIFO before fstat.
-    Fd file(::open(p.c_str(), O_RDONLY | O_CLOEXEC | O_NONBLOCK | O_NOCTTY | O_NOFOLLOW));
+    Fd file(::openat(dir, p.c_str(), O_RDONLY | O_CLOEXEC | O_NONBLOCK | O_NOCTTY | O_NOFOLLOW));
     if (file.value < 0) fail("open", p, errno);
     struct stat info{};
     if (::fstat(file.value, &info) < 0) fail("fstat", p, errno);
@@ -65,6 +72,27 @@ std::string read_file(const fs::path& p, size_t limit, std::string result) {
     }
 }
 
+} // namespace
+
+std::string read_file(const fs::path& p, size_t limit, std::string result) {
+    return read_at(AT_FDCWD, p, limit, std::move(result));
+}
+
+std::string read_relative_file(const fs::path& p, size_t limit) {
+    check_path(p);
+    if (p.has_root_path() || p.filename().empty()) fail("invalid relative file", p, EINVAL);
+    // Pin each parent as we descend so a replaced symlink cannot redirect an upload.
+    Fd parent(-1);
+    for (const auto& part : p.parent_path()) {
+        if (part == "..") fail("invalid parent", p, EINVAL);
+        Fd next(::openat(parent.value < 0 ? AT_FDCWD : parent.value, part.c_str(),
+                         access_mode | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC));
+        if (next.value < 0) fail("open directory", p, errno);
+        std::swap(parent.value, next.value);
+    }
+    return read_at(parent.value < 0 ? AT_FDCWD : parent.value, p.filename(), limit, {});
+}
+
 void atomic_write(const fs::path& p, const std::string& data) {
     check_path(p);
     const auto name = p.filename();
@@ -72,13 +100,6 @@ void atomic_write(const fs::path& p, const std::string& data) {
     const auto parent = p.has_parent_path() ? p.parent_path() : fs::path(".");
     // Pin the directory across creation, cleanup and replacement. Callers must
     // prevent untrusted writers from replacing our temporary entry before rename.
-#if defined(O_PATH)
-    constexpr int access_mode = O_PATH;
-#elif defined(O_SEARCH)
-    constexpr int access_mode = O_SEARCH;
-#else
-    constexpr int access_mode = O_RDONLY;
-#endif
     Fd dir(::open(parent.c_str(), access_mode | O_DIRECTORY | O_CLOEXEC));
     if (dir.value < 0) fail("open directory", parent, errno);
 

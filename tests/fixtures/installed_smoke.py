@@ -164,4 +164,13 @@ if [[ $file == install.sh && $CASE == failed-download ]]; then exit 22; fi
         assert old == "stratopass 0.0.0", old
     assert (row["state"], row["provider"], row["workspace"], row["timeout"], row["argc"]) == (
         "planned", "codex", "ALIAS", 30, 2), row
+    # An installed binary can validate multiple snapshots with no remote tools.
+    empty = work / "empty input"
+    empty.touch()
+    files = subprocess.run([exe, "run", "-w", "ALIAS", "--dry-run", "--json",
+                            "--file", redirected.name, "--file", empty.name, "--", "make", "test"],
+                           stdin=subprocess.DEVNULL, **options)
+    assert not files.stderr and b"redirected" not in files.stdout and b"empty input" not in files.stdout
+    plan = json.loads(files.stdout)
+    assert (plan["state"], plan["files"], plan["argc"]) == ("planned", 2, 2)
     assert not (work / "state").exists(), "preview initialized job state"

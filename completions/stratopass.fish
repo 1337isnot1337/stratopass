@@ -89,7 +89,10 @@ function __stratopass_options
                 set -a used workspace
             case --bin
                 set -a used bin
+            case --file
+                set -a used source stdin
             case --script --python --stdin
+                set -a used file
                 if test "$words[1]" = --stdin
                     set -a used stdin
                 else
@@ -126,7 +129,7 @@ function __stratopass_options
             not contains -- workspace $used; and contains -- "$provider" '' --account
         case pipe
             echo -
-        case bin source stdin
+        case bin source stdin file
             return 0
         case providers
             if contains -- env $used
@@ -158,6 +161,7 @@ complete -c stratopass -n "$run; and __stratopass_options wait-slot" -l wait-slo
 set -l source_file "$run; and __stratopass_options source"
 complete -c stratopass -n "$source_file" -l script -rF -a '(__stratopass_options pipe)' -d 'Shell script file or - for stdin'
 complete -c stratopass -n "$source_file" -l python -rF -a '(__stratopass_options pipe)' -d 'Python 3 script file or - for stdin'
+complete -c stratopass -n "$run; and __stratopass_options file" -l file -rF -d 'Copy a relative file into a temporary directory'
 complete -c stratopass -n "$run; and __stratopass_options stdin" -l stdin -rF -a '(__stratopass_options pipe)' -d 'Binary input file or - for stdin'
 complete -c stratopass -n "$run" -a -- -d 'Pass the program and arguments'
 complete -c stratopass -n '__stratopass_command run submit stats doctor' -l json -d 'Print JSON'

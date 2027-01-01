@@ -264,9 +264,13 @@ exec(source)')py";
             remote += "s'";
             if (j.stdin_body) {
                 initial = *j.stdin_body;
-                remote += stage_stdin;
-                remote += std::to_string(initial.size());
-                remote += j.script.empty() ? " 0" : " 1";
+                // The --file reader checks the entire upload and signals fd 5
+                // itself, so it needs no intermediate spool or interpreter.
+                if (!j.files) {
+                    remote += stage_stdin;
+                    remote += std::to_string(initial.size());
+                    remote += j.script.empty() ? " 0" : " 1";
+                }
             }
             if (!j.script.empty()) {
                 if (!j.script_body) p.input = read_file(j.script, 1024 * 1024);
