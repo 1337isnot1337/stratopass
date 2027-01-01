@@ -84,6 +84,9 @@ printf dispatched
         assert account["state"] == expected_state, account
         assert account["busy"] == (expected_state == "busy"), account
         allowed = expected_state == "ready"
+        available = invoke("accounts", "--ready", calls="Q")
+        full = invoke("accounts", "--brief", calls="Q")
+        assert available == (full if allowed else b""), (expected_state, available, full)
         calls = "" if locked else "QS" if allowed else "Q"
         job = json.loads(invoke(*run, *command, code=0 if allowed else 125, calls=calls))
         expected = ("done", 0) if allowed else ("blocked", None)
@@ -108,6 +111,8 @@ printf dispatched
     default.symlink_to(ssh)
     set_reply(dict(edge=ready, one=ready, two=dict(ready, busy=True)))
     rows = json.loads(invoke("accounts", "--json", calls="Q"))
+    brief = invoke("accounts", "--brief", calls="Q").splitlines(keepends=True)
+    assert invoke("accounts", "--ready", calls="Q") == b"".join(r for r in brief if b"\tready\t" in r)
     assert [rows[key]["state"] for key in ("edge", "one", "two")] == ["ready", "ready", "busy"]
     default.unlink()
     set_reply(dict(edge=dict(ready, age_s=901), one=ready, two=ready))

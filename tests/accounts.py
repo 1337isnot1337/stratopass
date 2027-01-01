@@ -67,6 +67,11 @@ with tempfile.TemporaryDirectory(prefix="stratopass accounts ") as tmp:
         assert blocked["state"] == "blocked" and blocked["exit"] is None, blocked
         env["STRATO_STATE"] = str(state)
 
+    before = registry.read_bytes()
+    for extra in ("--json", "--brief", "--ready", "ci"):
+        assert invoke("accounts", "--ready", extra, code=125) == b""
+        assert registry.read_bytes() == before
+
     # Preserve a hand-written registry byte for byte, including existing policy.
     launcher = root / "launcher"
     launcher.mkdir(mode=0o700)
@@ -151,9 +156,11 @@ with tempfile.TemporaryDirectory(prefix="stratopass accounts ") as tmp:
 
     invoke("accounts", "disable", "builder")
     inventory(builder="disabled", spare="unavailable")
+    assert invoke("accounts", "--ready") == b""
     invoke(*selected, *dry, code=125)
     invoke("accounts", "enable", "builder")
     inventory(builder="ready", spare="unavailable")
+    assert invoke("accounts", "--ready") == b"builder\tssh\tready\tquota unchecked\n"
     plan = json.loads(invoke(*selected, *dry))
     assert (plan["account"], plan["provider"], plan["workspace"], plan["state"]) == (
         "builder", "ssh", "target-host", "planned"), plan

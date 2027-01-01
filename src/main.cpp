@@ -67,7 +67,7 @@ constexpr auto usage = R"(StratoPass 0.3.8  |  Run programs on cloud workspaces 
   stratopass push|pull (-w SSH_ALIAS | --account NAME) SOURCE DEST
   stratopass doctor|stats [--json]
   stratopass list [--limit N] [--json]
-  stratopass accounts [--brief|--json]
+  stratopass accounts [--brief|--ready|--json]
   stratopass accounts add NAME --provider NAME [-w WORKSPACE] [--bin PATH]
                         [--env ID] [--launcher-dir DIR]
   stratopass accounts enable|disable|remove NAME

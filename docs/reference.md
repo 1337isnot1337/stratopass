@@ -110,6 +110,8 @@ The registry defaults to `accounts.json` beside the profile configuration. Set `
 
 ### Optional quota checks
 
+Use `stratopass accounts --ready` to print just the ready rows of `accounts --brief`. No rows means no account is ready. The command keeps quota warnings and never reserves a slot. Dispatch checks the selected account again.
+
 Without an adapter, `accounts --brief` reports local availability and labels quota unchecked. Verify capacity and access separately. A dry run checks configuration offline. A `planned` job skips the quota adapter and reserves no slot. Check `stratopass accounts --brief` before dispatch.
 
 `stratopass accounts quota /absolute/path/to/adapter` enables a trusted executable for the entire registry. Listing accounts and dispatching real jobs run it with the single argument `accounts`. It has five seconds to return a JSON object on stdout. Limit output to 1 MiB. Example response for one alias

@@ -49,6 +49,7 @@ with tempfile.TemporaryDirectory() as tmp:
         (jobs / job).mkdir(parents=True)
     (jobs / "aaaaaaaaaaaaaaaa").touch()
     for shell in shells:
+        check(shell, "accounts --", {"--ready", "--brief", "--json"})
         check(shell, "health --", {"--account", "--since", "--brief", "--json"})
         check(shell, "health --account lab --", {"--since", "--brief", "--json"}, {"--account"})
         for action in ("run", "submit"):

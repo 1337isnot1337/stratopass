@@ -18,7 +18,7 @@ _stratopass() {
     if (( COMP_CWORD == 1 )); then
         words='run submit accounts health prune list stats doctor batch wait status result logs cancel collect push pull help -h --help --version'
     elif [[ $cmd == accounts && COMP_CWORD -eq 2 ]]; then
-        words='--json --brief add remove enable disable quota'
+        words='--json --brief --ready add remove enable disable quota'
     elif [[ $cmd == accounts && ${COMP_WORDS[2]} == quota ]]; then
         if (( COMP_CWORD == 3 )); then
             if [[ $cur == /* || $cur == '~/'* ]]; then

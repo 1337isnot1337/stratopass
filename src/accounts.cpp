@@ -86,7 +86,8 @@ json describe(const Job &job, const json &config, const json &quota,
     return info;
 }
 
-void inventory(const fs::path &path, bool machine, bool brief) {
+void inventory(const fs::path &path, std::string_view format) {
+    const bool machine = format == "--json", ready_only = format == "--ready";
     const auto config = read_accounts(path);
     const auto slots = slot_directory(path);
     const auto quota = snapshot(config);
@@ -97,6 +98,8 @@ void inventory(const fs::path &path, bool machine, bool brief) {
     for (const auto &[name, fields] : config.at("accounts").items()) {
         const auto job = account_job(name, fields);
         auto row = describe(job, config, quota, &path_tools);
+        // A free slot cannot make a disabled, unverified or depleted row ready.
+        if (ready_only && row.at("state") != "ready") continue;
         bool busy = row.at("state") == "busy";
         try {
             // Concurrent inventories must not report each other as running jobs.
@@ -106,6 +109,7 @@ void inventory(const fs::path &path, bool machine, bool brief) {
             row["state"] = "unavailable";
         }
         if (busy && row.at("state") == "ready") row["state"] = "busy";
+        if (ready_only && row.at("state") != "ready") continue;
         row["busy"] = busy;
         if (machine)
             rows[name] = std::move(row);
@@ -120,7 +124,7 @@ void inventory(const fs::path &path, bool machine, bool brief) {
     }
     if (machine)
         std::cout << rows.dump() << '\n';
-    else if (!brief)
+    else if (format.empty())
         std::cout << "Check authorization and capacity before use. No sign-in or VM probe.\n";
 }
 
@@ -259,8 +263,11 @@ std::unique_ptr<AccountSlot> claim_account(const Job &job) {
 
 int accounts(const Args &args) {
     auto path = accounts_path();
-    if (args.empty() || (args.size() == 1 && (args[0] == "--brief" || args[0] == "--json"))) {
-        inventory(path, !args.empty() && args[0] == "--json", !args.empty() && args[0] == "--brief");
+    if (args.empty() || args.front().starts_with('-')) {
+        if (args.size() > 1 || (!args.empty() && args[0] != "--brief" && args[0] != "--json" &&
+                                args[0] != "--ready"))
+            throw Error("expected accounts [--brief|--ready|--json]");
+        inventory(path, args.empty() ? "" : args[0]);
         return 0;
     }
     if (args.size() < 2) throw Error("expected accounts add, enable, disable, remove or quota");

@@ -8,7 +8,8 @@ The detailed and compact exports describe identical capacity. The missing
 adapter control includes the same pins and slot probes with all accounts
 unavailable. The empty registry tests the candidate's adapter skip. Neither
 control represents usable capacity. Pair wall-time differences by generation.
-No network or monitor latency is simulated.
+After timing both builds, check the candidate's --ready output against the
+same compact fixture. No network or monitor latency is simulated.
 """
 import fcntl
 import json
@@ -90,7 +91,7 @@ def expired(*_):
     raise TimeoutError
 
 
-def wave(binary, root, callers, registry, expected, probe):
+def wave(binary, root, callers, registry, expected, probe, option="--brief"):
     env = dict(HOME=str(root), PATH=str(root), TMPDIR=str(root), STRATO_STATE=str(root / "state"),
                STRATO_CONFIG=str(root / "profiles.json"), STRATO_ACCOUNTS=str(root / f"{registry}.json"))
     traces = [root / f"calls{i}" for i in range(callers)]
@@ -106,7 +107,7 @@ def wave(binary, root, callers, registry, expected, probe):
     try:
         # Parallel waves use only 11 rows, comfortably below one pipe buffer.
         for child_env in environments:
-            children.append(subprocess.Popen([binary, "accounts", "--brief"], cwd=root, env=child_env,
+            children.append(subprocess.Popen([binary, "accounts", option], cwd=root, env=child_env,
                                               stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                                               stderr=subprocess.PIPE))
         replies = [child.communicate() for child in children]
@@ -149,6 +150,7 @@ def compare(builds, count, callers):
         rows = setup(root, count)
         unavailable = [f"{name}\tssh\tunavailable\n".encode("ascii") for name in rows]
         results = {(name, mode): [] for name in builds for mode in MODES}
+        results["candidate", "ready"] = []
         for generation in range(SAMPLES + 1):
             locked = f"node{generation % 2:03d}"
             payloads, expected = fixture(rows, generation, locked)
@@ -168,6 +170,11 @@ def compare(builds, count, callers):
                             raise ValueError("concurrent inventory changed a free slot")
                         if generation:
                             results[name, mode].append((*sample, len(reply) if probe else 0))
+                    if mode == "compact":
+                        selected = [line for line in expected if line.split(b"\t")[2] == b"ready"]
+                        sample = wave(builds["candidate"], root, callers, registry, selected, True, "--ready")
+                        if generation:
+                            results["candidate", "ready"].append((*sample, len(reply)))
         # A broken snapshot following valid data must never resurrect a ready alias.
         (root / "reply").write_bytes(b"{")
         for binary in builds.values():
