@@ -10,12 +10,12 @@ import tempfile
 binary = Path(sys.argv[1]).resolve()
 session = "session_01ABCDEFGHIJKLMNOPQRSTUV"
 fake = r'''
-from base64 import b64decode, b64encode
-from hashlib import sha256
-import json, os, subprocess, sys
+import json, os, sys
 from pathlib import Path
 
 def receipt_digest(row):
+    from base64 import b64encode
+    from hashlib import sha256
     payload = "\n".join(str(row[key]) for key in ("job", "exit", "o", "od", "e", "ed"))
     return b64encode(sha256(payload.encode("ascii")).digest()).decode("ascii")
 
@@ -53,6 +53,7 @@ if tool == "claude":
         assert "python3 -I -B stratopass_job.py" in args[-1]
         assert not receipt.exists() and "CLAUDE_CODE_REMOTE" not in os.environ
         assert {p.name for p in Path.cwd().iterdir()} == {".git", "stratopass_job.py"}
+        import subprocess
         data = subprocess.check_output([sys.executable, "-I", "-B", "stratopass_job.py"],
                                        env=dict(os.environ, CLAUDE_CODE_REMOTE="true"), timeout=4)
         row = json.loads(data)
@@ -107,6 +108,8 @@ elif action == ["capture-pane", "-p", "-J"]:
         elif mode == "bad-digest":
             data["h"] = ("B" if data["h"][0] == "A" else "A") + data["h"][1:]
         elif mode == "legacy-receipt":
+            from base64 import b64decode
+            from hashlib import sha256
             old = dict(job=data["job"], exit=data["exit"])
             for key, name in (("o", "stdout"), ("e", "stderr")):
                 old[name] = data[key]
@@ -157,7 +160,7 @@ def check(mode):
             if name == "tmux" and mode == "no-tmux":
                 continue
             tool = tools / name
-            tool.write_text(f"#!{sys.executable} -I\nsession = {session!r}\n" + fake)
+            tool.write_text(f"#!{sys.executable} -IS\nsession = {session!r}\n" + fake)
             tool.chmod(0o700)
         env = dict(HOME=tmp, PATH=str(tools), STRATO_STATE=str(root / "state"))
 

@@ -32,9 +32,15 @@ const char *cli_reason(const std::string &provider, std::string_view state, cons
     if (provider == "gemini" && state == "unknown" &&
         *text == "Gemini terminal input was not confirmed. Check the remote session before retrying")
         return "terminal_input_unconfirmed";
+    // These messages span multiple failure points in older job records.
+    // Neither establishes which step failed or whether a program started.
+    if (provider == "gemini" && state == "unknown" &&
+        *text == "Gemini submission unconfirmed. Check the remote session before retrying")
+        return "submission_unconfirmed";
     if (provider != "codex-agent") return nullptr;
     if (state == "blocked" && *text == "Could not start the Codex CLI") return "cli_launch_failed";
     if (state != "unknown") return nullptr;
+    if (*text == "Codex completion could not be confirmed") return "completion_unconfirmed";
     if (*text == "Codex CLI returned no events") return "cli_no_events";
     if (*text == "Codex CLI returned an invalid event") return "cli_invalid_event";
     if (*text == "Codex CLI stream ended before turn completion") return "cli_incomplete_turn";

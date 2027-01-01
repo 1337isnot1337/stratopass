@@ -407,7 +407,8 @@ with tempfile.TemporaryDirectory() as tmp:
     other = json.loads(health("--json"))
     assert "receipt_unconfirmed" not in other["reason_counts"] and "single final JSON" not in other["hint"]
     assert [row.get("reason") for row in other["recent_failures"]] == [
-        None, None, None, "invalid_metadata", None]
+        None, None, None, "invalid_metadata", "submission_unconfirmed"]
+    assert other["reason_counts"]["submission_unconfirmed"] == 1
 
     messages = [
         ("codex-agent", codex),
@@ -425,7 +426,8 @@ with tempfile.TemporaryDirectory() as tmp:
     raw, text = health("--json"), health()
     receipts = json.loads(raw)
     assert receipts["reason_counts"] == dict(
-        empty["reason_counts"], receipt_unconfirmed=len(messages) + 1, invalid_metadata=1)
+        empty["reason_counts"], receipt_unconfirmed=len(messages) + 1, invalid_metadata=1,
+        submission_unconfirmed=1)
     assert receipts["recent_failures_truncated"] and receipts["overall"]["program_failed"] == 1
     assert "single final JSON receipt" in receipts["hint"]
     assert all(message not in raw + text for _, message in messages)
@@ -455,6 +457,27 @@ with tempfile.TemporaryDirectory() as tmp:
         None, None, None, None, "invalid_metadata", "cli_interrupted", "cli_interrupted"]
     assert health().count("reason=cli_interrupted") == 2
     check_brief(delivery, "--brief")
+
+    # Older clients did not record whether the transport, final answer or
+    # local save failed. Keep exact diagnostics distinct from known causes.
+    env["STRATO_STATE"] = str(Path(tmp) / "legacy")
+    store = Path(env["STRATO_STATE"])
+    health("--json")
+    gemini_old = "Gemini submission unconfirmed" + retry
+    codex_old = "Codex completion could not be confirmed"
+    record(1, "unknown", 1, provider="gemini", message=gemini_old)
+    record(2, "unknown", 2, provider="codex-agent", message=codex_old)
+    record(3, "unknown", 3, provider="gemini", message=codex_old)
+    record(4, "unknown", 4, provider="codex-agent", message=codex_old + " canary")
+    record(5, "failed", 5, provider="gemini", message=gemini_old, exit=125)
+    old = json.loads(health("--json"))
+    assert old["reason_counts"] == dict(empty["reason_counts"], submission_unconfirmed=1,
+                                        completion_unconfirmed=1)
+    assert [row.get("reason") for row in old["recent_failures"]] == [
+        "submission_unconfirmed", "completion_unconfirmed", None, None, None]
+    assert old["overall"]["unknown"] == 4 and old["overall"]["program_failed"] == 1
+    assert "canary" not in health() and "single final JSON" not in old["hint"]
+    check_brief(old, "--brief")
 
     # Contradictory exits never trigger recovery advice, even with exact diagnostics.
     store = Path(tmp) / "inconsistent"
