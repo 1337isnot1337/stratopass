@@ -30,7 +30,7 @@ With named accounts at `cf66ec0`, all three completed Codex probes matched (medi
 
 The [Linux x64 build](https://github.com/1337isnot1337/stratopass/actions/runs/53039289257) at `849bfb3` passed all ten Gemini cases (median 7.59 s) and both additional Codex cases (`argv` and `script`, 49.05 s and 40.98 s). The release changed only test fixtures and documentation after this build. The Codex provider did not report token totals. These samples exercise specific cases and cannot estimate general availability.
 
-With plaintext programs at [`36f5570`](https://github.com/1337isnot1337/stratopass/actions/runs/53041105212), both Codex checks passed again. The argument test took 40.93 s and the shell script took 41.81 s. The launch film shows a separate Gemini run. A C++20 program round-tripped 4,096 integers through hexadecimal text. It wrote `4,096 checks passed` to stdout, wrote nothing to stderr and exited 0. The film shortens the wait.
+With plaintext programs at [`36f5570`](https://github.com/1337isnot1337/stratopass/actions/runs/53041105212), both Codex checks passed again. The argument test took 40.93 s and the shell script took 41.81 s.
 
 The [build tagged v0.3.2](https://github.com/1337isnot1337/stratopass/actions/runs/53046184486) passed four live checks. That version never shipped. Both providers preserved all four literal arguments of a piped script, including the empty string and `$HOME`. The script saw EOF on stdin, wrote the expected bytes to each stream and exited 23. It took 47.77 seconds on Codex and 7.36 seconds on Gemini. Codex also passed the argument test and Gemini passed the binary test. Use `--case stdin-script` to repeat just the piped script.
 
@@ -96,6 +96,22 @@ The [v0.3.9 release check](https://github.com/1337isnot1337/stratopass/actions/r
 | 9 MiB | 22,516 KiB | 6,680 KiB | 95 ms | 133 ms |
 
 The 9 MiB timings cover different outcomes. Both versions rejected a line over 16 MiB. The [benchmark](https://github.com/1337isnot1337/stratopass/blob/v0.3.9/benchmarks/codex_noise.py) reports medians of three trials after a warmup. It samples the CLI’s memory high-water mark before the provider exits, so it misses later peaks. Wall time includes the local stand-in and excludes network and cloud startup.
+
+The [v0.3.10 release check](https://github.com/1337isnot1337/stratopass/actions/runs/53082137752/job/164375944411) repeated the comparison against v0.3.9 with a third input containing escaped quotes and line breaks. Both versions returned the same binary output and exit code 23 in all three cases.
+
+| Synthetic Codex log | v0.3.9 CPU time | v0.3.10 CPU time |
+| --- | ---: | ---: |
+| 6 MiB plain text | 104.7 ms | 78.0 ms |
+| 9 MiB plain text | 122.9 ms | 81.3 ms |
+| 6 MiB escaped build output | 138.7 ms | 115.5 ms |
+
+Each value is the median of three runs after a warmup. CPU time covers StratoPass, the local stand-in for Codex and the test program on Linux x86-64. To reproduce it, run [codex_noise.py](https://github.com/1337isnot1337/stratopass/blob/v0.3.10/benchmarks/codex_noise.py) with the two binaries in version order and append `--streaming`.
+
+### Recovering a result after a disconnect
+
+We closed the Gemini client after a real VM had printed the complete result, before StratoPass could read it. On [`c15c79d`](https://github.com/1337isnot1337/stratopass/commit/c15c79dd90aaebf7135597119d22ed98cdd47056), the job stayed unconfirmed until we imported the saved result. On v0.3.10, StratoPass recovered the last 4,500 bytes of each stream from the original terminal, reported 32 omitted bytes on stdout and 64 on stderr, and returned exit code 23. It opened one client and sent the command once.
+
+This was one forced disconnect per build. The [offline test](https://github.com/1337isnot1337/stratopass/blob/v0.3.10/tests/gemini_disconnect.py) covers both a client exit and the loss of the entire terminal.
 
 ### Account checks and result collection
 
