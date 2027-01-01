@@ -1,6 +1,6 @@
 # StratoPass 0.3.10 agent setup
 
-Preserve files and settings. Never guess hosts, sign in automatically, copy credentials, accept trust prompts or fall back to local compute. Get explicit approval for charges or new Colab runtimes. Use `codex-agent` or `claude` only for requested model calls. Claude requires Git, sign-in and cloud uploads.
+Preserve files and settings. Never guess hosts, sign in automatically, copy credentials or accept trust prompts. Get explicit approval for charges or new Colab runtimes. Use `codex-agent` or `claude` only for requested model calls. Claude requires Git, sign-in and cloud uploads.
 
 ## Install if needed
 
@@ -52,13 +52,15 @@ Without an authorized target, use literal `-w ALIAS` instead of `--account NAME`
 stratopass run --account NAME --timeout 30 --dry-run --json -- printf stratopass-ok
 ```
 
-Check the plan. If authorized, run once without `--dry-run --json`. Require exactly `stratopass-ok`, empty stderr and exit 0.
+Check the plan. If authorized, run once on the remote target without `--dry-run --json`. Require exactly `stratopass-ok`, empty stderr and exit 0. Never substitute a local run for this check.
 
 Report version, result and missing steps. If untested, say “installed, remote access unverified” and why. For Codex SSH, the user can select **Set up SSH** and verify the host key.
 
 After a successful remote check, offer to add the [optional instructions under Set up](https://github.com/1337isnot1337/stratopass#set-up) to the project’s `AGENTS.md` if missing. Show the proposed edit and wait for approval. Preserve existing instructions and stricter compute limits.
 
 ## Requested jobs
+
+Follow the project’s compute policy before dispatch. A `busy` account can mean another job holds the slot. Check VM load separately. Run locally only when authorized.
 
 `--wait-slot SEC` requires `--account`. It waits for the local lock (default 0), separate from `--timeout`.
 
