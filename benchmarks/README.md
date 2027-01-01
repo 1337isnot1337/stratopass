@@ -137,6 +137,19 @@ The [Linux x86-64 check](https://github.com/1337isnot1337/stratopass/actions/run
 
 With `--one-per-account`, the second worker starts on the other account. [The benchmark](https://github.com/1337isnot1337/stratopass/blob/v0.3.18/benchmarks/batch_accounts.py) checks that jobs on each account run in file order and that results come back in the original order. These timings exclude network and provider startup.
 
+### Checking command size before waiting for an account
+
+For a job with 12 [Python modules](https://github.com/1337isnot1337/stratopass/tree/v0.3.25/benchmarks) and a packaging script, `run --dry-run --json` predicted a 44,658-byte command. A two-row batch preview gave the same answer for both rows. We ran the job once on Gemini. The local terminal received exactly 44,658 bytes, and all 12 files in the 35,995-byte ZIP matched the originals.
+
+The [Linux check](https://github.com/1337isnot1337/stratopass/actions/runs/53132217277/job/164533624288) held a local account slot and gave each command one second to acquire it. A 128 KiB binary input exceeded the limit after encoding. In v0.3.27, `--dry-run` and `batch --check` accepted the command, and the live run waited until the slot timed out. In v0.3.28 both previews rejected it and the live run reported the size error before entering the queue.
+
+| Provider | Encoded command | Time to rejection in v0.3.27 | Time to rejection in v0.3.28 |
+| --- | ---: | ---: | ---: |
+| Gemini | 176,242 B | 1,008 ms | 13 ms |
+| Raft | 176,242 B | 1,005 ms | 13 ms |
+
+These timings include the one-second wait where applicable. Neither command reached a provider. Run `python3 -I benchmarks/command_limit.py V0327 CANDIDATE --preview` with the paths to both binaries.
+
 ### Laptop CPU while a large script runs on Gemini
 
 A Gemini VM compiled 30 Python modules from [StratoPass v0.3.25](https://github.com/1337isnot1337/stratopass/tree/v0.3.25), waited 7.5 seconds and returned the SHA-256 digest of the script. The same 221,999-byte script produced a 103,495-byte command in both builds. All six digests matched.
