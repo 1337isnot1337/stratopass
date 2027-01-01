@@ -57,7 +57,55 @@ with tempfile.TemporaryDirectory(prefix="stratopass slot ") as tmp:
 
     def registered(count):
         queue = root / ".slots" / ".wait-edge"
-        until(lambda: len(list(queue.glob("*.wait"))) == count, f"expected {count} waiters")
+        try:
+            until(lambda: len(list(queue.glob("*.wait"))) == count, f"expected {count} waiters")
+        except AssertionError as error:
+            states = [invoke("status", job, "--json")["state"] for job in active]
+            raise AssertionError(str(error), len(list(queue.glob("*.wait"))), states) from error
+
+    def windows_cleanup():
+        import ctypes
+        from ctypes import wintypes as win
+        system = ctypes.WinDLL("kernel32", use_last_error=True)
+        create = system.CreateFileW
+        create.argtypes = (win.LPCWSTR, win.DWORD, win.DWORD, win.LPVOID, win.DWORD, win.DWORD, win.HANDLE)
+        create.restype = win.HANDLE
+        close = system.CloseHandle
+        close.argtypes = (win.HANDLE,)
+        close.restype = win.BOOL
+
+        # A terminated worker cannot run a destructor. Its marker must still
+        # disappear without needing a later job or an inventory scan.
+        owner = submit("hold")
+        until(lambda: calls.read_bytes().endswith(b"H"), "Windows owner did not start")
+        with subprocess.Popen([cli, "run", "--account", "edge", "--wait-slot", "30", "--", "lost"],
+                              cwd=root, env=env, stdin=subprocess.DEVNULL,
+                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) as child:
+            try:
+                registered(1)
+            finally:
+                child.kill()
+                child.wait(timeout=5)
+        registered(0)
+
+        # Keep a predecessor open across DeleteFile. An observer opening it
+        # during this interval may see ERROR_ACCESS_DENIED until CloseHandle.
+        path = root / ".slots" / ".wait-edge" / ("a" * 64 + ".wait")
+        handle = create(str(path), 0x80000000, 4, None, 1, 0, None)  # READ, SHARE_DELETE, CREATE_NEW
+        if handle == win.HANDLE(-1).value:
+            raise ctypes.WinError(ctypes.get_last_error())
+        try:
+            next_job = submit("next", "--wait-slot", "30")
+            registered(2)
+            path.unlink()
+            blocked("edge", "--wait-slot", "1")
+            assert invoke("status", next_job, "--json")["state"] == "queued"
+        finally:
+            close(handle)
+        cancel(owner)
+        wait(owner, 125)
+        assert wait(next_job, 0)["state"] == "done"
+        registered(0)
 
     for action in ("run", "submit"):
         invoke(action, "--provider", "local", "--dry-run", "--wait-slot", "1", "--", "probe", code=125)
@@ -141,6 +189,9 @@ with tempfile.TemporaryDirectory(prefix="stratopass slot ") as tmp:
         assert calls.read_bytes() == b"HNNHNX"
         registered(0)
         assert invoke("accounts", "--json")["edge"]["busy"] is False
+        if os.name == "nt":
+            windows_cleanup()
+            assert calls.read_bytes() == b"HNNHNXHN"
     finally:
         for job in reversed(active):
             invoke("cancel", job, code=None)

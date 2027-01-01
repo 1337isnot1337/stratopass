@@ -136,6 +136,8 @@ jobs:
           cmake --build build --config Release --parallel 2
       - name: Test
         run: ctest --test-dir build -C Release --output-on-failure --no-tests=error
+      - name: Repeat Windows account handoffs
+        run: ctest --test-dir build -C Release -R '^cli_slot_wait$' --repeat until-fail:3 --output-on-failure --no-tests=error
       - name: Package and verify
         run: |
           cmake --install build --config Release --prefix stage

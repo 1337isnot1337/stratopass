@@ -1,5 +1,6 @@
 #include "accounts.hpp"
 #include "directories.hpp"
+#include "slot_ticket.hpp"
 #include <algorithm>
 #include <chrono>
 #include <iostream>
@@ -36,19 +37,12 @@ fs::path slot_path(const fs::path &root, const std::string &name) {
 // present, so a later arrival cannot win a race between two lock probes.
 // No timestamps, persistent counters or scans of the job store are needed.
 class SlotQueue {
-    fs::path dir, marker;
-    std::optional<Lock> ticket;
+    fs::path dir;
+    std::optional<SlotTicket> ticket;
     std::vector<fs::path> ahead;
 
   public:
     SlotQueue(const fs::path &slots, const std::string &name) : dir(slots / (".wait-" + name)) {}
-    ~SlotQueue() {
-        if (ticket && ticket->held) {
-            ticket.reset(); // Windows requires closing the handle before removal.
-            std::error_code ec;
-            fs::remove(marker, ec);
-        }
-    }
 
     // With no ID, just check for earlier waiters (inventory and immediate jobs).
     bool ready(const std::string &id = {}) {
@@ -69,26 +63,13 @@ class SlotQueue {
                     ahead.push_back(entry.path());
             }
             if (!id.empty()) {
-                marker = dir / (sha256(id) + ".wait");
+                const auto marker = dir / (sha256(id) + ".wait");
                 if (fs::exists(fs::symlink_status(marker))) throw Error("duplicate account waiter");
                 ticket.emplace(marker);
-                if (!ticket->held) throw Error("cannot register account waiter");
             }
         }
-        // A crash releases the OS lock even if the empty marker survives.
-        // Concurrent readers can check and retire the same abandoned marker.
         while (!ahead.empty()) {
-            const auto &other = ahead.back();
-            const auto status = fs::symlink_status(other);
-            if (fs::exists(status)) {
-                if (!fs::is_regular_file(status)) throw Error("unsafe account waiter");
-                {
-                    Lock probe(other, LockMode::inventory);
-                    if (!probe.held) return false;
-                }
-                std::error_code ec;
-                if (fs::file_size(other, ec) == 0) fs::remove(other, ec);
-            }
+            if (SlotTicket::live(ahead.back())) return false;
             ahead.pop_back();
         }
         return true;
