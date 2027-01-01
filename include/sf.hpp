@@ -173,7 +173,7 @@ struct ReportOptions {
 
     std::uint64_t now;
     unsigned seconds = 0;
-    bool machine = false, brief = false;
+    bool machine = false, brief = false, by_account = false;
 
 private:
     std::string_view account, provider;

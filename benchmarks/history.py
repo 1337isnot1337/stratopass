@@ -15,7 +15,8 @@ The --remote fixture is offline and requires a 2 MiB drop in each format.
 Use --filter with v0.3.21 for ten unconfirmed jobs on one of ten accounts.
 Add --provider instead with v0.3.28 for ten unconfirmed Codex agent jobs
 across four accounts. Both baselines have the exact cutoff in advance.
-External filtering is untimed.
+External filtering is untimed. Use --accounts with v0.3.29 or v0.3.30
+to compare per-account stats with one grouped query over the same jobs.
 """
 
 import argparse
@@ -23,6 +24,7 @@ import json
 import os
 from pathlib import Path
 from statistics import median
+import subprocess
 import tempfile
 import time
 
@@ -105,19 +107,19 @@ def measure(args, env, expected):
         after, _ = rchar()
         reads = None if before is None or after is None else after - before - overhead
         if status or err.seek(0, os.SEEK_END):
-            raise HistoryError(f"list failed or wrote stderr (exit {os.waitstatus_to_exitcode(status)})")
+            raise HistoryError(f"{args[1]} failed or wrote stderr (exit {os.waitstatus_to_exitcode(status)})")
         out.seek(0)
         output = out.read()
         if output != expected:
             format_name = "JSON" if "--json" in args else "text"
-            raise HistoryError(f"list output differs from the expected newest-first {format_name}")
+            raise HistoryError(f"{args[1]} output differs from the expected {format_name}")
         return wall_ms, (usage.ru_utime + usage.ru_stime) * 1000, int(metrics.read_text()), len(output), reads
 
 
 def summarize(samples, include_median_peak=False):
     wall, cpu, rss, sizes, reads = zip(*samples)
     if len(set(sizes)) != 1:
-        raise HistoryError("list output size varied across identical requests")
+        raise HistoryError("output size varied across identical requests")
     result = dict(median_wall_ms=round(median(wall), 3),
                   median_cli_and_launcher_cpu_ms=round(median(cpu), 3),
                   peak_rss_kib=max(rss), output_bytes=sizes[0],
@@ -125,6 +127,46 @@ def summarize(samples, include_median_peak=False):
     if include_median_peak:
         result["median_peak_rss_kib"] = median(rss)
     return result
+
+
+def compare_accounts(baseline, candidate):
+    # Give the older CLI all the aliases up front. Its per-account scans
+    # also produce the reference measurements for checking the grouped output.
+    with tempfile.TemporaryDirectory() as tmp:
+        env = {"HOME": tmp, "STRATO_STATE": tmp, "PATH": os.defpath}
+        rows = seed(Path(tmp), remote=True, filtered=True, by_provider=True)
+        names = sorted({row["account"] for row in rows})
+        reference = {}
+        separate = []
+        for name in names:
+            cmd = [baseline, "stats", "--account", name, "--json"]
+            data = subprocess.check_output(cmd, env=env, stdin=subprocess.DEVNULL, stderr=subprocess.PIPE)
+            separate.append((cmd, data))
+            reference[name] = json.loads(data)["overall"]
+        if len(names) != 13 or sum(row["jobs"] for row in reference.values()) != JOBS:
+            raise HistoryError("unexpected account fixture")
+        total = subprocess.check_output([baseline, "stats", "--json"], env=env,
+                                        stdin=subprocess.DEVNULL, stderr=subprocess.PIPE)
+        expected = listing(dict(accounts=reference, overall=json.loads(total)["overall"]))
+        grouped = [([candidate, "stats", "--by-account", "--json"], expected)]
+        cases = [("separate", separate), ("grouped", grouped)]
+        samples = {key: [] for key, _ in cases}
+        for trial in range(SAMPLES + 1):
+            for key, requests in cases if trial % 2 == 0 else reversed(cases):
+                results = [measure(cmd, env, expected) for cmd, expected in requests]
+                wall, cpu, rss, output, reads = zip(*results)
+                if trial:
+                    samples[key].append((sum(wall), sum(cpu), max(rss), sum(output),
+                                         sum(reads) if None not in reads else None))
+    report = {name: summarize(trials, True) for name, trials in samples.items()}
+    before, after = report["separate"], report["grouped"]
+    cpu = "median_cli_and_launcher_cpu_ms"
+    reads = "median_cli_and_launcher_rchar_bytes"
+    passed = before[cpu] > 5 * after[cpu] > 0
+    if before[reads] is not None and after[reads] is not None:
+        passed = passed and before[reads] > 8 * after[reads] > 0
+    report.update(jobs=JOBS, accounts=len(names), samples=SAMPLES, passed=passed)
+    return report
 
 
 def compare_filter(baseline, candidate, by_provider=False):
@@ -225,7 +267,7 @@ def compare(baseline, candidate, large=False, remote=False, filtered=False, by_p
 class BenchmarkParser(argparse.ArgumentParser):
     def error(self, message):
         # argparse normally echoes unexpected arguments, including private paths.
-        self.exit(2, "Expected history.py BASELINE CANDIDATE [--large | --remote | --filter | --provider]\n")
+        self.exit(2, "Expected history.py BASELINE CANDIDATE [--large | --remote | --filter | --provider | --accounts]\n")
 
 
 if __name__ == "__main__":
@@ -237,10 +279,15 @@ if __name__ == "__main__":
     modes.add_argument("--remote", action="store_true", help="use offline records with account and timing fields")
     modes.add_argument("--filter", action="store_true", help="find recent jobs by account and state")
     modes.add_argument("--provider", action="store_true", help="find jobs from one provider across accounts")
+    modes.add_argument("--accounts", action="store_true", help="compare separate and grouped account stats")
     args = parser.parse_args()
     try:
-        report = compare(str(args.baseline.resolve(strict=True)), str(args.candidate.resolve(strict=True)),
-                         large=args.large, remote=args.remote, filtered=args.filter, by_provider=args.provider)
+        paths = [str(path.resolve(strict=True)) for path in (args.baseline, args.candidate)]
+        if args.accounts:
+            report = compare_accounts(*paths)
+        else:
+            report = compare(*paths, large=args.large, remote=args.remote,
+                             filtered=args.filter, by_provider=args.provider)
         print(json.dumps(report, separators=(",", ":")))
     except KeyboardInterrupt:
         raise SystemExit(130) from None

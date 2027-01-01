@@ -1,4 +1,5 @@
 #include "metrics.hpp"
+#include "outcome.hpp"
 
 namespace sf {
 namespace {
@@ -69,19 +70,25 @@ struct Summary {
 
 int stats(ScanMatchingJobs scan, const Args& args) {
     const ReportOptions options(args, ReportOptions::View::stats);
-    Summary overall;
-    std::map<std::string, Summary> providers;
+    Summary overall, unassigned;
+    std::map<std::string, Summary> groups;
     scan(options, [&](const json& job) {
         overall.add(job);
-        providers[label(field(job, "provider"))].add(job);
+        const auto name = options.by_account ? account_name(field(job, "account"))
+                                             : label(field(job, "provider"));
+        if (name.empty()) unassigned.add(job);
+        else groups[name].add(job);
     });
     if (options.machine) {
-        json report = {{"overall", overall.report()}, {"providers", json::object()}};
-        for (const auto& [name, summary] : providers)
-            report["providers"][name] = summary.report();
+        const char* key = options.by_account ? "accounts" : "providers";
+        json report = {{"overall", overall.report()}, {key, json::object()}};
+        for (const auto& [name, summary] : groups) report[key][name] = summary.report();
+        if (unassigned.jobs) report["unassigned"] = unassigned.report();
         std::puts(report.dump().c_str());
     } else {
-        for (const auto& [name, summary] : providers) summary.print(name);
+        for (const auto& [name, summary] : groups)
+            summary.print(options.by_account ? "account " + name : name);
+        if (unassigned.jobs) unassigned.print("unassigned");
         overall.print("overall");
     }
     return 0;

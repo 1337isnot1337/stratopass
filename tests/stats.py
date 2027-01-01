@@ -23,6 +23,8 @@ with tempfile.TemporaryDirectory() as tmp:
     assert empty["overall"]["jobs"] == 0 and empty["providers"] == {}, empty
     assert empty["overall"]["wall_ms"]["mean"] is None, empty
 
+    assert json.loads(cli("stats", "--by-account", "--json")) == {"overall": empty["overall"], "accounts": {}}
+
     cli("run", "--provider", "local", "--", sys.executable, "-I", "-c", "pass")
     cli("run", "--provider", "local", "--", sys.executable, "-I", "-c", "raise SystemExit(1)", expected=1)
     report = json.loads(cli("stats", "--json"))
@@ -142,6 +144,40 @@ with tempfile.TemporaryDirectory() as tmp:
     lines = cli("stats", *flags).splitlines()
     assert len(lines) == 2 and lines[0].startswith("codex-agent jobs=2 ") and lines[1].startswith("overall jobs=2 ")
 
+    # One pass should give the same totals as separate lookups, including
+    # accounts that have been repointed since their earlier jobs ran.
+    for extra in ((), ("--provider", "codex-agent")):
+        base = ("--since", "3600", *extra)
+        report = json.loads(cli("stats", "--by-account", *base, "--json"))
+        assert report["overall"] == json.loads(cli("stats", *base, "--json"))["overall"]
+        assert set(report) == {"overall", "accounts"}
+        assert sorted(report["accounts"]) == ["elsewhere", "lab"]
+        for name, summary in report["accounts"].items():
+            assert summary == json.loads(cli("stats", *base, "--account", name, "--json"))["overall"]
+    assert report["accounts"]["lab"] == recent
+    single = json.loads(cli("stats", *flags, "--by-account", "--json"))
+    assert single == {"overall": recent, "accounts": {"lab": recent}}
+    assert not cli("stats", "--by-account", "--by-account", expected=125)
+    assert not cli("health", "--by-account", expected=125)
+
+    # Preserve jobs outside named accounts without creating an alias for
+    # malformed data or colliding with a real account named "unassigned".
+    record("ssh", "unassigned", 10000)
+    record("ssh", "overall", 10000)
+    record("ssh", "bad\nname", 10000)
+    record("ssh", 7, 10000)
+    no_alias = record("ssh", None, 10000) / "meta.json"
+    job = json.loads(no_alias.read_text())
+    del job["account"]
+    no_alias.write_text(json.dumps(job))
+    ssh = ("stats", "--by-account", "--provider", "ssh", "--since", "3600")
+    groups = json.loads(cli(*ssh, "--json"))
+    assert sorted(groups["accounts"]) == ["overall", "unassigned"]
+    assert groups["overall"]["jobs"] == 5 and groups["unassigned"]["jobs"] == 3
+    assert groups["accounts"]["unassigned"]["jobs"] == 1
+    assert [line.split(" jobs=")[0] for line in cli(*ssh).splitlines()] == [
+        "account overall", "account unassigned", "unassigned", "overall"]
+
     # An expired or unrelated abandoned job must not be recovered during a filtered scan.
     for provider, account, age in (("ssh", "lab", 15000), ("codex-agent", "lab", 7200000),
                                    ("codex-agent", "elsewhere", 10000)):
@@ -150,4 +186,5 @@ with tempfile.TemporaryDirectory() as tmp:
         row.update(state="running", exit=None)
         path.write_text(json.dumps(row))
         assert json.loads(cli("stats", *flags, "--json")) == selected
+        assert json.loads(cli("stats", "--by-account", *flags, "--json")) == single
         assert json.loads(path.read_text()) == row

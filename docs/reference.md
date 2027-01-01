@@ -148,6 +148,7 @@ job=$(stratopass submit -w my-codex --timeout 600 -- make test)
 stratopass status "$job" --json
 stratopass wait "$job"
 stratopass stats --json
+stratopass stats --by-account --since 3600 --json
 ```
 
 To keep build logs out of your agent’s context, use `stratopass run --account build --brief -- make test`. It waits for the job and prints the job ID, state and exit code on one line. The exit code and log capture work as usual. To inspect a failure, use `stratopass result JOB_ID --tail 4096`.
@@ -210,6 +211,8 @@ When agy reports an idle session, its title command sends a single byte to Strat
 Use `stratopass health --account build --since 3600 --brief` for one alias’s totals. Omit `--brief` for its recent failures and hints. The filter matches the exact recorded alias, even after removal or reuse. No matches yield zero jobs. The scan reads local metadata without consulting the registry or running quota checks. It only recovers abandoned jobs and cleans up staged inputs within the selected account and time window.
 
 Use `--provider` with `health`, `stats` or `list` to check one provider across accounts. For Codex Cloud, `codex-agent` selects agent jobs and `codex` selects direct SSH jobs. Combine `--provider` and `--account` to match both names as recorded when each job ran.
+
+To compare accounts in one pass, use `stratopass stats --by-account --since 3600 --json`. Add `--provider codex-agent` for Codex agent jobs. The report groups jobs by the account name saved at submission. `accounts` replaces `providers`. Jobs without a valid account name appear under `unassigned`. The `overall` totals include both groups.
 
 To see how long jobs on one account took over the past hour, run `stratopass stats --account build --since 3600 --json`. Compare `start_delay_ms` (from job creation to the start of the provider call) with `wall_ms` (from that point to completion). The first includes queue time and the second includes provider startup. Without `--since`, `stats` covers all saved jobs. Both reports select jobs by creation time.
 

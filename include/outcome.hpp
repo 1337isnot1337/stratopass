@@ -14,6 +14,17 @@ inline bool known_provider(std::string_view name) {
     return name == "codex" || name == "ssh" || name == "local" || receipt_provider(name);
 }
 
+// Keep invalid or missing names out of account groups in health and stats.
+inline std::string account_name(const json &value) {
+    if (!value.is_string()) return {};
+    const auto &name = value.get_ref<const std::string &>();
+    constexpr auto allowed = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_.-";
+    if (name.empty() || name.size() > 64 || name.find_first_of("_.-") == 0 ||
+        name.find_first_not_of(allowed) != name.npos)
+        return {};
+    return name;
+}
+
 // Only match saved names. An account may have changed providers since the run.
 inline bool matches_target(const json &job, std::string_view account, std::string_view provider) {
     const auto matches = [&](const char *key, std::string_view name) {
