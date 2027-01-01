@@ -45,7 +45,8 @@ class Terminal {
         p.input = input;
         auto r = execute(p);
         if (r.code != 0 || r.timed_out || r.cancelled || r.truncated || r.launch_failed) {
-            if (!args.empty() && args.front() == "capture-pane") throw CaptureError(r);
+            if (!args.empty() && (args.front() == "capture-pane" || args.front() == "display-message"))
+                throw CaptureError(r);
             throw std::runtime_error("Private terminal unavailable. Check tmux and provider sign-in");
         }
         return r;
@@ -57,6 +58,10 @@ class Terminal {
     }
     Capture capture() const { return run({"capture-pane", "-p", "-J"}); }
     std::string screen() const { return capture().out; }
+    bool socket_missing() const {
+        std::error_code ec;
+        return fs::symlink_status(temp / "socket", ec).type() == fs::file_type::not_found;
+    }
     const fs::path &directory() const { return base.cwd; }
 };
 } // namespace sf

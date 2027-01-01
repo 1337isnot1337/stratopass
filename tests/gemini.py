@@ -24,13 +24,19 @@ if Path(__file__).name == "agy":
     sys.exit()
 
 assert args[:4] == ["-u", "-f", "/dev/null", "-S"]
+socket_path = Path(args[4])
 args = args[5:]
 trace = root / "trace"
 calls = [json.loads(line) for line in trace.read_text().splitlines()]
 with trace.open("a") as f:
     print(json.dumps(args), file=f)
 
+starts = sum(c[0] == "new-session" for c in calls)
 if args[0] == "new-session":
+    if starts:
+        assert starts == 1 and mode.startswith("reopen-") and args == calls[0]
+        assert ["send-keys", "Enter"] in calls
+        (root / "reopened").touch()
     import shlex, subprocess
     settings = json.loads(args[args.index("--settings") + 1])
     assert settings["title"]["enabled"] and settings["title"]["type"] == "command"
@@ -65,6 +71,23 @@ elif args[:3] == ["capture-pane", "-p", "-J"]:
     # Scripted history may remain visible after Enter, before the receipt appears.
     if index >= len(screens) and (root / "receipt").exists():
         text = (root / "receipt").read_text()
+        if mode.startswith("reopen-") or mode == "read-present":
+            if starts == 1 or mode == "reopen-twice":
+                if mode == "read-present":
+                    socket_path.touch()
+                print("private-terminal-canary", file=sys.stderr)
+                sys.exit(1)
+            if mode == "reopen-loading" and index == len(screens) + 1:
+                print("Loading conversation")
+                sys.exit()
+            print("remote workspace")
+            if mode == "reopen-trust":
+                print("Do you trust this folder?")
+            if mode == "reopen-conflict":
+                print(text)
+            if mode != "reopen-missing":
+                print(text)
+            sys.exit()
         if mode.startswith("read-") and (index == len(screens) or mode == "read-lost"):
             if mode == "read-partial":
                 print(text, end="")
@@ -155,6 +178,16 @@ elif args == ["display-message", "-p", "#{pane_title}"]:
         title = title.replace(fresh_id, fresh_id[:-1] + "2")
     enter = ["send-keys", "Enter"]
     if enter in calls:
+        if starts == 1 and (mode.startswith("reopen-") or mode == "read-present"):
+            print("private-terminal-canary", file=sys.stderr)
+            sys.exit(1)
+        if mode == "reopen-starting" and not (root / "warming").exists():
+            (root / "warming").touch()
+            title = "loading"
+        if mode == "reopen-switched":
+            title = title[:-1] + "2"
+        if mode == "reopen-redraw" and (root / "checked").exists():
+            title = title[:-1] + "2"
         if mode in ("precondition-wrong-id", "read-switched") or (
                 mode == "read-redraw" and sum(c[0] == "capture-pane" for c in calls) > 4):
             title = title[:-1] + "2"
@@ -162,6 +195,8 @@ elif args == ["display-message", "-p", "#{pane_title}"]:
             title = title.replace(" idle ", " busy ")
         if mode == "scrollback-switched" and any(c[0] == "capture-pane" and "-S" in c for c in calls):
             title = title[:-1] + "2"
+    if mode == "reopen-redraw" and starts == 2:
+        (root / "checked").touch()
     print("agy idle · remote" if mode == "local" else title)
 elif args == ["load-buffer", "-"]:
     data = sys.stdin.buffer.read()
@@ -230,6 +265,7 @@ def check(mode, screens, actions, code=None, workspace=conversation, *, redraw=F
         script_input = None
         command = ["--", "argv probe", *args]
         scrollback = mode.startswith("scrollback")
+        reopened = mode.startswith("reopen-")
         if scrollback:
             command = ["--tail", str(256 * 1024), *command, "large-output"]
         elif mode == "small-script":
@@ -290,7 +326,16 @@ def check(mode, screens, actions, code=None, workspace=conversation, *, redraw=F
             else:
                 assert launch[3:] == ["--remote-agent", "--resume", conversation], launch
             writes = [c for c in calls[1:] if c[0] not in ("capture-pane", "display-message")]
-            assert writes == [*actions, ["kill-server"]], (mode, calls)
+            assert job.get("terminal_reopened") is (True if reopened else None), job
+            if reopened:
+                # The recovery client is read-only. Even a second disconnect
+                # cannot submit the job again or start a third client.
+                assert (root / "reopened").exists()
+                assert writes == [*actions, calls[0], ["kill-server"]], (mode, calls)
+                assert (root / "runs").read_bytes() == b"ran\n"
+                assert b"private-terminal-canary" not in result.stderr + listing.stdout
+            else:
+                assert writes == [*actions, ["kill-server"]], (mode, calls)
             if scrollback:
                 assert job["remote_id"] == conversation, job
                 histories = [i for i, c in enumerate(calls) if c[0] == "capture-pane" and "-S" in c]
@@ -326,19 +371,22 @@ def check(mode, screens, actions, code=None, workspace=conversation, *, redraw=F
         if code is None:
             expected = "unknown" if submit[-1] in actions else "blocked"
             assert result.returncode != 0 and job["state"] == expected, (mode, job, result)
-            if scrollback or mode.startswith("read-") or mode in ("damaged", "tampered", "visible-conflict"):
+            if reopened or scrollback or mode.startswith("read-") or mode in ("damaged", "tampered", "visible-conflict"):
                 assert captures > len(screens) and (root / "runs").read_bytes() == b"ran\n", calls
                 assert not result.stdout
                 assert not list(state.rglob("stderr")) and not list(state.rglob("receipt.json"))
             else:
                 assert not (root / "runs").exists()
             assert not list(state.rglob("stdout"))
-            if mode.startswith("read-") or mode in ("visible-conflict", "scrollback-switched"):
+            if reopened or mode.startswith("read-") or mode in ("visible-conflict", "scrollback-switched"):
                 cause = "terminal_capture_failed"
-                if mode in ("read-switched", "read-busy", "read-redraw", "scrollback-switched"):
+                if mode in ("read-switched", "read-busy", "read-redraw", "scrollback-switched",
+                            "reopen-switched", "reopen-redraw"):
                     cause = "session_unverified"
-                elif mode == "visible-conflict":
+                elif mode in ("visible-conflict", "reopen-conflict"):
                     cause = "receipt_conflict"
+                elif mode in ("reopen-missing", "reopen-trust"):
+                    cause = "receipt_unconfirmed"
                 if mode.startswith("read-"):
                     assert captures == len(screens) + (2 if mode in ("read-lost", "read-redraw") else 1), calls
                 report = subprocess.check_output([cli, "health", "--json"], cwd=root, env=env, timeout=5)
@@ -424,7 +472,13 @@ check("not-bash", [remote, bash, "❯ [Pasted text #1 $N chars]"], paste)
 check("disconnect", [remote, bash, collapsed], submit)
 # Only an empty read may be retried, once, while the original session is still idle.
 check("read-recovered", [remote, bash, collapsed], submit, 0)
-for lost in ("read-lost", "read-partial", "read-error", "read-switched", "read-busy", "read-redraw"):
+for lost in ("read-present", "read-lost", "read-partial", "read-error", "read-switched", "read-busy", "read-redraw"):
+    check(lost, [remote, bash, collapsed], submit)
+check("reopen-loading", [remote, bash, collapsed], submit, 0)
+check("reopen-starting", [remote, bash, collapsed], submit, 0)
+check("reopen-exit", [remote, bash, collapsed], submit, 17)
+for lost in ("reopen-missing", "reopen-switched", "reopen-redraw", "reopen-trust",
+             "reopen-twice", "reopen-conflict"):
     check(lost, [remote, bash, collapsed], submit)
 check("damaged", [remote, bash, collapsed], submit)
 check("tampered", [remote, bash, collapsed], submit)

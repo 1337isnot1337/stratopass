@@ -286,6 +286,38 @@ std::optional<std::string> recover_receipt(const Terminal &terminal, const std::
     if (receipt) receipts.observed = std::move(*receipt);
     return std::nullopt;
 }
+
+// A lost tmux server can take the last visible frame with it. Open only the
+// original UUID and inspect its visible reply. Never paste, press Enter,
+// expand history or start a new conversation during this recovery.
+std::optional<std::string> reopen_receipt(const Terminal &terminal, const Args &launch,
+                                          const Job &job, const Save &save, const std::string &id,
+                                          GeminiReceipts &receipts, Clock::time_point deadline) {
+    const auto until = std::min(deadline, Clock::now() + 10s);
+    auto stopped = [&] { return Clock::now() >= until || fs::exists(job.dir / "cancel"); };
+    if (stopped() || launcher(job) != terminal.directory()) return std::nullopt;
+    terminal.call(launch);
+    save({{"terminal_reopened", true}});
+    auto delay = 100ms;
+    while (!stopped()) {
+        const auto before = idle_conversation(terminal);
+        // The terminal can render before agy installs its title callback.
+        if (!before.id.empty()) {
+            if (before.id != id) throw SessionChanged{};
+            const auto screen = terminal.screen();
+            bool compact = false;
+            if (ready(screen, terminal.directory(), false, {}, compact)) {
+                if (idle_conversation(terminal).id != id) throw SessionChanged{};
+                if (stopped()) return std::nullopt;
+                // Scan the whole pane, including earlier claims for this job.
+                return receipts.read(unwrap(screen));
+            }
+        }
+        std::this_thread::sleep_until(std::min(until, Clock::now() + delay));
+        delay = std::min(2 * delay, 500ms);
+    }
+    return std::nullopt;
+}
 } // namespace
 
 Outcome run_gemini(const Job &job, const Save &save) {
@@ -422,7 +454,19 @@ Outcome run_gemini(const Job &job, const Save &save) {
                 // discard partial output, or accept data from a new session.
                 if (reread || !error.empty_read || cancelled() || Clock::now() >= until) throw;
                 reread = true;
-                if (idle_conversation(terminal).id != id) throw SessionChanged{};
+                try {
+                    if (idle_conversation(terminal).id != id) throw SessionChanged{};
+                } catch (const Terminal::CaptureError &title) {
+                    // Two empty reads alone do not prove the server exited.
+                    // Never reopen an unbound launch or replace partial evidence.
+                    if (fresh || !title.empty_read || !terminal.socket_missing() || partial ||
+                        rejected || can_expand || expanded || clipped || !receipts.observed.empty())
+                        throw;
+                    auto packet = reopen_receipt(terminal, launch, job, save, id, receipts, until);
+                    if (!packet) break;
+                    unconfirmed = "Could not verify or save Gemini receipt";
+                    return import_receipt(job, *packet);
+                }
                 screen = terminal.screen();
                 if (idle_conversation(terminal).id != id) throw SessionChanged{};
             }

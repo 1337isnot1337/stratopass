@@ -1,0 +1,78 @@
+"""Close an actual private tmux server between execution and receipt collection."""
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+
+if not sys.platform.startswith("linux") or not shutil.which("tmux"):
+    sys.exit(0)
+
+cli = Path(sys.argv[1]).resolve()
+conversation = "cb0b1d58-5a20-495c-a000-b80bce178068"
+driver = r'''
+import os, select, shlex, subprocess, sys, tty
+from pathlib import Path
+
+root = Path(__file__).parent
+if sys.argv[1:] == ["--version"]:
+    print("1.6.7")
+    sys.exit()
+assert sys.argv[-3:] == ["--remote-agent", "--resume", conversation]
+tty.setraw(0)
+with (root / "clients").open("a") as log:
+    print(conversation, file=log)
+
+def draw(body):
+    title = "\033]2;stratopass idle " + conversation + "\007"
+    sys.stdout.write(title + "\033[2J\033[H" + body)
+    sys.stdout.flush()
+
+receipt = root / "receipt"
+if receipt.exists():
+    # The same conversation still shows the original command's completed result.
+    draw(receipt.read_text().strip() + "\r\nremote workspace")
+    if select.select([0], [], [], 8)[0] and os.read(0, 1):
+        (root / "unexpected_key").touch()
+    sys.exit()
+
+draw("Ready\r\nremote workspace")
+assert os.read(0, 1) == b"!"
+draw("activated bash mode")
+payload = bytearray()
+while True:
+    chunk = os.read(0, 65536)
+    assert chunk
+    if chunk == b"\r":
+        break
+    payload.extend(chunk)
+    draw(f"! [Pasted text #1 {len(payload)} chars]\r\nactivated bash mode")
+args = shlex.split(payload.decode("ascii"))
+assert len(args) == 4 and args[:3] == ["python3", "-I", "-c"]
+receipt.write_bytes(subprocess.check_output(args, stdin=subprocess.DEVNULL, timeout=5))
+# Exit while the pane still shows the paste. No result was displayed.
+'''
+
+with tempfile.TemporaryDirectory() as tmp:
+    root = Path(tmp)
+    agy = root / "agy"
+    agy.write_text(f"#!{sys.executable} -IS\nconversation={conversation!r}\n" + driver)
+    agy.chmod(0o700)
+    env = dict(PATH=tmp + os.pathsep + os.environ["PATH"], HOME=tmp,
+               STRATO_STATE=str(root / "state"), LANG="C.UTF-8")
+    program = ("from pathlib import Path; import sys; "
+               "Path.home().joinpath('runs').open('ab').write(b'x'); "
+               "sys.stdout.buffer.write(b'payload\\0'); "
+               "sys.stderr.write('diagnostic'); sys.exit(23)")
+    result = subprocess.run([cli, "run", "--provider", "gemini", "-w", conversation,
+                             "--", sys.executable, "-I", "-c", program],
+                            stdin=subprocess.DEVNULL, cwd=tmp, env=env, capture_output=True, timeout=30)
+    job, = json.loads(subprocess.check_output([cli, "list", "--json"], cwd=tmp, env=env, timeout=5))
+    assert (root / "runs").read_bytes() == b"x" and not (root / "unexpected_key").exists()
+    assert (result.returncode, result.stdout, result.stderr) == (23, b"payload\0", b"diagnostic"), (
+        result.returncode, result.stdout, result.stderr, job.get("message"))
+    assert (root / "clients").read_text().splitlines() == [conversation, conversation]
+    assert job.get("terminal_reopened") is True
+    assert job["state"] == "failed" and job["exit"] == 23 and job["remote_id"] == conversation
