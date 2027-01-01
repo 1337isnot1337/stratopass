@@ -1,6 +1,7 @@
 #include "sf.hpp"
 #include "directories.hpp"
 #include "accounts.hpp"
+#include "completions.hpp"
 #include "outcome.hpp"
 #include <algorithm>
 #include <array>
@@ -67,6 +68,7 @@ constexpr auto usage = R"(StratoPass 0.3.19  |  Run programs on cloud workspaces
   stratopass collect ID FILE [--json]     use - for standard input
   stratopass push|pull (-w SSH_ALIAS | --account NAME) SOURCE DEST
   stratopass doctor|stats [--json]
+  stratopass completion bash|fish        print the shell completion script
   stratopass list [--limit N] [--json]
   stratopass accounts [--brief|--ready|--json]
   stratopass accounts add NAME --provider NAME [-w WORKSPACE] [--bin PATH]
@@ -1111,6 +1113,13 @@ int command(const std::string &action, Args args) {
     }
     if (action == "--version") {
         std::cout << "stratopass 0.3.19\n";
+        return 0;
+    }
+    if (action == "completion") {
+        if (args.size() != 1 || (args.front() != "bash" && args.front() != "fish"))
+            throw Error("expected stratopass completion bash|fish");
+        std::cout << (args.front() == "bash" ? completions::bash : completions::fish);
+        if (!std::cout.flush()) throw Error("cannot write completion script");
         return 0;
     }
 #ifndef _WIN32

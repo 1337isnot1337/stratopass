@@ -22,7 +22,12 @@ macOS binaries link OpenSSL statically. The Windows client uses native executabl
 
 ### Shell completion
 
-The installers copy only the executable. From the root of a trusted checkout matching your version, run `source "$PWD/completions/stratopass.bash"` in Bash 4 or later, or `source "$PWD/completions/stratopass.fish"` in fish. This enables completion for the current session. The Linux and macOS archives also include both scripts under `share`. On macOS, use a recent Bash or fish. StratoPass ships no native zsh or PowerShell completions. In any shell, `stratopass --help` lists the options.
+Enable tab completion for the current session using your installed copy of StratoPass.
+
+- In Bash 4 or later, run `source <(stratopass completion bash)`.
+- In fish, run `stratopass completion fish | source`.
+
+The command prints the matching script offline. It leaves shell startup files alone. The Linux and macOS archives also include both scripts under `share`.
 
 ### Build from source
 

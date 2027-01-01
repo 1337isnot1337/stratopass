@@ -36,6 +36,13 @@ with tempfile.TemporaryDirectory(prefix="stratopass smoke ") as tmp:
     # A fresh install must identify every missing prerequisite without launching a provider.
     original = env.get("PATH", "")
     env["PATH"] = str(root)
+    for shell, marker in (("bash", b"complete -"), ("fish", b"complete -c stratopass")):
+        out, err = invoke("completion", shell)
+        assert marker in out and b"--one-per-account" in out and out.endswith(b"\n") and not err
+    for args in ((), ("unsupported",), ("bash", "fish"), ("fish", "--json")):
+        out, err = invoke("completion", *args, code=125)
+        assert not out and b"completion bash|fish" in err
+    assert not (root / "job state").exists()
     tools = {row["provider"]: row for row in metadata("doctor", "--json")}
     for provider in ("ssh", "codex"):
         row = tools[provider]

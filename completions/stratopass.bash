@@ -16,7 +16,9 @@ _stratopass() {
     COMPREPLY=()
 
     if (( COMP_CWORD == 1 )); then
-        words='run submit accounts health prune list stats doctor batch wait status result logs cancel collect push pull help -h --help --version'
+        words='run submit accounts health prune list stats doctor completion batch wait status result logs cancel collect push pull help -h --help --version'
+    elif [[ $cmd == completion && COMP_CWORD -eq 2 ]]; then
+        words='bash fish'
     elif [[ $cmd == accounts && COMP_CWORD -eq 2 ]]; then
         words='--json --brief --ready add remove enable disable quota'
     elif [[ $cmd == accounts && ${COMP_WORDS[2]} == quota ]]; then

@@ -2,6 +2,7 @@
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tempfile
 
 
@@ -42,6 +43,12 @@ if bash_path and subprocess.call([bash_path, "-c", "(( BASH_VERSINFO[0] >= 4 ))"
 if fish_path:
     shells["fish"] = [fish_path, "--no-config", "-c", fish]
 with tempfile.TemporaryDirectory() as tmp:
+    if len(sys.argv) == 2:
+        cli = Path(sys.argv[1]).resolve(strict=True)
+        for name in ("bash", "fish"):
+            output = subprocess.check_output([cli, "completion", name], cwd=tmp, timeout=5,
+                                             env={"HOME": tmp, "PATH": tmp})
+            assert output == (scripts / ("stratopass." + name)).read_bytes()
     (Path(tmp) / "sample.bin").touch()
     jobs = Path(tmp) / ".local/state/stratopass/jobs"
     first, second, third = "0123456789abcdef", "0123456789abcdee", "fedcba9876543210"
@@ -49,6 +56,9 @@ with tempfile.TemporaryDirectory() as tmp:
         (jobs / job).mkdir(parents=True)
     (jobs / "aaaaaaaaaaaaaaaa").touch()
     for shell in shells:
+        check(shell, "comp", {"completion"})
+        check(shell, "completion ", {"bash", "fish"})
+        check(shell, "completion fish ", (), {"bash", "fish"})
         check(shell, "accounts --", {"--ready", "--brief", "--json"})
         check(shell, "health --", {"--account", "--since", "--brief", "--json"})
         check(shell, "health --account lab --", {"--since", "--brief", "--json"}, {"--account"})
