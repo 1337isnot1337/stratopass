@@ -167,6 +167,15 @@ These queries use the same local recovery as a single-job lookup. A stopped work
 
 For long builds, `stratopass wait JOB_ID --tail 512` waits for completion, prints the last 512 bytes of each saved stream and returns the program exit code. Use `result JOB_ID --tail 512` to replay a finished job or `logs JOB_ID --tail 512` for a snapshot without waiting. This leaves the files intact. Choose 0 to 1,048,576 bytes. A cut can split a UTF-8 character. Use `--json` separately for metadata. To reduce network traffic, choose `--capture` when starting an SSH job.
 
+To save binary output, choose a new filename in an existing directory. For example, archive the committed source in your Codex SSH workspace. Replace `chatgpt` with your account and `JOB_ID` with the first field from `run --brief`.
+
+```sh
+stratopass run --account chatgpt --brief -- git archive --format=zip HEAD src include
+stratopass result JOB_ID --save-stdout source.zip
+```
+
+The job must have succeeded with no recorded drops from either stream. StratoPass applies the same checks as `--require-complete` and writes only stdout. It creates the destination after the checks pass and never replaces a file or symlink. Use `logs JOB_ID` to inspect diagnostics separately. A failed job, incomplete output or an occupied destination returns 125. Use `--save-stdout` on its own.
+
 Redirect replay to a separate file. If stdout or stderr points to either saved log, even through a hard link, StratoPass refuses replay with status 125. The shell can truncate a log with `>` before StratoPass starts.
 
 `stratopass result JOB_ID --require-complete` requires a job in `done` or `failed`, both saved logs and no recorded drops. It returns 125 if these checks fail, including after pruning. Use it without `--tail` or `--json`.
