@@ -642,10 +642,17 @@ with tempfile.TemporaryDirectory() as tmp:
     record(20, "done", 18, provider="gemini", terminal_frame_recovered=True,
            terminal_reopened=True, exit=0)
     record(21, "done", 95, provider="gemini", terminal_frame_recovered=True, account="lab", exit=0)
+    record(22, "failed", 21, provider="gemini", terminal_resized=True, exit=23)
+    record(23, "unknown", 22, provider="gemini", terminal_resized=True)
+    record(24, "done", 23, provider="gemini", terminal_resized=True, manual=True, exit=0)
+    record(25, "done", 24, provider="gemini", terminal_resized="canary", exit=0)
+    record(26, "done", 25, provider="gemini", terminal_resized=True, terminal_reopened=True, exit=0)
     recent = json.loads(health("--json", "--since", "60"))
     assert recent["gemini_recovery"] == {
-        "last_screen_verified": 1, "reopened": 4, "verified_after_reopen": 2}, recent
+        "last_screen_verified": 1, "reopened": 4, "verified_after_reopen": 2,
+        "resized": 3, "verified_after_resize": 1}, recent
     check_brief(recent, "--since", "60", "--brief")
     lab = json.loads(health("--json", "--account", "lab"))
     assert lab["gemini_recovery"] == {
-        "last_screen_verified": 1, "reopened": 0, "verified_after_reopen": 0}, lab
+        "last_screen_verified": 1, "reopened": 0, "verified_after_reopen": 0,
+        "resized": 0, "verified_after_resize": 0}, lab

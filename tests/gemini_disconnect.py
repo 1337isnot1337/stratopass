@@ -1,4 +1,4 @@
-"""Lose the client before collection, with and without a final frame in tmux."""
+"""Collect a final frame, a late reply or a clipped reply in a private tmux."""
 import json
 import os
 from pathlib import Path
@@ -13,7 +13,7 @@ if not sys.platform.startswith("linux") or not shutil.which("tmux"):
 cli = Path(sys.argv[1]).resolve()
 conversation = "cb0b1d58-5a20-495c-a000-b80bce178068"
 driver = r'''
-import json, os, select, shlex, subprocess, sys, tty
+import json, os, select, shlex, subprocess, sys, time, tty
 from pathlib import Path
 
 root = Path(__file__).parent
@@ -51,6 +51,10 @@ if receipt.exists():
         (root / "unexpected_key").touch()
     sys.exit()
 
+if resize:
+    # As in agy's full-screen UI, clearing the alternate screen must
+    # not leave prompt rows in tmux scrollback.
+    sys.stdout.write("\033[?1049h")
 draw("Ready\r\nremote workspace")
 assert os.read(0, 1) == b"!"
 draw("activated bash mode")
@@ -65,7 +69,31 @@ while True:
 args = shlex.split(payload.decode("ascii"))
 assert len(args) == 4 and args[:3] == ["python3", "-I", "-c"]
 receipt.write_bytes(subprocess.check_output(args, stdin=subprocess.DEVNULL, timeout=5))
-if retained:
+if resize:
+    # This client retains only the visible tail. Redrawing the *same*
+    # conversation at full width is the only way to see the whole packet.
+    packet = receipt.read_text().strip()
+    initial = os.get_terminal_size(0).columns
+    assert initial <= 512 and len(packet) > initial * 80
+    end = packet[-18000:]
+    if resize == "conflict":
+        end = end[:500] + ("B" if end[500] == "A" else "A") + end[501:]
+    draw(end + "\r\nremote workspace")
+    deadline = time.monotonic() + 6
+    while os.get_terminal_size(0).columns == initial:
+        if select.select([0], [], [], 0.02)[0]:
+            (root / "unexpected_key").touch()
+            sys.exit(1)
+        assert time.monotonic() < deadline
+    width = os.get_terminal_size(0).columns
+    assert width * 78 > len(packet)
+    (root / "resized").write_text(str(width))
+    if resize == "switched":
+        conversation = conversation[:-1] + "9"
+    draw(packet + "\r\nremote workspace")
+    if select.select([0], [], [], 5)[0] and os.read(0, 1):
+        (root / "unexpected_key").touch()
+elif retained:
     # The provider exits before the next poll and never saves this reply
     # to its conversation. An extra top row allows for tmux's exit notice.
     draw("\r\n" + receipt.read_text().strip() + "\r\nremote workspace")
@@ -73,27 +101,38 @@ if retained:
 '''
 
 
-def check(root, retained):
+def check(root, retained, resize=None):
     tmp = str(root)
     agy = root / "agy"
-    agy.write_text(f"#!{sys.executable} -IS\nconversation={conversation!r}\nretained={retained!r}\n" + driver)
+    agy.write_text(f"#!{sys.executable} -IS\nconversation={conversation!r}\n"
+                   f"retained={retained!r}\nresize={resize!r}\n" + driver)
     agy.chmod(0o700)
     env = dict(PATH=tmp + os.pathsep + os.environ["PATH"], HOME=tmp,
                STRATO_STATE=str(root / "state"), LANG="C.UTF-8")
+    tail = 44500 if resize else 4500
+    out = b"payload\0" * ((tail + 300) // 8)
+    err = b"diagnostic" * ((tail + 500) // 10)
     program = ("from pathlib import Path; import sys; "
                "Path.home().joinpath('runs').open('ab').write(b'x'); "
-               "sys.stdout.buffer.write(b'payload\\0' * 600); "
-               "sys.stderr.write('diagnostic' * 500); sys.exit(23)")
+               f"sys.stdout.buffer.write(b'payload\\0' * {len(out) // 8}); "
+               f"sys.stderr.write('diagnostic' * {len(err) // 10}); sys.exit(23)")
     result = subprocess.run([cli, "run", "--provider", "gemini", "-w", conversation,
-                             "--tail", "4500", "--", sys.executable, "-I", "-c", program],
+                             "--tail", str(tail), "--", sys.executable, "-I", "-c", program],
                             stdin=subprocess.DEVNULL, cwd=tmp, env=env, capture_output=True, timeout=30)
     job, = json.loads(subprocess.check_output([cli, "list", "--json"], cwd=tmp, env=env, timeout=5))
     assert (root / "runs").read_bytes() == b"x" and not (root / "unexpected_key").exists()
-    expected = (23, (b"payload\0" * 600)[-4500:], (b"diagnostic" * 500)[-4500:])
+    if resize:
+        assert (root / "resized").exists() and job.get("terminal_resized") is True, job
+        assert (root / "clients").read_text().splitlines() == [conversation]
+        if resize in ("switched", "conflict"):
+            assert job["state"] == "unknown" and result.returncode == 125 and not result.stdout, job
+            assert ("Conflicting" if resize == "conflict" else "session changed") in job["message"]
+            return
+    expected = (23, out[-tail:], err[-tail:])
     assert (result.returncode, result.stdout, result.stderr) == expected, (
         result.returncode, len(result.stdout), len(result.stderr), job.get("message"))
     assert (job["stdout_dropped"], job["stderr_dropped"]) == (300, 500)
-    assert int((root / "columns").read_text()) <= 512, "oversized terminal for short tails"
+    assert int((root / "columns").read_text()) <= 512, "oversized initial terminal"
     assert (root / "clients").read_text().splitlines() == [conversation] * (1 if retained else 2)
     assert job.get("terminal_reopened") is (None if retained else True)
     assert job.get("terminal_loss") == (None if retained else "client_exit"), job
@@ -103,3 +142,7 @@ def check(root, retained):
 for retained in (True, False):
     with tempfile.TemporaryDirectory() as tmp:
         check(Path(tmp), retained)
+
+for mode in ("complete", "switched", "conflict"):
+    with tempfile.TemporaryDirectory() as tmp:
+        check(Path(tmp), True, mode)

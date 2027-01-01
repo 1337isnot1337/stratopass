@@ -219,11 +219,13 @@ StratoPass retains the last screen in its private tmux session for up to 30 seco
 
 If the idle prompt appears before the reply, StratoPass allows up to two seconds for the conversation to redraw within the same 30-second limit. It stops if the session changes or shows a partial result.
 
+With agy 1.6.7 or later, StratoPass can start with a smaller terminal even when you request a large output tail. If only the end of the reply fits and there is no scrollback, it widens the same terminal once. `terminal_resized: true` records the attempt. The complete reply must match the visible bytes, the original session and job IDs, and both output digests. StratoPass never joins fragments from different screens.
+
 `stratopass status JOB_ID --json` includes `terminal_frame_recovered: true` for a result verified from the last screen, or `terminal_reopened: true` when the recovery terminal started. For a reopened terminal, `terminal_loss` distinguishes a client exit (`client_exit`) from a missing tmux server (`server_missing`). When tmux reports a signal that stopped the local client, `terminal_signal` records its number. Check `state` and `exit` for the remote outcome.
 
 In `health --json`, `terminal_capture_failed` identifies a lost terminal read, `session_unverified` means the original idle session could not be verified, and `receipt_conflict` means the terminal showed ambiguous results. These jobs remain `unknown`.
 
-When recovery occurs, `health --json` includes `gemini_recovery`. It counts results verified from the last screen, jobs that reopened a terminal and how many of those recovered a verified result automatically. A nonzero program exit still counts as a verified result. Manual collection never counts as automatic recovery.
+When recovery occurs, `health --json` includes `gemini_recovery`. It counts results verified from the last screen and reports how often reopening or widening the terminal recovered a verified result. A nonzero program exit still counts as a verified result. Manual collection never counts as automatic recovery.
 
 When a saved message gives no more detail, health uses `submission_unconfirmed` for Gemini and `completion_unconfirmed` for Codex. Both jobs stay `unknown`. Check the original session before retrying.
 

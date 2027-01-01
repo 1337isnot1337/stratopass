@@ -213,6 +213,7 @@ int health(ScanMatchingJobs scan, const Args &args) {
     std::set<std::string> collectible;
     size_t declined_count = 0, precondition_count = 0, unconfirmed_count = 0;
     size_t last_screen = 0, reopened = 0, verified_after_reopen = 0;
+    size_t resized = 0, verified_after_resize = 0;
     std::map<std::string, size_t> cli_counts;
     bool limited = false, possible_launch_error = false;
     const auto include = [&](const json &job) {
@@ -245,7 +246,12 @@ int health(ScanMatchingJobs scan, const Args &args) {
             (state == "done" || state == "failed" || state == "unknown")) {
             // A later manual collection can change an unconfirmed job to done.
             const bool verified = state != "unknown" && !job.contains("manual");
-            if (field(job, "terminal_reopened") == true && !job.contains("terminal_frame_recovered")) {
+            if (field(job, "terminal_resized") == true && !job.contains("terminal_reopened")) {
+                ++resized;
+                if (verified) ++verified_after_resize;
+            }
+            if (field(job, "terminal_reopened") == true && !job.contains("terminal_frame_recovered") &&
+                !job.contains("terminal_resized")) {
                 ++reopened;
                 if (verified) ++verified_after_reopen;
             } else if (verified && !job.contains("terminal_reopened") &&
@@ -380,10 +386,12 @@ int health(ScanMatchingJobs scan, const Args &args) {
             }
         }
         if (busy) report["reason_counts"]["account_slot_busy"] = busy;
-        if (last_screen || reopened)
+        if (last_screen || reopened || resized)
             report["gemini_recovery"] = {{"last_screen_verified", last_screen},
                                          {"reopened", reopened},
-                                         {"verified_after_reopen", verified_after_reopen}};
+                                         {"verified_after_reopen", verified_after_reopen},
+                                         {"resized", resized},
+                                         {"verified_after_resize", verified_after_resize}};
         for (const auto &[name, counters] : usage_by_account) {
             for (size_t i = 0; i < counters.size(); ++i) {
                 if (!counters[i].known) continue;

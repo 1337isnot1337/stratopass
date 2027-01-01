@@ -54,17 +54,25 @@ case "$0" in
             new-session)
                 printf '%s %s\n' "${4-}" "${6-}" >dimensions
                 printf 'remote workspace\n' >pane ;;
+            resize-window)
+                [ ! -f resized ] && [ "$2" = '-x' ] && [ "$4" = '-y' ] || exit 1
+                printf '%s %s\n' "$3" "$5" >resized ;;
             display-message) printf 'stratopass idle @SESSION@\n' ;;
             set-hook) : ;;
             capture-pane)
-                /bin/cat pane
-                if [ "$#" -gt 3 ]; then printf '0\n'; fi ;;
+                if [ -f done ] && [ ! -f resized ] && [ -f viewport ]; then
+                    read -r cols height <dimensions
+                    /usr/bin/tail -c "$(( (cols-16)*(height-20) ))" pane
+                else
+                    /bin/cat pane
+                fi
+                if [ "${4-}" = ';' ]; then printf '0\n'; fi ;;
             load-buffer) /bin/cat >wire ;;
             paste-buffer) printf '! %s\nactivated bash mode\n' "$(/bin/cat wire)" >pane ;;
             send-keys)
                 case "$2" in
                     -l) [ "$3" = '!' ]; printf '!\nactivated bash mode\n' >pane ;;
-                    Enter) dispatch >pane ;;
+                    Enter) dispatch >pane; : >done ;;
                     *) exit 1 ;;
                 esac ;;
             kill-server) : ;;
@@ -81,9 +89,12 @@ def sample(binary, provider, workspace, args, tail, *, viewport=False):
         state = root / "state"
         env = dict(HOME=str(root), PATH=str(root), STRATO_STATE=str(state))
         (root / "python3").symlink_to(sys.executable)
+        if viewport:
+            (root / "viewport").touch()
+        tools = TOOLS.replace("1.6.4", "1.6.7") if viewport else TOOLS
         for name in ("agy", "tmux", "raft", "argv probe"):
             path = root / name
-            path.write_text(PROBE if name == "argv probe" else TOOLS)
+            path.write_text(PROBE if name == "argv probe" else tools)
             path.chmod(0o700)
 
         direct = subprocess.run(["/bin/sh", "-c", SCRIPT, "stratopass", *args], cwd=root, env=env,
@@ -108,11 +119,21 @@ def sample(binary, provider, workspace, args, tail, *, viewport=False):
             raise ValueError("invalid terminal command")
         if viewport:
             columns, rows = map(int, (root / "dimensions").read_text().split())
-            # Leave room for the UI, the paste, the envelope and both Base64 tails.
-            required = len(wire) + 512 + 8 * ((tail + 2) // 3)
-            if (columns - 16) * (rows - 20) < required:
+            resized = root / "resized"
+            width, height = columns, rows
+            if resized.exists():
+                width, height = map(int, resized.read_text().split())
+                if width <= columns or report.get("terminal_resized") is not True:
+                    raise ValueError("unexpected terminal resize")
+            # The initial screen must fit the command. A redraw must
+            # fit both full tails even when only one stream was large.
+            capture = tail if resized.exists() else min(tail, max(len(direct.stdout), len(direct.stderr)))
+            required = len(wire) + 512 + 8 * ((capture + 2) // 3)
+            if ((columns - 16) * (rows - 20) < len(wire) or
+                    (width - 16) * (height - 20) < required):
                 raise ValueError("undersized terminal")
-            return dict(columns=columns, rows=rows, cells=columns * rows, paste_bytes=len(wire))
+            return dict(columns=columns, rows=rows, cells=columns * rows, paste_bytes=len(wire),
+                        final_columns=width, final_cells=width * height)
         return len(wire)
 
 
@@ -128,9 +149,12 @@ def main():
     if sys.argv[3:]:
         long_arg = b64encode(shake_256(b"long-paste").digest(8192)).decode("ascii")
         for name, args, tail in (("short", ARGS, 7), ("medium", [*ARGS, large], 8192),
+                                 ("short_reply", ARGS, 44500),
                                  ("large_tail", [*ARGS, long_arg, "z" * 44500], 44500)):
             old, new = (sample(path, "gemini", SESSION, args, tail, viewport=True) for path in builds)
-            if new["cells"] > old["cells"] or (name == "large_tail" and new["cells"] == old["cells"]):
+            if (new["cells"] > old["cells"] or new["final_cells"] > old["final_cells"] or
+                    (name == "short_reply" and not new["cells"] == new["final_cells"] < old["cells"]) or
+                    (name == "large_tail" and not new["cells"] < new["final_cells"] < old["cells"])):
                 raise ValueError("terminal size regression")
             report[name] = dict(v0310=old, candidate=new, tail=tail)
         print(json.dumps(report, separators=(",", ":")))

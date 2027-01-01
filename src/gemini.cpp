@@ -267,7 +267,8 @@ struct GeminiReceipts {
 };
 
 std::optional<std::string> recover_receipt(const Terminal &terminal, const std::string &conversation,
-                                           GeminiReceipts &receipts, std::string_view visible) {
+                                           GeminiReceipts &receipts, std::string_view visible,
+                                           bool &pane_only) {
     // Capture history and the pane together. Never splice two snapshots or
     // import a receipt entirely in history, even if it has the expected ID.
     const auto history = unwrap(terminal.call({"capture-pane", "-p", "-J", "-S", "-768"}));
@@ -276,6 +277,7 @@ std::optional<std::string> recover_receipt(const Terminal &terminal, const std::
     // may evict this claim before the next pane or history read.
     size_t start;
     auto receipt = receipts.read(history, &start);
+    pane_only = !receipt && history == visible;
     if (!history.ends_with(visible)) {
         --receipts.history_attempts_left;
     } else {
@@ -408,16 +410,25 @@ Outcome run_gemini(const Job &job, const Save &save) {
         // Budget space for the command, JSON and two Base64 tails. Keep
         // 20 of the 80 rows for the UI and 16 columns for line decorations.
         // Very large replies still use the widest pane plus scrollback.
-        const auto chars = command.size() + 512 + 8 * ((static_cast<size_t>(job.tail) + 2) / 3);
-        // A long paste can push a large reply just past a width boundary.
-        // Round in small steps so one extra line cannot double the screen.
-        const auto needed = 16 + (chars + 59) / 60;
-        const auto columns = std::clamp<size_t>((needed + 127) / 128 * 128, 256, 4096);
-        const bool quiet = major > 1 || minor > 6 || patch >= 7;
-        Args launch{"new-session", "-d", "-x", std::to_string(columns), "-y", "80", agy, "--settings",
-                    client_settings(quiet), "--remote-agent"};
-        if (!fresh) launch.insert(launch.end(), {"--resume", id});
-        terminal.call(launch);
+        const auto columns_for = [&](size_t tail) {
+            const auto chars = command.size() + 512 + 8 * ((tail + 2) / 3);
+            const auto needed = 16 + (chars + 59) / 60;
+            return std::clamp<size_t>((needed + 127) / 128 * 128, 256, 4096);
+        };
+        const bool modern = major > 1 || minor > 6 || patch >= 7;
+        const auto full = columns_for(job.tail);
+        // agy 1.6.7 can redraw a clipped reply in place. While the program
+        // runs, reserve space for the paste and a normal-sized reply. Keep
+        // the widest pane for replies that may need scrollback even there.
+        const auto initial = modern && job.tail > 4096 && full > 512 && full < 4096
+                                 ? std::max<size_t>(512, columns_for(4096)) : full;
+        auto launch = [&](size_t columns) {
+            Args args{"new-session", "-d", "-x", std::to_string(columns), "-y", "80", agy,
+                      "--settings", client_settings(modern), "--remote-agent"};
+            if (!fresh) args.insert(args.end(), {"--resume", id});
+            return args;
+        };
+        terminal.call(launch(initial));
         const auto marker = "{\"job\":\"" + job.id + "\"";
         size_t previous_hints = 0;
         std::string previous;
@@ -496,17 +507,20 @@ Outcome run_gemini(const Job &job, const Save &save) {
         save({{"state", "running"}});
 
         unconfirmed = "Could not capture Gemini terminal output";
-        const auto until = Clock::now() + std::chrono::seconds(job.timeout) + 45s;
+        auto until = Clock::now() + std::chrono::seconds(job.timeout) + 45s;
         auto delay = 125ms;
         bool expanded = false, can_expand = false, partial = false, rejected = false;
         bool reread = false;
         GeminiReceipts receipts{job.id, marker};
         std::optional<std::string> clipped;
+        std::string resized_suffix;
         while (Clock::now() < until && !cancelled()) {
             std::this_thread::sleep_until(std::min(until, Clock::now() + delay));
             delay = std::min(delay * 2, 2000ms);
             bool closed = false;
             std::optional<std::string> screen;
+            if (!resized_suffix.empty() && idle_conversation(terminal).id != id)
+                throw SessionChanged{};
             try {
                 screen = reply_frame(terminal, closed);
             } catch (const Terminal::CaptureError &error) {
@@ -541,6 +555,10 @@ Outcome run_gemini(const Job &job, const Save &save) {
                         pos = 0;
                     }
                     if (auto receipt = receipts.read(view)) {
+                        if (!resized_suffix.empty()) {
+                            if (idle_conversation(terminal).id != id) throw SessionChanged{};
+                            if (!receipt->ends_with(resized_suffix)) throw ReceiptConflict{};
+                        }
                         unconfirmed = "Could not verify or save Gemini receipt";
                         auto outcome = import_receipt(job, *receipt);
                         if (closed) save({{"terminal_frame_recovered", true}});
@@ -566,13 +584,19 @@ Outcome run_gemini(const Job &job, const Save &save) {
                     !can_expand && clipped_receipt(view))
                     clipped.emplace(std::move(view));
             }
+            // After resizing, read only the original pane. Never page,
+            // reopen or send any input to obtain a different answer.
+            if (!resized_suffix.empty()) {
+                if (closed) break;
+                continue;
+            }
             if (closed) {
                 // Never reopen an unbound launch or replace partial evidence.
                 if (fresh || partial || rejected || can_expand || expanded || clipped ||
                     !receipts.observed.empty() || cancelled())
                     break;
                 Terminal resumed(p);
-                auto packet = reopen_receipt(resumed, launch, job, save, id, receipts, until,
+                auto packet = reopen_receipt(resumed, launch(full), job, save, id, receipts, until,
                                              terminal_loss(terminal, screen.has_value()));
                 if (!packet) break;
                 unconfirmed = "Could not verify or save Gemini receipt";
@@ -588,12 +612,24 @@ Outcome run_gemini(const Job &job, const Save &save) {
                 delay = 125ms;
             }
             if (clipped && idle_conversation(terminal).id == id) {
-                auto receipt = recover_receipt(terminal, id, receipts, *clipped);
-                clipped.reset();
+                bool pane_only = false;
+                auto receipt = recover_receipt(terminal, id, receipts, *clipped, pane_only);
                 if (receipt) {
                     unconfirmed = "Could not verify or save Gemini receipt";
                     return import_receipt(job, *receipt);
                 }
+                if (pane_only && initial < full && !partial && receipts.observed.empty() &&
+                    clipped->find(job.id) == clipped->npos && clipped->find("\\u") == clipped->npos &&
+                    !cancelled() && Clock::now() < until) {
+                    // The client kept no scrollback. Require the entire visible
+                    // suffix in a single new packet, never join two captures.
+                    resized_suffix = clipped->substr(0, clipped->find('}') + 1);
+                    terminal.call({"resize-window", "-x", std::to_string(full), "-y", "80"});
+                    save({{"terminal_resized", true}});
+                    until = std::min(until, Clock::now() + 5s);
+                    delay = 125ms;
+                }
+                clipped.reset();
             }
         }
         return {
