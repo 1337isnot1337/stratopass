@@ -13,7 +13,7 @@ if not sys.platform.startswith("linux") or not shutil.which("tmux"):
 cli = Path(sys.argv[1]).resolve()
 conversation = "cb0b1d58-5a20-495c-a000-b80bce178068"
 driver = r'''
-import os, select, shlex, subprocess, sys, tty
+import json, os, select, shlex, subprocess, sys, tty
 from pathlib import Path
 
 root = Path(__file__).parent
@@ -21,6 +21,7 @@ if sys.argv[1:] == ["--version"]:
     print("1.6.7")
     sys.exit()
 assert sys.argv[-3:] == ["--remote-agent", "--resume", conversation]
+assert json.loads(sys.argv[sys.argv.index("--settings") + 1])["runningLightSpeed"] == "off"
 tty.setraw(0)
 (root / "columns").write_text(str(os.get_terminal_size(0).columns))
 with (root / "clients").open("a") as log:

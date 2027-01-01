@@ -107,13 +107,14 @@ IdleTitle idle_conversation(const Terminal &terminal) {
     return {{}, title == "stratopass idle"};
 }
 
-// agy's default title is optional and user-configurable. Request only
-// state + the active UUID for this process, with no persistent config edit.
+// Request state and the active UUID for this process only.
 // The command is fixed. Neither the job nor user input enters this script.
-std::string title_settings() {
+std::string client_settings(bool disable_animation) {
     constexpr auto command =
         R"(python3 -I -S -c 'import json,sys;d=json.load(sys.stdin);print("stratopass",d.get("agent_state") if not d.get("pending_input_count") else "busy",d.get("conversation_id") or "")')";
-    return json{{"title", {{"type", "command"}, {"enabled", true}, {"command", command}}}}.dump();
+    json settings = {{"title", {{"type", "command"}, {"enabled", true}, {"command", command}}}};
+    if (disable_animation) settings["runningLightSpeed"] = "off";
+    return settings.dump();
 }
 
 // Ignore old shell activation hints in the transcript.
@@ -387,10 +388,13 @@ Outcome run_gemini(const Job &job, const Save &save) {
         // 20 of the 80 rows for the UI and 16 columns for line decorations.
         // Very large replies still use the widest pane plus scrollback.
         const auto chars = command.size() + 512 + 8 * ((static_cast<size_t>(job.tail) + 2) / 3);
-        size_t columns = 256;
-        while (columns < 4096 && 60 * (columns - 16) < chars) columns *= 2;
+        // A long paste can push a large reply just past a width boundary.
+        // Round in small steps so one extra line cannot double the screen.
+        const auto needed = 16 + (chars + 59) / 60;
+        const auto columns = std::clamp<size_t>((needed + 127) / 128 * 128, 256, 4096);
+        const bool quiet = major > 1 || minor > 6 || patch >= 7;
         Args launch{"new-session", "-d", "-x", std::to_string(columns), "-y", "80", agy, "--settings",
-                    title_settings(), "--remote-agent"};
+                    client_settings(quiet), "--remote-agent"};
         if (!fresh) launch.insert(launch.end(), {"--resume", id});
         terminal.call(launch);
         const auto marker = "{\"job\":\"" + job.id + "\"";

@@ -51,6 +51,7 @@ if args[0] == "new-session":
     import shlex, subprocess
     settings = json.loads(args[args.index("--settings") + 1])
     assert settings["title"]["enabled"] and settings["title"]["type"] == "command"
+    assert "runningLightSpeed" not in settings  # Older clients get just the title setting.
     callback = shlex.split(settings["title"]["command"])
     assert callback[:4] == ["python3", "-I", "-S", "-c"]
     session_id = args[-1] if "--resume" in args else fresh_id
@@ -350,7 +351,9 @@ def check(mode, screens, actions, code=None, workspace=conversation, *, redraw=F
             assert calls and calls[0][0] == "new-session", calls
             columns = int(calls[0][calls[0].index("-x") + 1])
             if mode == "binary-stdin":
-                assert columns * 80 >= (root / "buffer").stat().st_size
+                # This paste is just over 1,024 columns. It fits well short of 2,048.
+                assert (columns - 16) * 60 >= (root / "buffer").stat().st_size
+                assert columns <= 1536, columns
             if scrollback:
                 assert columns == 4096
             launch = calls[0][calls[0].index("agy"):]
