@@ -33,7 +33,7 @@ fs::path slot_path(const fs::path &root, const std::string &name) {
 
 json snapshot(const json &config, const Job *job = nullptr) {
     const auto it = config.find("quota_command");
-    if (it == config.end()) return json::object();
+    if (it == config.end() || config.at("accounts").empty()) return json::object();
     const auto &command = it->get_ref<const std::string &>();
     if (!executable(command)) return json::object();
     return job && !job->dir.empty() ? quota_snapshot(command, job->dir / "cancel")
@@ -116,7 +116,6 @@ void inventory(const fs::path &path, bool machine, bool brief) {
 
 void configure_quota(json &config, const Args &args) {
     auto &rows = config.at("accounts");
-    if (rows.empty()) throw Error("add an account first");
     if (args.size() == 2 && args[1] == "off") {
         config.erase("quota_command");
         config.erase("quota_lock_dir");
@@ -124,6 +123,10 @@ void configure_quota(json &config, const Args &args) {
             record.erase("identity");
         return;
     }
+    if (rows.empty()) throw Error("add an account first");
+    // Reject paths that read_accounts would refuse before running an adapter.
+    for (const auto &arg : args)
+        if (arg.find_first_of("\r\n") != std::string::npos) throw Error("invalid character in quota path");
     if (args.size() < 2 || !fs::path(args[1]).is_absolute() || !executable(args[1]))
         throw Error("expected an absolute quota executable path or off");
 #ifdef _WIN32
@@ -149,7 +152,7 @@ void configure_quota(json &config, const Args &args) {
             if (!quota.contains(name) || !quota.at(name).contains("identity"))
                 throw Error("cannot pin every configured account");
             const auto &entry = quota.at(name);
-            if (entry.at("state") == "stale")
+            if (entry.at("state") == "stale" || !fresh_quota_age(entry.at("age_s")))
                 throw Error("cannot pin a stale account");
             if (row.contains("identity") && row.at("identity") != entry.at("identity"))
                 throw Error("account identity changed, verify it before removing and re-adding the alias");

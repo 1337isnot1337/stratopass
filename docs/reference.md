@@ -100,8 +100,6 @@ stratopass accounts remove build
 
 Repeating `accounts add` with the same name and settings succeeds without rewriting the registry. You can reorder options or use `--workspace` in place of `-w`. Changing or omitting a saved setting fails. The alias keeps its enabled or disabled state and any identity pin.
 
-Repeating `accounts add` with the same target leaves the registry, disabled state and identity pin unchanged. Different settings for an existing name fail.
-
 If other agents share an account, add `--wait-slot 30` to `run`, `submit` or a batch row. The job stays queued for up to 30 seconds for that account’s local lock. The default is zero. A waiting job occupies one batch worker. You can cancel it by job ID. StratoPass checks quota once it holds the lock. It never switches accounts or retries a dispatch. A busy slot at expiry returns `blocked` and exit 125. The program’s `--timeout` is separate.
 
 Use `--bin` with an absolute path to select a trusted provider executable. Native Windows requires an .exe or .com file. A Codex agent account can save `--env ID`. A Gemini account can save `--launcher-dir DIR` for an existing, trusted, private empty directory. Keep aliases short and non-sensitive. Job history records them. Do not put credentials in the registry.
@@ -122,7 +120,7 @@ Without an adapter, `accounts --brief` reports local availability and labels quo
 
 Only fresh, ready entries with positive capacity can run. At least one recognized percentage must be present. An age over 900 seconds, a missing alias, a busy or reserved account, malformed output or a failed adapter blocks dispatch. Other states are `stale`, `unavailable`, `busy`, `depleted/reserved` and `disabled`.
 
-Add `--pin` to bind each currently registered alias to its adapter-supplied `identity` (64 hexadecimal characters). Use an opaque, stable identifier. Aliases pinned to the same identity share one dispatch slot. This also works across StratoPass registries that share a lock directory. Pinning refuses stale entries and changes to existing identities. To replace a pin, verify the new identity before removing and re-adding that alias and pinning again. Add `--lock-dir DIR` to coordinate with another dispatcher using the same private directory and `NAME.lock` files. The adapter runs inside the dispatch lock, so it must not count that lock as another user's activity. Use `accounts quota off` to explicitly remove the adapter, pins and shared lock directory.
+Add `--pin` to bind each currently registered alias to its adapter-supplied `identity` (64 hexadecimal characters). Use an opaque, stable identifier. Aliases pinned to the same identity share one dispatch slot. This also works across StratoPass registries that share a lock directory. Pinning requires a snapshot age of 0 to 900 seconds even for disabled or busy accounts. It refuses stale entries and changes to existing identities. To replace a pin, verify the new identity before removing and re-adding that alias and pinning again. Add `--lock-dir DIR` to coordinate with another dispatcher using the same private directory and `NAME.lock` files. The adapter runs inside the dispatch lock, so it must not count that lock as another user's activity. Use `accounts quota off` to explicitly remove the adapter, pins and shared lock directory.
 
 ## Run and collect
 
@@ -163,7 +161,7 @@ On native Windows, StratoPass checks the CLI’s advertised options and tries on
 
 If attachment is disabled, the CLI needs interaction, or a verified receipt is unavailable, the job can return `awaiting_receipt` with status 125.
 
-For `awaiting_receipt` or `unknown`, check `stratopass status JOB_ID` for the session link. If the Claude CLI reports one unambiguous session ID and exits nonzero, StratoPass can save the link while keeping the job `unknown`. Open that session or search existing sessions for the matching job ID if no link appears. Save the final JSON and collect it using the **local** job ID. Do not resubmit the command.
+For `awaiting_receipt` or `unknown`, check `stratopass status JOB_ID` for the session link. If the Claude CLI reports one unambiguous session ID and exits nonzero, StratoPass can save the link while keeping the job `unknown`. Open that session or search existing sessions for the matching job ID if no link appears. Save only the final JSON object, without terminal formatting or surrounding prose, and collect it using the **local** job ID. Do not resubmit the command.
 
 ```sh
 stratopass run --provider claude --tail 128 -- python3 -c 'print(6*7)'

@@ -1203,15 +1203,15 @@ int command(const std::string &action, Args args) {
         if ((m.at("state") != "awaiting_receipt" && m.at("state") != "unknown") ||
             !receipt_providers.contains(m.at("provider").get<std::string>()))
             throw Error("job cannot accept a receipt");
-        auto receipt = find_receipt(
-            read_input(args[1], 4 * 1024 * 1024, "invalid or oversized receipt"), args[0]);
-        if (!receipt) throw Error("expected one complete, matching JSON receipt");
+        // Manual input is one JSON document. Terminal extraction can discard
+        // trailing bytes or remove control sequences inside the object.
+        const auto receipt = read_input(args[1], 4 * 1024 * 1024, "invalid or oversized receipt");
         Job j;
         j.id = args[0];
         j.dir = dir;
         j.provider = m.at("provider").get<std::string>();
         j.tail = m.at("tail").get<int>();
-        auto outcome = import_receipt(j, *receipt);
+        auto outcome = import_receipt(j, receipt);
         m["manual"] = true;
         finish(dir, m, outcome);
     }

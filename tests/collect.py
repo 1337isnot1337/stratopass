@@ -54,22 +54,24 @@ def check(provider, state, code, *, stdin, compact=False):
             assert f"stratopass collect {job_id} -" in initial["message"]
 
         def collect(payload, expected, *, size=0):
-            data = (json.dumps(payload) + "\r\n").encode().ljust(size, b" ")
+            data = payload if isinstance(payload, bytes) else (json.dumps(payload) + "\r\n").encode()
+            data = data.ljust(size, b" ")
             if stdin:
                 return cli("collect", "-", "--json", expected=expected, data=data)
-            path = root / "manual receipt.json"
+            path = root / "manual “receipt” 雪.json"
             path.write_bytes(data)
             return cli("collect", path, "--json", expected=expected)
 
         def reject(payload, *, size=0):
-            collect(payload, 125, size=size)
+            refused = collect(payload, 125, size=size)
+            assert not refused.stdout and b"private-canary" not in refused.stderr, refused
             assert json.loads(cli("status", "--json").stdout) == initial
             for name in ("stdout", "stderr", "receipt.json"):
                 assert not (job / name).exists(), name
 
-        out, err = b"\x00ok\xff", b"E\x00\n"
+        out, err = b"\x00\xff\r\n", b"E\x00\n"
         if compact:
-            err += b"\xfb"
+            err = b"\x1a" + "\u201d".encode("utf-8")
             valid = dict(job=job_id, exit=code, o=b64encode(out).decode("ascii"), od=3,
                          e=b64encode(err).decode("ascii"), ed=2**63 + 7)
             checksum_input = "\n".join(map(str, valid.values())).encode("ascii")
@@ -86,12 +88,22 @@ def check(provider, state, code, *, stdin, compact=False):
             # The digest matches, but dropping a byte requires a full four-byte tail.
             reject(dict(valid, stderr_dropped=1))
 
-        limit = 4 * 1024 * 1024
-        if stdin:
-            # Truncating this input at the limit would leave a valid receipt.
-            reject(valid, size=limit + 1)
+        payload = valid
+        if provider == "claude" and state == "awaiting_receipt":
+            # Exercise both a Windows-style file and a binary pipe. The BOM and
+            # CRLF are valid, but a complete object must not hide other bytes.
+            payload = (json.dumps(valid, indent=2).replace("\n", "\r\n") + "\r\n").encode("utf-8-sig")
+            reject(payload + b"\x00private-canary")
+            reject(payload + b"\x1aprivate-canary")
+            reject(payload.replace(b'"job"', '“job”'.encode("utf-8")))
+            reject(payload.replace(b'"job"', b'"jo\x1b[31mb"'))
 
-        accepted = json.loads(collect(valid, code, size=limit if stdin else 0).stdout)
+        padded = 4 * 1024 * 1024 if stdin or isinstance(payload, bytes) else 0
+        if padded:
+            # The byte limit includes the BOM and whitespace.
+            reject(payload, size=padded + 1)
+
+        accepted = json.loads(collect(payload, code, size=padded).stdout)
         assert accepted["id"] == job_id and accepted["manual"] is True, accepted
         assert accepted["state"] == ("failed" if code else "done") and accepted["exit"] == code
         assert accepted["stdout_dropped"] == 3

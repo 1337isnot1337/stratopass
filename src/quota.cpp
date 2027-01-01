@@ -1,10 +1,15 @@
 #include "sf.hpp"
 
 #include <array>
+#include <cstdlib>
 #include <set>
 #include <utility>
 
 namespace sf {
+bool fresh_quota_age(const json &age) {
+    return age.is_number_integer() && age >= 0 && age <= 900;
+}
+
 namespace {
 void require(bool valid) {
     if (!valid) throw std::invalid_argument("invalid quota snapshot");
@@ -29,7 +34,7 @@ json normalize(const json &row) {
         remaining[key] = *it;
     }
     if (state == "ready") {
-        if (age.is_null() || age < 0 || age > 900)
+        if (!fresh_quota_age(age))
             state = "stale";
         else if (remaining.empty())
             state = "unavailable";
@@ -79,7 +84,11 @@ json parse_snapshot(const std::string &text) {
 
 json quota_snapshot(const std::string &absolute_bin, const fs::path &cancel_file) {
     try {
+        // An adapter may call back into accounts, including via a CLI alias.
+        constexpr auto marker = "STRATO_QUOTA_ACTIVE";
+        if (std::getenv(marker)) return json::object();
         Proc p;
+        p.environment[marker] = "1";
         p.args = {absolute_bin, "accounts"};
         p.cancel_file = cancel_file;
         p.timeout = 5;

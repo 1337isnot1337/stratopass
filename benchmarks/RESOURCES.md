@@ -1,8 +1,8 @@
 # Offline resource benchmarks
 
-On Git pushes, CI compares the packaged Linux x86-64 candidate with checksum-verified v0.2.0, v0.3.1 and v0.3.5 releases on the same runner. The scripts use temporary local state and contact no providers.
+On Git pushes, CI compares the packaged Linux x86-64 candidate with checksum-verified v0.2.0, v0.3.1, v0.3.5, v0.3.6 and v0.3.7 releases on the same runner. The scripts use temporary local state and contact no providers.
 
-Use a quiet Linux host with procfs, Python 3 and GNU time at `/usr/bin/time`. In a POSIX shell, set `baseline`, `previous`, `last` and `candidate` to the absolute paths of the verified v0.2.0, v0.3.1, v0.3.5 and current binaries, respectively. Run from the repository root.
+Use a quiet Linux host with procfs, Python 3 and GNU time at `/usr/bin/time`. In a POSIX shell, set `baseline`, `previous`, `last`, `v036`, `v037` and `candidate` to the absolute paths of the verified v0.2.0, v0.3.1, v0.3.5, v0.3.6, v0.3.7 and current binaries, respectively. Run from the repository root.
 
 ```sh
 (
@@ -22,11 +22,17 @@ Use a quiet Linux host with procfs, Python 3 and GNU time at `/usr/bin/time`. In
     python3 benchmarks/batch_scripts.py "$previous" "$candidate" --agent
     python3 benchmarks/idle.py "$previous" "$candidate"
     python3 benchmarks/batch_stdin.py "$candidate"
-    python3 benchmarks/brief.py "$candidate"
+    python3 benchmarks/brief.py "$candidate" --batch-check
     python3 benchmarks/receipt_size.py
     python3 benchmarks/bounded.py "$last" "$candidate" --compare-captures
     python3 benchmarks/terminal_cost.py "$last" "$candidate"
     python3 benchmarks/accounts.py --pinned-fixture "$last" "$candidate"
+    python3 benchmarks/transfer.py "$v036" "$candidate" --framed-baseline
+    python3 benchmarks/many.py "$v036" "$candidate"
+    python3 -I benchmarks/mixed.py "$v036" "$candidate"
+    python3 benchmarks/input_transfer_cost.py "$v036" "$candidate"
+    python3 -I benchmarks/codex_noise.py "$v037" "$candidate"
+    python3 benchmarks/wait_slot.py "$candidate"
 )
 ```
 
@@ -52,6 +58,16 @@ CI fails the memory check if the CLI’s median peak resident memory (RSS) excee
 
 When comparing two builds that both expect `OK` and a space before the upload digest, use `transfer.py --framed-baseline`. Leave it off for v0.3.1, which expects the digest alone.
 
+`many.py` stores 128 finished local jobs with mixed exits. It checks that one grouped query returns the same rows in the same order as 128 separate calls. For `wait`, it also checks the first nonzero exit. Each measurement includes process startup. Child CPU excludes the Python driver.
+
+`mixed.py` adds eight log reads and a health query to the 128-job workload. It checks that both builds produce the same output and leave all saved files unchanged.
+
+`codex_noise.py` runs a local Codex stand-in that returns binary program output and a nonzero exit. It varies diagnostic volume independently of the JSON event stream, checks whether a receipt was saved and samples the CLI’s memory high-water mark at the last provider flush. This sample excludes any later growth during final parsing.
+
+`input_transfer_cost.py` feeds 1 MiB of random, mixed and repetitive data through SSH capture. Its local SSH stand-in runs the actual wrapper and checks both output streams, the exit code and the digest of the input. Byte counts cover the remote command, stdin and replies before SSH framing and encryption. CI checks byte savings on random and mixed input and allows up to 512 bytes of overhead on repetitive input. Timing includes the stand-in and workload. Smaller cases exercise the 512-byte boundary and compare command arguments with stdin. The CLI memory sample comes from the end of the request.
+
+`wait_slot.py` runs once per Linux package. It checks seven lock and cancellation paths, counting quota checks and dispatches. In the lost-reply case the provider must receive exactly one request. A cancelled or expired wait must send none.
+
 ## Reading the JSON
 
 The timing suites discard a warmup and use three measured rounds. Script staging and log replay check byte counts in a single run. Times are medians in milliseconds from CLI launch through exit. Linux `wait4` includes user and system CPU from reaped descendants. The `stats` cases include the GNU time launcher in wall time and report CPU in 10 ms increments. Runner load and filesystem speed affect timings.
@@ -65,6 +81,21 @@ Linux `rchar` and `wchar` count logical bytes, including cached reads and pipe t
 State bytes count file contents, excluding fixtures and filesystem overhead. SSH timings include the local workload and relay. Wire bytes count the command, stdin and both output streams before SSH framing, encryption or compression. The simulation measures no network latency.
 
 ## Release measurements
+
+### Checking a batch and waiting for jobs
+
+On the [v0.3.7 release runner](https://github.com/1337isnot1337/stratopass/actions/runs/53059741258/job/164303778066), a single invocation handled 128 already finished jobs. Each query returned the same 1,040 bytes in the same order as the separate v0.3.6 calls. Grouped `wait` returned the first nonzero exit in argument order, 23.
+
+| Query | Separate calls, wall | One call, wall | Separate calls, child CPU | One call, child CPU |
+| --- | ---: | ---: | ---: | ---: |
+| `status --brief` | 193.662 ms | 3.165 ms | 182.382 ms | 3.052 ms |
+| `wait --brief` | 193.146 ms | 3.065 ms | 181.922 ms | 2.962 ms |
+
+These are medians of three local runs on Linux x86-64. No provider was involved. In a separate test, a one-second wait for a busy account used 3.529 ms of child CPU, made no quota calls and dispatched no job.
+
+If only the count is needed, `batch --check` validated the same 256 rows as `batch --dry-run --json` and printed 12 bytes instead of 33,538. That is 4 visible tokens instead of 9,474 with tiktoken 0.14.0 and `o200k_base`, excluding tool framing.
+
+For a 1 MiB random input and a 64-byte capture per stream, the SSH stand-in measured 1,400,066 bytes with v0.3.6 and 1,050,682 with v0.3.7. Child CPU fell from 103.252 to 84.703 ms. This measures the local wrapper and workload before SSH encryption or compression.
 
 ### Compact job status
 

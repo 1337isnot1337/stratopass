@@ -136,6 +136,7 @@ json read_accounts(const fs::path &path);
 Job account_job(const std::string &name, const json &record);
 void check_environment(const Job &job);
 void check_account_name(const std::string &name);
+bool fresh_quota_age(const json &age);
 json quota_snapshot(const std::string &absolute_bin, const fs::path &cancel_file = {});
 int transfer(const std::string &action, const Args &args);
 } // namespace sf

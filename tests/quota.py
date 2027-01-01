@@ -33,6 +33,11 @@ set -eu
 root=${0%/*}
 printf Q >> "$root/calls"
 [ "$#" -eq 1 ] && [ "$1" = accounts ] || exit 91
+if [ -n "${LIST_WITH:-}" ]; then
+    cli=$LIST_WITH
+    unset LIST_WITH  # Bound the test even when the adapter is called again.
+    "$cli" accounts --json > "$root/nested.json"
+fi
 {
     IFS= read -r code
     IFS= read -r data
@@ -268,3 +273,55 @@ printf dispatched
     invoke("accounts", "quota", "off")
     assert json.loads(invoke("accounts", "--json"))["edge"]["state"] == "ready"
     assert json.loads(invoke(*run, *command, calls="S"))["state"] == "done"
+
+    # A legal filename can still be unreadable by the registry's path validator.
+    bad_command, bad_locks = root / "quota\nadapter", root / "locks\r"
+    bad_command.symlink_to(adapter)
+    bad_locks.mkdir(mode=0o700)
+    before = config.read_bytes()
+    invoke("accounts", "quota", bad_command, "--pin", code=125)
+    invoke("accounts", "quota", adapter, "--lock-dir", bad_locks, code=125)
+    assert config.read_bytes() == before
+
+    # A same-basename adapter may consult the CLI through a different symlink.
+    # Nested inventory must fail closed without invoking the adapter again.
+    tool, nested = root / cli.name, root / "other name"
+    tool.symlink_to(adapter)
+    nested.symlink_to(cli)
+    invoke("accounts", "quota", tool)
+    env["LIST_WITH"] = str(nested)
+    set_reply({"edge": ready})
+    invoke("accounts", "quota", tool, "--pin", calls="Q")
+    del env["LIST_WITH"]
+    assert json.loads((root / "nested.json").read_bytes())["edge"]["state"] == "unavailable"
+
+    # Registration must not probe the adapter. Pinning still checks every alias.
+    invoke("accounts", "add", "spare", "--provider", "ssh", "-w", "other", "--bin", ssh)
+    invoke("accounts", "disable", "spare")
+    before = config.read_bytes()
+    disabled = dict(ready, state="disabled", age_s=900)
+    for status, age in (("disabled", 901), ("busy", None), ("unavailable", -1)):
+        set_reply(dict(edge=ready, spare=dict(ready, state=status, age_s=age)))
+        invoke(*pin, code=125, calls="Q")
+        assert config.read_bytes() == before
+    set_reply(dict(edge=ready, spare=disabled))
+    invoke(*pin, calls="Q")
+    saved = config.read_bytes()
+    spare = json.loads(saved)["accounts"]["spare"]
+    assert spare["disabled"] and spare["identity"] == identity
+    # Recheck even an identical request. Neither a failed probe nor subsequent
+    # identity drift on a disabled alias may replace the last committed pins.
+    invoke(*pin, calls="Q")
+    assert config.read_bytes() == saved
+    for row, error in ((disabled, 17), (dict(disabled, identity=changed), 0)):
+        set_reply(dict(edge=ready, spare=row), error)
+        invoke(*pin, code=125, calls="Q")
+        assert config.read_bytes() == saved
+
+    for name in ("edge", "spare"):
+        invoke("accounts", "remove", name)
+    assert json.loads(invoke("accounts", "--json")) == {}
+    invoke("accounts", "quota", "off")
+    assert json.loads(config.read_bytes()) == {"accounts": {}}
+    invoke("accounts", "add", "edge", "--provider", "ssh", "-w", "my-host", "--bin", ssh)
+    assert not json.loads(invoke("accounts", "--json"))["edge"]["quota_checked"]
