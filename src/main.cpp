@@ -53,7 +53,7 @@ const std::map<std::string, Provider> providers{{"ssh", {"ssh", "direct", true, 
                                                 {"claude", {"claude", "agent", false, run_claude}},
                                                 {"local", {"", "local", false, run_local}}};
 
-constexpr auto usage = R"(StratoPass 0.3.29  |  Run programs on cloud workspaces in your subscription
+constexpr auto usage = R"(StratoPass 0.3.30  |  Run programs on cloud workspaces in your subscription
 
   stratopass run     [options] -- PROGRAM [ARG ...]
   stratopass submit  [options] -- PROGRAM [ARG ...]
@@ -935,7 +935,7 @@ int report(const fs::path &dir, const json &m, bool machine, const std::string &
     return logs ? 0 : job_exit(m);
 }
 
-void work(Job &j, json &m) {
+void work(Job &j, json &m, const CommandPreview *planned = nullptr) {
     auto save = [&](const json &patch) {
         m.merge_patch(patch);
         persist(j.dir, m);
@@ -947,7 +947,18 @@ void work(Job &j, json &m) {
     try {
         // A blocked command should never queue for an account or query its quota.
         const auto limit = command_limit(j.provider);
-        if (limit.bytes && !fs::exists(cancel)) j.prepared_command = remote_command(j);
+        if (limit.bytes && !fs::exists(cancel)) {
+            // A miss updates only this worker's copy. Keep the shared plan read-only.
+            if (planned) {
+                auto local = *planned;
+                j.prepared_command = remote_command(j, &local);
+            } else {
+                j.prepared_command = remote_command(j);
+            }
+            // These providers only need the encoded command after this point.
+            j.script_body.reset();
+            j.stdin_body.reset();
+        }
         const bool oversized = limit.bytes && j.prepared_command.size() >= limit.bytes;
         if (!oversized && !j.account.empty() && !fs::exists(cancel)) {
             std::uint64_t waited = 0;
@@ -1088,7 +1099,7 @@ int worker(const Args &args) {
     return 0;
 }
 #endif
-int start(Request r, bool submit, json *result = nullptr) {
+int start(Request r, bool submit, json *result = nullptr, const CommandPreview *planned = nullptr) {
     auto &j = r.job;
     const auto &provider = providers.at(j.provider);
     json m = {{"provider", j.provider}, {"mode", provider.mode}, {"workspace", j.workspace},
@@ -1179,7 +1190,7 @@ int start(Request r, bool submit, json *result = nullptr) {
         }
     }
     if (!submit) {
-        work(j, m);
+        work(j, m, planned);
         return deliver();
     }
 #ifdef _WIN32
@@ -1238,7 +1249,7 @@ int command(const std::string &action, Args args) {
         return 0;
     }
     if (action == "--version") {
-        std::cout << "stratopass 0.3.29\n";
+        std::cout << "stratopass 0.3.30\n";
         return 0;
     }
     if (action == "completion") {
@@ -1297,7 +1308,7 @@ int command(const std::string &action, Args args) {
             }
             req.dry = dry;
             req.machine = true;
-            return start(std::move(req), false, &output);
+            return start(std::move(req), false, &output, &cache.commands);
         });
     }
     if (action == "push" || action == "pull") return transfer(action, args);

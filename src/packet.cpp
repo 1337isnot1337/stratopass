@@ -36,8 +36,8 @@ std::string decoded_input(const Script& bytes, Script* frame, const char* name, 
         if (!previous->bytes || (previous->bytes != bytes && *previous->bytes != *bytes))
             *previous = {bytes, {}, {}};
         auto& text = level == Z_BEST_SPEED ? previous->fast : previous->compact;
-        if (text.empty()) text = decoded_bytes(*bytes, level);
-        return text;
+        if (!text) text = std::make_shared<const std::string>(decoded_bytes(*bytes, level));
+        return *text;
     }
     auto packed = packed_bytes(*bytes, true, level);
     if (packed.empty()) {

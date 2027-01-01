@@ -1,4 +1,5 @@
 """Offline Raft integration. Pass the compiled CLI as argv[1]."""
+from hashlib import sha256
 import json
 import os
 from pathlib import Path
@@ -27,7 +28,7 @@ mode = os.environ["MODE"]
 box = os.environ["BOX"]
 args = sys.argv[1:]
 with (root / "trace").open("a") as trace:
-    print(json.dumps(args), file=trace)
+    print(json.dumps(args if mode != "batch" else args[:2]), file=trace)
 if args == ["info", box]:
     if mode == "missing":
         sys.exit(1)
@@ -102,3 +103,38 @@ for mode in ("interrupted", "disconnect", "lost", "corrupt"):
     check(mode, "unknown")
 check("normal", "done")
 check("normal", "failed", code=7)
+
+
+# Workers may see the same snapshot, file frames built in different buffers,
+# or different files of identical size. Check the bytes each program received.
+with tempfile.TemporaryDirectory() as tmp:
+    root = Path(tmp)
+    store = root / "state"
+    (root / "raft").write_text(fake)
+    (root / "raft").chmod(0o700)
+    (root / "python3").symlink_to(sys.executable)
+    (root / "sh").symlink_to("/bin/sh")
+    env = dict(HOME=tmp, PATH=tmp, STRATO_STATE=str(store), MODE="batch", BOX=box)
+    rows, expected = [], []
+    for letter in ("a", "b"):
+        (root / letter).write_bytes(bytes(range(256)) * 79 + letter.encode())
+        program = f"import sys\ndata = sys.stdin.buffer.read()\nprint('{letter}', sys.argv[1], data[-1])"
+        (root / (letter + ".py")).write_text(program + "\n#" + letter * 12000)
+    for i, letter in enumerate("abaabb"):
+        row = ["--provider", "raft", "-w", box, "--timeout", str(i + 20), "--tail", str(100 + i)]
+        name = "b" if i == 2 else letter
+        rows.append([*row, "--python", letter + ".py", "--stdin", name, "--", str(i)])
+        expected.append(f"{letter} {i} {ord(name)}\n".encode())
+        read = "import hashlib,sys;print(hashlib.sha256(open(sys.argv[1],'rb').read()).hexdigest())"
+        rows.append([*row, "--file", name, "--", "python3", "-I", "-c", read, name])
+        expected.append(sha256((root / name).read_bytes()).hexdigest().encode() + b"\n")
+    (root / "batch.json").write_text(json.dumps(rows))
+    result = subprocess.run([cli, "batch", "batch.json", "--json", "--jobs", "3"],
+                            cwd=root, env=env, capture_output=True, timeout=35)
+    assert result.returncode == 0 and not result.stderr, (result.returncode, result.stderr[:256])
+    jobs = json.loads(result.stdout)
+    assert len({row["id"] for row in jobs}) == len(jobs) == len(rows)
+    assert (root / "trace").read_text().count('"exec"') == len(rows)
+    for i, (job, output) in enumerate(zip(jobs, expected)):
+        assert job["exit"] == 0 and job["state"] == "done" and job["timeout"] == 20 + i // 2
+        assert (store / "jobs" / job["id"] / "stdout").read_bytes() == output
