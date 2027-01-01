@@ -33,12 +33,24 @@ struct PaneSize {
     size_t columns, rows, full_columns;
 };
 
+// Reserve 20 of the 80 rows for the UI and 16 columns for decorations.
+size_t pane_columns(size_t cells) {
+    return 16 + (cells + 59) / 60;
+}
+
+size_t redraw_columns(size_t command, size_t tail, std::string_view suffix = {}) {
+    // The wrapper writes stdout, its counts and digest, then stderr. If the
+    // count is visible, the suffix already contains the entire encoded stderr.
+    // Use its length only to size the screen. We still need one complete reply.
+    const auto stream = 4 * ((tail + 2) / 3);
+    const auto count = suffix.find(",\"stdout_dropped\":");
+    const auto err = count == suffix.npos ? stream : std::min(stream, suffix.size() - count);
+    const auto width = pane_columns(command + 512 + stream + err);
+    return std::clamp<size_t>((width + 127) / 128 * 128, 256, 4096);
+}
+
 PaneSize pane_size(size_t command, size_t tail, bool modern) {
-    // Allow for JSON, two Base64 streams, 20 rows of UI and 16 columns
-    // of line decorations. A full redraw fits both paste and reply.
-    const auto reply = [](size_t limit) { return 512 + 8 * ((limit + 2) / 3); };
-    const auto width = [](size_t cells) { return 16 + (cells + 59) / 60; };
-    const auto full = std::clamp<size_t>((width(command + reply(tail)) + 127) / 128 * 128, 256, 4096);
+    const auto full = redraw_columns(command, tail);
     // Keep the widest view when even a full redraw may need scrollback.
     if (!modern || full == 4096) return {full, 80, full};
 
@@ -47,8 +59,8 @@ PaneSize pane_size(size_t command, size_t tail, bool modern) {
     const auto limit = std::min<size_t>(tail, command > 4096 || full > 512 ? 4096 : 1024);
     // We verify the paste before Enter. It can scroll away as the reply
     // arrives, so the initial view only needs to fit the larger of the two.
-    const auto cells = std::max(command, reply(limit));
-    const auto columns = std::max<size_t>(160, (width(cells) + 31) / 32 * 32);
+    const auto cells = std::max(command, 512 + 8 * ((limit + 2) / 3));
+    const auto columns = std::max<size_t>(160, (pane_columns(cells) + 31) / 32 * 32);
     if (columns == full) return {full, 80, full};
     const auto usable = columns - 16;
     const auto rows = 20 + (cells + usable - 1) / usable;
@@ -151,7 +163,15 @@ fs::path title_executable() {
         throw std::runtime_error("Cannot locate StratoPass for Gemini");
     return fs::canonical(path.c_str());
 #else
-    return fs::canonical("/proc/self/exe");
+    const auto path = fs::read_symlink("/proc/self/exe");
+    std::error_code ec;
+    if (path.is_absolute() && fs::equivalent(path, "/proc/self/exe", ec)) return path;
+    // An upgrade can unlink the executable while this job waits for a
+    // slot. The callback runs in another process, so name our live worker.
+    const auto worker = fs::path("/proc") / std::to_string(::getpid()) / "exe";
+    if (!fs::equivalent(worker, "/proc/self/exe", ec))
+        throw std::runtime_error("Cannot locate StratoPass for Gemini");
+    return worker;
 #endif
 }
 
@@ -733,7 +753,9 @@ Outcome run_gemini(const Job &job, const Save &save) {
                     // The client kept no scrollback. Require the entire visible
                     // suffix in a single new packet, never join two captures.
                     resized_suffix = clipped->substr(0, clipped->find('}') + 1);
-                    terminal.call({"resize-window", "-x", std::to_string(full), "-y", "80"});
+                    const auto width = redraw_columns(command.size(), job.tail, resized_suffix);
+                    terminal.call({"resize-window", "-x", std::to_string(width > initial ? width : full),
+                                   "-y", "80"});
                     save({{"terminal_resized", true}});
                     until = std::min(until, Clock::now() + 5s);
                     delay = 125ms;

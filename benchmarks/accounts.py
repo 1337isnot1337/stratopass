@@ -4,12 +4,15 @@ Probe counts include one CLI warmup excluded from each median.
 import argparse
 from contextlib import ExitStack
 import fcntl
+from hashlib import sha256
 import json
 import os
 from pathlib import Path
 import resource
+import runpy
 from statistics import median
 import subprocess
+import sys
 import tempfile
 import time
 
@@ -97,15 +100,74 @@ def compare(binaries, root, size, fixture, locks):
                               median_wall_ms=round(wall, 3), median_cpu_ms=round(cpu, 3))))
 
 
+def queue_count(builds, root, locks):
+    # Both approaches see the same two waiters. In this fixture no other
+    # jobs are in preflight, so health's queued total matches the tickets.
+    history = runpy.run_path(str(Path(__file__).with_name("history.py")))
+    env = environment(root, {"edge": dict(provider="ssh", workspace="slot.invalid", bin=sys.executable)})
+    state = Path(env["STRATO_STATE"])
+    state.mkdir(mode=0o700)
+    history["seed"](state, remote=True)
+    slots = root / ".slots"
+    slots.mkdir(mode=0o700)
+    queue = slots / ".wait-edge"
+    queue.mkdir(mode=0o700)
+
+    def hold(path):
+        file = locks.enter_context(path.open("xb"))
+        fcntl.flock(file, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+    hold(slots / "edge.lock")
+    for job in ("a" * 16, "b" * 16):
+        directory = state / "jobs" / job
+        directory.mkdir(mode=0o700)
+        row = dict(id=job, account="edge", provider="ssh", state="queued", exit=None,
+                   created_ms=time.time_ns() // 1_000_000)
+        (directory / "meta.json").write_text(json.dumps(row))
+        hold(directory / "worker.lock")
+        hold(queue / (sha256(job.encode()).hexdigest() + ".wait"))
+
+    results = {"inventory_and_health": [], "inventory": []}
+    for trial in range(4):
+        for name, binary in list(zip(results, builds))[::1 if trial % 2 else -1]:
+            rows, cost = measure(binary, ["accounts", "--json"], env)
+            if rows["edge"]["state"] != "busy":
+                raise ValueError("occupied slot shown as available")
+            if name == "inventory_and_health":
+                report, extra = measure(binary, ["health", "--account", "edge", "--json"], env)
+                count = report["account_queue"]["edge"]["jobs"]
+                cost = tuple(a + b for a, b in zip(cost, extra))
+            else:
+                count = rows["edge"]["slot_waiters"]
+            if count != 2:
+                raise ValueError("wrong number of account waiters")
+            if trial:
+                results[name].append(cost)
+    report = dict(history_jobs=history["JOBS"], waiters=2, samples=3)
+    for name, samples in results.items():
+        wall, cpu = map(median, zip(*samples))
+        report[name] = dict(median_wall_ms=round(wall, 3), median_cpu_ms=round(cpu, 3))
+    print(json.dumps(report))
+
+
 def main():
     parser = BenchmarkParser(prog="accounts.py", description=__doc__)
-    parser.add_argument("--pinned-fixture", action="store_true",
-                        help="time offline inventory with distinct and shared pins instead of batch plans")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--pinned-fixture", action="store_true",
+                      help="time offline inventory with distinct and shared pins instead of batch plans")
+    mode.add_argument("--queue-fixture", action="store_true",
+                      help="compare a waiter count on v0.3.19 and the candidate")
     parser.add_argument("binary", type=Path, nargs="+")
     args = parser.parse_args()
     binaries = [p.resolve(strict=True) for p in args.binary]
     if len(set(binaries)) != len(binaries):
         parser.exit(2, "account benchmark requires distinct executable paths\n")
+    if args.queue_fixture:
+        if len(binaries) != 2:
+            parser.error("queue benchmark needs two builds")
+        with tempfile.TemporaryDirectory() as directory, ExitStack() as locks:
+            queue_count(binaries, Path(directory).resolve() / "registry", locks)
+        return
     fixtures = ("distinct", "shared") if args.pinned_fixture else ("batch",)
     for size in (11, 256):
         for fixture in fixtures:

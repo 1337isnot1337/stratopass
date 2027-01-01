@@ -21,6 +21,13 @@ args = sys.argv[1:]
 assert "TMUX" not in os.environ and "GEMINI_API_KEY" not in os.environ
 if Path(__file__).name == "agy":
     assert args == ["--version"]
+    if mode == "upgrade":
+        # Replace only the test's private copy. The title must still come
+        # from the running worker, even if its old path now runs another CLI.
+        new = root / "replacement"
+        new.write_text("#!/bin/sh\nexit 99\n")
+        new.chmod(0o700)
+        new.replace(root / "running")
     (root / "version-checked").touch()
     print("1.6.3" if mode == "old" else "1.6.4")
     sys.exit()
@@ -378,6 +385,9 @@ def check(mode, screens, actions, code=None, workspace=conversation, *, redraw=F
             script.write_bytes(b"printf '%s' '" + payload + b"' | 'argv probe' \"$@\"\n")
             command = ["--script", script, "--", *args]
         executable = cli
+        if mode == "upgrade":
+            executable = root / "running"
+            shutil.copy2(cli, executable)
         if mode == "trust":
             executable = root / "a user's $HOME \\ (test)" / "stratopass"
             executable.parent.mkdir()
@@ -640,6 +650,8 @@ check("precondition-busy", [remote, bash, collapsed, rejected, rejected], submit
 check("stale-before-receipt", [remote, bash, collapsed, "● ! $COMMAND old" + error + "\n● ! $COMMAND"], submit, 0)
 check("success", ["Loading conversation", remote, bash, bash, collapsed], submit, 0)
 check("title-wake", ["Loading conversation", remote, bash, collapsed, "running", "running"], submit, 23)
+if sys.platform.startswith("linux"):
+    check("upgrade", [remote, bash, collapsed], submit, 23)
 check("small-script", [remote, bash, "! $COMMAND\n" + bash], submit, 23)
 check("python-stdin", [remote, bash, "! $COMMAND\n" + bash], submit, 23, workspace=conversation.upper())
 check("binary-stdin", [remote, bash, collapsed], submit, 23)

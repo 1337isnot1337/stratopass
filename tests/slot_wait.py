@@ -118,6 +118,7 @@ with tempfile.TemporaryDirectory(prefix="stratopass slot ") as tmp:
         until(calls.exists, "fake SSH did not start")
         edge = invoke("accounts", "--json")["edge"]
         assert edge["state"] == "busy" and edge["busy"] is True, edge
+        assert "slot_waiters" not in edge
         active_now = invoke("health", "--account", "edge", "--json")
         assert "account_queue" not in active_now
         owner_info = active_now["account_in_flight"]["edge"]
@@ -131,6 +132,16 @@ with tempfile.TemporaryDirectory(prefix="stratopass slot ") as tmp:
         registered(1)
         successor = submit("next", "--wait-slot", "30")
         registered(2)
+        # A crashed waiter can leave a marker without its lock. A filename
+        # count would report a third job here.
+        stale = root / ".slots" / ".wait-edge" / ("f" * 64 + ".wait")
+        stale.touch(exist_ok=False)
+        until(lambda: invoke("accounts", "--json")["edge"].get("slot_waiters") == 2,
+              "missing registered account waiters")
+        assert not stale.exists()
+        brief = subprocess.check_output([cli, "accounts", "--brief"], env=env, cwd=root, timeout=5)
+        assert any(line.startswith(b"edge\tssh\tbusy\t") and line.endswith(b"\twaiting=2")
+                   for line in brief.splitlines()), brief
         occupied = invoke("health", "--account", "edge", "--json")
         assert occupied["account_queue"]["edge"]["jobs"] == 2
         assert occupied["account_in_flight"]["edge"]["jobs"] == 1
@@ -152,6 +163,7 @@ with tempfile.TemporaryDirectory(prefix="stratopass slot ") as tmp:
         assert "started_ms" not in result and calls.read_bytes() == b"H", result
         assert result["slot_wait_ms"] > 0, result
         registered(1)
+        assert invoke("accounts", "--json")["edge"]["slot_waiters"] == 1
         pending = invoke("status", successor, "--json")
         assert pending["state"] == "queued" and pending["wait_slot"] == 30, pending
         assert "slot_wait_ms" not in pending, pending
@@ -195,7 +207,8 @@ with tempfile.TemporaryDirectory(prefix="stratopass slot ") as tmp:
         assert wait(last, 0)["state"] == "done"
         assert calls.read_bytes() == b"HNNHNX"
         registered(0)
-        assert invoke("accounts", "--json")["edge"]["busy"] is False
+        edge = invoke("accounts", "--json")["edge"]
+        assert edge["busy"] is False and "slot_waiters" not in edge, edge
         if os.name == "nt":
             windows_cleanup()
             assert calls.read_bytes() == b"HNNHNXHN"
