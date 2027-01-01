@@ -137,6 +137,31 @@ The [Linux x86-64 check](https://github.com/1337isnot1337/stratopass/actions/run
 
 With `--one-per-account`, the second worker starts on the other account. [The benchmark](https://github.com/1337isnot1337/stratopass/blob/v0.3.18/benchmarks/batch_accounts.py) checks that jobs on each account run in file order and that results come back in the original order. These timings exclude network and provider startup.
 
+### Running 16 jobs with the same input
+
+When several batch jobs use the same files, StratoPass can reuse the bytes it compressed during the initial size check. It still builds a separate command for each job.
+
+The [Linux benchmark](https://github.com/1337isnot1337/stratopass/actions/runs/53137610353/job/164549833219) ran 16 jobs in sequence. In the first batch each job received the same 30 [Python files](https://github.com/1337isnot1337/stratopass/tree/v0.3.30/benchmarks) (208,625 bytes) and compiled a different module. In the second each job read 720,469 bytes from stdin. A local Raft stand-in executed each command once. The benchmark checked every job ID, input digest, output and exit code.
+
+| Median of three runs | v0.3.29 | v0.3.30 | Change |
+| --- | ---: | ---: | ---: |
+| Files, CLI CPU | 65 ms | 38 ms | -41.4% |
+| Files, total CPU | 1,236 ms | 1,229 ms | -0.5% |
+| Files, elapsed | 1,315 ms | 1,314 ms | under 0.1% |
+| Stdin, CLI CPU | 1,572 ms | 141 ms | -91.1% |
+| Stdin, total CPU | 2,286 ms | 818 ms | -64.2% |
+| Stdin, elapsed | 2,337 ms | 893 ms | -61.8% |
+
+The file batch used less CLI CPU and took about the same time to finish. Total CPU includes the stand-in and the programs it launched. Elapsed time excludes network and cloud startup. Run `python3 -I benchmarks/completed_batch.py V0329 CANDIDATE` to reproduce the comparison.
+
+A separate [preparation check](https://github.com/1337isnot1337/stratopass/blob/v0.3.30/benchmarks/command_limit.py) used the same 720,469 bytes as a script, stdin or a file. A busy account stopped all 16 rows after encoding and before dispatch. The table shows median CLI CPU time across three runs.
+
+| Input | v0.3.29 | v0.3.30 |
+| --- | ---: | ---: |
+| `--python` | 1,523 ms | 130 ms |
+| `--stdin` | 1,764 ms | 137 ms |
+| `--file` | 1,535 ms | 137 ms |
+
 ### Finding unconfirmed Codex agent jobs across accounts
 
 The [Linux benchmark](https://github.com/1337isnot1337/stratopass/actions/runs/53134831729/job/164541626019) looks for the ten newest unconfirmed Codex agent jobs across four accounts in a history of 5,000 synthetic jobs. In v0.3.28 the smallest query that included all ten returned 97 unconfirmed jobs. In v0.3.29, `stratopass list --provider codex-agent --state unknown --limit 10 --json` returns just those ten.
