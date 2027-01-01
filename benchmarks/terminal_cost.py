@@ -3,6 +3,9 @@
 Run terminal_cost.py BASELINE CANDIDATE with v0.3.5 first. Local stand-ins
 execute the generated command via /bin/sh. Count only that command's bytes,
 excluding tmux, Raft and receipt framing. Job IDs are fixed-width hex.
+
+With v0.3.10 first, append --viewport to compare terminal dimensions.
+These are cell counts, not estimates of memory, network traffic or CPU.
 """
 from base64 import b64encode
 from hashlib import shake_256
@@ -48,7 +51,9 @@ case "$0" in
     *tmux)
         shift 5
         case "$1" in
-            new-session) printf 'remote workspace\n' >pane ;;
+            new-session)
+                printf '%s %s\n' "${4-}" "${6-}" >dimensions
+                printf 'remote workspace\n' >pane ;;
             display-message) printf 'stratopass idle @SESSION@\n' ;;
             set-hook) : ;;
             capture-pane)
@@ -70,7 +75,7 @@ esac
 """.replace("@SESSION@", SESSION)
 
 
-def sample(binary, provider, workspace, args, tail):
+def sample(binary, provider, workspace, args, tail, *, viewport=False):
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp).resolve()
         state = root / "state"
@@ -101,18 +106,35 @@ def sample(binary, provider, workspace, args, tail):
         wire = (root / "wire").read_bytes()
         if not 0 < len(wire) < 128 * 1024 or not all(32 <= c <= 126 for c in wire):
             raise ValueError("invalid terminal command")
+        if viewport:
+            columns, rows = map(int, (root / "dimensions").read_text().split())
+            # Leave room for the UI, the paste, the envelope and both Base64 tails.
+            required = len(wire) + 512 + 8 * ((tail + 2) // 3)
+            if (columns - 16) * (rows - 20) < required:
+                raise ValueError("undersized terminal")
+            return dict(columns=columns, rows=rows, cells=columns * rows, paste_bytes=len(wire))
         return len(wire)
 
 
 def main():
-    if len(sys.argv) != 3:
-        raise SystemExit("usage: terminal_cost.py BASELINE CANDIDATE")
-    builds = [Path(arg).resolve(strict=True) for arg in sys.argv[1:]]
+    if len(sys.argv) < 3 or sys.argv[3:] not in ([], ["--viewport"]):
+        raise SystemExit("usage: terminal_cost.py BASELINE CANDIDATE [--viewport]")
+    builds = [Path(arg).resolve(strict=True) for arg in sys.argv[1:3]]
     if builds[0].samefile(builds[1]):
         raise SystemExit("terminal benchmark requires distinct builds")
     # Stay above the historical 2048-byte switch even after input compression.
     large = b64encode(shake_256(b"stratopass-terminal").digest(3072)).decode("ascii")
     report = {}
+    if sys.argv[3:]:
+        long_arg = b64encode(shake_256(b"long-paste").digest(8192)).decode("ascii")
+        for name, args, tail in (("short", ARGS, 7), ("medium", [*ARGS, large], 8192),
+                                 ("large_tail", [*ARGS, long_arg, "z" * 44500], 44500)):
+            old, new = (sample(path, "gemini", SESSION, args, tail, viewport=True) for path in builds)
+            if new["cells"] > old["cells"] or (name == "large_tail" and new["cells"] == old["cells"]):
+                raise ValueError("terminal size regression")
+            report[name] = dict(v0310=old, candidate=new, tail=tail)
+        print(json.dumps(report, separators=(",", ":")))
+        return
     for provider, workspace in (("gemini", SESSION), ("raft", BOX)):
         cases = report[provider] = {}
         for name, args, tail in (("small_script", ARGS, 7), ("argv_4k", [*ARGS, large], 8192)):

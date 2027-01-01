@@ -1,10 +1,10 @@
-# StratoPass 0.3.10 agent setup
+# StratoPass 0.3.11 agent setup
 
 Preserve files and settings. Never guess hosts, sign in automatically, copy credentials or accept trust prompts. Get explicit approval for charges or new Colab runtimes. Use `codex-agent` or `claude` only for requested model calls. Claude requires Git, sign-in and cloud uploads.
 
 ## Install if needed
 
-Check PATH and defaults. Reuse trusted `stratopass 0.3.10` binaries (`stratopass --version`).
+Check PATH and defaults. Reuse trusted `stratopass 0.3.11` binaries (`stratopass --version`).
 
 - Unix `"$HOME/.local/bin/stratopass"`
 - PowerShell `& "$env:LOCALAPPDATA\StratoPass\bin\stratopass.exe"`
@@ -15,8 +15,8 @@ Linux or macOS (Bash)
 
 ```bash
 set -euo pipefail
-curl -q -fsSL --proto '=https' --proto-redir '=https' -o install.sh https://raw.githubusercontent.com/1337isnot1337/stratopass/v0.3.10/scripts/install.sh
-expected=f36df5e38e93ba12b427587ffa0246f60e9a3d08c4c55292c1a7e9b74a58e769
+curl -q -fsSL --proto '=https' --proto-redir '=https' -o install.sh https://raw.githubusercontent.com/1337isnot1337/stratopass/v0.3.11/scripts/install.sh
+expected=721f38afd36a4fc185c008df06dbca6885caf5f968a143de939fee9770d45473
 if command -v sha256sum >/dev/null; then actual=$(sha256sum < install.sh); else actual=$(shasum -a 256 < install.sh); fi
 [[ ${actual%% *} == "$expected" ]] || exit 1
 bash install.sh
@@ -26,8 +26,8 @@ Windows (run in PowerShell 7 with `pwsh -NoProfile`)
 
 ```powershell
 $ErrorActionPreference = 'Stop'
-Invoke-WebRequest -Uri 'https://raw.githubusercontent.com/1337isnot1337/stratopass/v0.3.10/scripts/install.ps1' -OutFile install.ps1
-$expected = 'b51ffd40487aa1dbd7de5b7a96b6ef5b494963b40e1757e0bf4a68c2f1b59ff7'
+Invoke-WebRequest -Uri 'https://raw.githubusercontent.com/1337isnot1337/stratopass/v0.3.11/scripts/install.ps1' -OutFile install.ps1
+$expected = 'a34a5361fb011bde0343c61808ef7563cbe23d33fec9d24b972381117bb3d6f8'
 if ((Get-FileHash -Algorithm SHA256 .\install.ps1).Hash -ne $expected) { throw 'Installer checksum mismatch' }
 & .\install.ps1
 ```
@@ -43,6 +43,8 @@ Replace `--account NAME` with `--profile NAME` or Codex SSH `-w ALIAS` to skip a
 Listing or using accounts can run `quota_command`. Vet it first in `$STRATO_ACCOUNTS` or `accounts.json` beside `$STRATO_CONFIG` (default `${XDG_CONFIG_HOME:-$HOME/.config}/stratopass/config.json`, HOME falls back to USERPROFILE on Windows).
 
 For accounts, run `stratopass accounts --brief` once. Use only the requested account. Otherwise choose NAME from a `ready` row’s first field, preferring direct providers. Verify `quota unchecked` separately.
+
+Run `stratopass doctor` to check default executables offline. If a saved account is unavailable, check `missing` in `stratopass accounts --json`. For `--bin`, check the configured program’s path and permissions.
 
 ## Verify
 
@@ -62,7 +64,7 @@ After a successful remote check, offer to add the [optional instructions under S
 
 Follow the project’s compute policy before dispatch. A `busy` account can mean another job holds the slot. Check VM load separately. Run locally only when authorized.
 
-`--wait-slot SEC` requires `--account`. It waits for the local lock (default 0), separate from `--timeout`.
+`--wait-slot SEC` requires `--account`. It waits for the local lock (default 0), separate from `--timeout`. With a positive limit, `status ID --json` reports the actual wait in `slot_wait_ms`.
 
 ```sh
 stratopass run --account NAME --python analyze.py --stdin records.csv -- summary
@@ -74,4 +76,4 @@ Check a batch offline with `stratopass batch FILE --check` (count only). For lon
 
 Respect refusals. Never auto-retry. Lost output? Find the ID on stderr or via `stratopass list --limit 10 --json`. Check `stratopass status ID --json`. `blocked` means no dispatch. For unconfirmed jobs check the original account and session. Use `stratopass collect ID receipt.json` with the local ID and matching final JSON.
 
-https://github.com/1337isnot1337/stratopass/blob/v0.3.10/docs/reference.md
+https://github.com/1337isnot1337/stratopass/blob/v0.3.11/docs/reference.md
