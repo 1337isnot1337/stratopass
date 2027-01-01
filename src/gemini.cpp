@@ -42,10 +42,9 @@ PaneSize pane_size(size_t command, size_t tail, bool modern) {
     // Keep the widest view when even a full redraw may need scrollback.
     if (!modern || full == 4096) return {full, 80, full};
 
-    // Reserve 1 KiB per stream for ordinary jobs. Keep the larger starting
-    // pane for high-output jobs. A clipped result can still use the full
-    // width on the same client, without sending the command again.
-    const auto limit = std::min<size_t>(tail, full > 512 ? 4096 : 1024);
+    // Reserve 1 KiB per stream for ordinary jobs. For large pastes or output
+    // limits, allow 4 KiB before relying on a redraw of the original pane.
+    const auto limit = std::min<size_t>(tail, command > 4096 || full > 512 ? 4096 : 1024);
     const auto columns = std::max<size_t>(160, (width(limit) + 31) / 32 * 32);
     if (columns == full) return {full, 80, full};
     const auto usable = columns - 16;
