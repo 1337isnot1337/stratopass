@@ -138,6 +138,26 @@ int main() try {
         check((f.reader.finish(f.capture) == nullptr) == ok, "decoded reply limit");
         if (ok) check(f.reader.answer().size() == size, "shortened reply");
     }
+    // Match delimiters, escapes and multibyte characters exactly, including
+    // when the input callback and the JSON fragment end at different places.
+    for (size_t count : {16382u, 16383u, 16384u, 16385u, 32771u}) {
+        const std::string body(count, 'q');
+        const auto prefix = head + R"({"type":"item.completed","item":{"type":"agent_message","text":")";
+        const auto tail = R"("}})" "\n" + end;
+        const auto wire = prefix + body + R"(\\\"\u2603\n)" + "\xc3\xa9" + body + tail;
+        const auto expected = body + "\\\"\xe2\x98\x83\n\xc3\xa9" + body;
+        for (size_t chunk : {4093u, 16384u, 65536u}) {
+            Fixture f;
+            for (size_t i = 0; i < wire.size(); i += chunk)
+                f.feed(std::string_view(wire).substr(i, chunk));
+            check(!f.reader.finish(f.capture) && f.reader.answer() == expected, "split JSON text");
+        }
+        for (char bad : {'\0', '\x1f', '\n', '\r', '\t', '\x80'}) {
+            Fixture f;
+            f.feed(head + tool + body + bad + body + suffix + answer + end);
+            f.verify(false);
+        }
+    }
     for (const auto* invalid : {"\\q", "\xc0\x80", "\x01", "\\udc00", "\\u123"}) {
         Fixture f;
         f.feed(head + tool);

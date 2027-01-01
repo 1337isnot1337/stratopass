@@ -1,6 +1,7 @@
 """Offline Linux comparison. Run python3 -I benchmarks/codex_noise.py V037 CANDIDATE.
 
 Use trusted StratoPass builds. For v0.3.8 versus a streaming reader, append --tools.
+For v0.3.9 versus a later streaming reader, use --streaming instead.
 The only Codex executable on PATH runs the
 generated packet locally. Its reports use synthetic data and no credentials.
 Wall and child CPU times cover CLI launch through exit, including the stand-in,
@@ -89,7 +90,13 @@ if tool:
     head = b'{"item":{"aggregated_output":"'
     end = b'","type":"command_execution"},"type":"item.completed"}\n'
     sys.stdout.buffer.write(head)
-    fill(sys.stdout.buffer, tool, b"mock-private" * 4096)
+    if os.environ["BUILD_LOG"] == "1":
+        # JSON-escaped line breaks and quotes at compiler-log density.
+        line = '[142/503] Building CXX object "mock-private/CMakeFiles/core.dir/src/execute.cpp.o"\n'
+        block = json.dumps(line)[1:-1].encode("ascii").ljust(128, b" ") * 384
+    else:
+        block = b"mock-private" * 4096
+    fill(sys.stdout.buffer, tool, block)
     sys.stdout.buffer.write(end)
     size += len(head) + tool + len(end)
 sys.stdout.buffer.write(answer)
@@ -109,7 +116,7 @@ def child_cpu():
     return usage.ru_utime + usage.ru_stime
 
 
-def sample(binary, version, data, noise, events, tool_bytes=0):
+def sample(binary, version, data, noise, events, tool_bytes=0, build_log=False):
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp).resolve()
         state = root / "state"
@@ -118,7 +125,8 @@ def sample(binary, version, data, noise, events, tool_bytes=0):
         tool.chmod(0o700)
         (root / "python3").symlink_to(sys.executable)
         env = dict(HOME=str(root), PATH=str(root), TMPDIR=str(root), STRATO_STATE=str(state),
-                   THREAD=THREAD, NOISE=str(noise), EVENTS=str(events), TOOL=str(tool_bytes))
+                   THREAD=THREAD, NOISE=str(noise), EVENTS=str(events), TOOL=str(tool_bytes),
+                   BUILD_LOG="1" if build_log else "0")
         args = [binary, "run", "--provider", "codex-agent", "--timeout", "5", "--json",
                 "--stdin", "-", "--", "python3", "-I", "-c", PROGRAM]
         before = child_cpu()
@@ -172,18 +180,22 @@ def sample(binary, version, data, noise, events, tool_bytes=0):
 
 
 def main():
-    tools = sys.argv[3:] == ["--tools"]
-    if len(sys.argv) != 3 + tools or sys.platform != "linux":
-        raise SystemExit("Linux usage: codex_noise.py V037 CANDIDATE or V038 CANDIDATE --tools")
+    baseline = {(): "v037", ("--tools",): "v038", ("--streaming",): "v039"}.get(tuple(sys.argv[3:]))
+    if len(sys.argv) < 3 or not baseline or sys.platform != "linux":
+        raise SystemExit("Linux usage: codex_noise.py BASELINE CANDIDATE [--tools | --streaming]")
+    tools = baseline != "v037"
     os.umask(0o077)
     prior, candidate = (Path(arg).resolve(strict=True) for arg in sys.argv[1:3])
     if prior.samefile(candidate):
         raise SystemExit("expected distinct builds")
-    builds = {"v038" if tools else "v037": prior, "candidate": candidate}
+    builds = {baseline: prior, "candidate": candidate}
     for name, binary in builds.items():
         sample(binary, name, FULL + b"x", 0, 0)
     report = dict(samples=SAMPLES, oversized_stdin_rejected_bytes=len(FULL) + 1)
-    for case, spec in (TOOLS if tools else CASES).items():
+    cases = TOOLS.copy() if tools else CASES
+    if baseline == "v039":
+        cases["build_log"] = (*TOOLS["large_tool"], True)
+    for case, spec in cases.items():
         data, noise, events, *tool = spec
         samples = {name: [] for name in builds}
         for trial in range(SAMPLES + 1):

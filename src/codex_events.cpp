@@ -1,6 +1,7 @@
 #include "codex_events.hpp"
 #include "metrics.hpp"
 
+#include <algorithm>
 #include <set>
 #include <utility>
 
@@ -10,6 +11,8 @@ constexpr size_t mib = 1024 * 1024;
 constexpr size_t max_fields = 4096;
 constexpr auto truncated = "Codex CLI event output was truncated";
 constexpr size_t short_string = 256;
+constexpr size_t fragment_size = 1 + 16384; // includes the opening quote
+constexpr size_t line_limit = 16 * mib;
 // The complete event budget is distinct from the stricter 4 MiB receipt
 // limit. A valid completed turn can report usage even for an invalid receipt.
 constexpr size_t event_budget = 8 * mib;
@@ -129,7 +132,7 @@ void CodexEvents::fragment(bool last) {
         decoded = json::parse(part_, nullptr, false);
         part_.pop_back();
         if (!decoded.is_string()) {
-            if (!last && part_.size() < 1 + 16384 + 11) return;
+            if (!last && part_.size() < fragment_size + 11) return;
             return reject();
         }
         bytes = decoded.get_ref<const std::string&>();
@@ -151,7 +154,7 @@ void CodexEvents::fragment(bool last) {
 
 void CodexEvents::byte(char c) {
     if (!c) return reject();
-    if (++line_ > 16 * mib) return reject(truncated);
+    if (++line_ > line_limit) return reject(truncated);
     if (quoted_) {
         if (c == '"' && !escape_) {
             fragment(true);
@@ -162,7 +165,7 @@ void CodexEvents::byte(char c) {
         if (c == '\\' || static_cast<unsigned char>(c) >= 0x80) simple_ = false;
         escape_ = c == '\\' && !escape_;
         part_ += c;
-        if (part_.size() >= 1 + 16384) fragment(false);
+        if (part_.size() >= fragment_size) fragment(false);
         return;
     }
     if (c == ' ' || c == '\t' || c == '\r') {
@@ -248,8 +251,28 @@ void CodexEvents::line(bool lf) {
 void CodexEvents::append(std::string_view bytes) noexcept {
     // On invalid input, keep draining both pipes without killing the child.
     try {
-        for (char c : bytes) {
-            if (error_) break;
+        while (!bytes.empty() && !error_) {
+            // Tool transcripts usually contain long runs of plain ASCII. Copy a
+            // run in one step, stopping before any byte that needs JSON handling
+            // or could change which limit fails first.
+            if (quoted_ && !escape_ && part_.size() < fragment_size) {
+                const auto view = bytes.substr(0, std::min({fragment_size - part_.size(),
+                                                           wire_limit - wire_, line_limit - line_}));
+                const auto stop = std::find_if(view.begin(), view.end(), [](unsigned char c) {
+                    return c < 0x20 || c >= 0x80 || c == '"' || c == '\\';
+                });
+                const auto n = static_cast<size_t>(stop - view.begin());
+                if (n) {
+                    part_.append(view.data(), n);
+                    line_ += n;
+                    wire_ += n;
+                    bytes.remove_prefix(n);
+                    if (part_.size() == fragment_size) fragment(false);
+                    continue;
+                }
+            }
+            const char c = bytes.front();
+            bytes.remove_prefix(1);
             if (++wire_ > wire_limit) return reject(truncated);
             if (c == '\n') line(true);
             else byte(c);
