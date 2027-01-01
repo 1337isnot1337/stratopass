@@ -30,7 +30,7 @@ struct Job {
     bool python_script = false;
     Script stdin_body;
     size_t files = 0; // Number of explicit --file frames in stdin_body.
-    std::string terminal_command; // Prepared locally before taking a Gemini or Raft slot.
+    std::string prepared_command; // Encoded before waiting for a provider slot.
 };
 struct Outcome {
     std::string state;
@@ -95,18 +95,29 @@ std::string sha256(std::string_view s); // lower hex
 std::string sha256_base64(std::string_view s);
 std::string b64_encode(const std::string &s);
 std::string b64_decode(const std::string &s);
-inline constexpr size_t terminal_command_limit = 128 * 1024;
 inline constexpr char terminal_size_error[] =
     "Encoded command must be under 128 KiB. Split the input or use SSH.";
+inline constexpr char dock_size_error[] =
+    "Encoded Dock command too large (112 KiB limit). Stage files separately";
+struct CommandLimit {
+    size_t bytes;
+    const char *message;
+};
+inline constexpr CommandLimit command_limit(std::string_view provider) {
+    // Dock adds its supervisor and workspace checks to the same SSH argument.
+    if (provider == "dock") return {112 * 1024, dock_size_error};
+    if (provider == "gemini" || provider == "raft") return {128 * 1024, terminal_size_error};
+    return {0, nullptr};
+}
 // Serial batch planning can reuse the last encoded script and input while
 // still sizing each command with its own arguments, timeout and output limit.
-struct TerminalPreview {
+struct CommandPreview {
     struct Input {
         Script bytes;
         std::string fast, compact;
     } script, input;
 };
-std::string remote_command(const Job &j, TerminalPreview *preview = nullptr);
+std::string remote_command(const Job &j, CommandPreview *preview = nullptr);
 // SSH can send these as separate binary frames after the wrapper.
 struct CaptureInputs {
     Script script, input;
@@ -153,9 +164,22 @@ using BatchRun = std::function<int(const Args&, BatchPass, json&, std::string&, 
 int batch(const Args &args, const BatchRun &run);
 using JobVisitor = std::function<void(json)>;
 using ScanJobs = std::function<void(const JobVisitor &)>;
-int stats(ScanJobs scan, bool as_json);
 using JobFilter = std::function<bool(const json &)>;
 using ScanMatchingJobs = void (*)(const JobFilter &, const JobVisitor &);
+// Apply report filters before worker recovery. Only health defaults to a time window.
+struct ReportOptions {
+    enum class View { stats, health };
+    ReportOptions(const Args &args, View view);
+    bool operator()(const json &job) const;
+
+    std::uint64_t now;
+    unsigned seconds = 0;
+    bool machine = false, brief = false;
+
+private:
+    std::string_view account, provider;
+};
+int stats(ScanMatchingJobs scan, const Args &args);
 int health(ScanMatchingJobs scan, const Args &args);
 void write_brief(std::ostream &stream, const json &row, bool allow_omitted_exit = false);
 std::string job_summary(const json &row);

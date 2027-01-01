@@ -13,7 +13,9 @@ listing format with 4 KiB diagnostics on every job. Use --remote with
 v0.3.18 to compare both formats on small jobs with account and timing fields.
 The --remote fixture is offline and requires a 2 MiB drop in each format.
 Use --filter with v0.3.21 for ten unconfirmed jobs on one of ten accounts.
-Its baseline has the exact cutoff in advance. External filtering is untimed.
+Add --provider instead with v0.3.28 for ten unconfirmed Codex agent jobs
+across four accounts. Both baselines have the exact cutoff in advance.
+External filtering is untimed.
 """
 
 import argparse
@@ -36,7 +38,7 @@ class HistoryError(Exception):
     """Benchmark checks whose messages are safe to display."""
 
 
-def seed(root, large=False, remote=False, filtered=False):
+def seed(root, large=False, remote=False, filtered=False, by_provider=False):
     jobs = root / "jobs"
     jobs.mkdir(mode=0o700)
     records = []
@@ -56,6 +58,8 @@ def seed(root, large=False, remote=False, filtered=False):
                        remote_id="1638d27f-21fe-49b3-89ce-ec8fa85aed61")
         if filtered:
             row["account"] = f"build-{i % 10}"
+            if by_provider and i % 10 == 0:
+                row.update(provider="codex-agent", mode="agent", account=f"cloud-{(i // 10) % 4}")
             if i % 41 == 0:
                 row.update(state="unknown", exit=None)
                 del row["stdout_dropped"], row["stderr_dropped"]
@@ -123,20 +127,31 @@ def summarize(samples, include_median_peak=False):
     return result
 
 
-def compare_filter(baseline, candidate):
+def compare_filter(baseline, candidate, by_provider=False):
     # In the baseline even an agent that knows the exact cutoff has to
     # request every newer record to find the oldest of the ten matches.
     with tempfile.TemporaryDirectory() as tmp:
         env = {"HOME": tmp, "STRATO_STATE": tmp, "PATH": os.defpath}
-        history = seed(Path(tmp), remote=True, filtered=True)
-        matches = [r for r in history if r["account"] == "build-3" and r["state"] == "unknown"]
+        history = seed(Path(tmp), remote=True, filtered=True, by_provider=by_provider)
+        prior = [baseline, "list"]
+        if by_provider:
+            # This release can narrow the search to unconfirmed jobs first.
+            prior.extend(["--state", "unknown"])
+            history = [r for r in history if r["state"] == "unknown"]
+            matches = [r for r in history if r["provider"] == "codex-agent"]
+            selector = ["--provider", "codex-agent"]
+        else:
+            matches = [r for r in history if r["account"] == "build-3" and r["state"] == "unknown"]
+            selector = ["--account", "build-3"]
         selected = matches[:LIMIT]
         cutoff = history.index(selected[-1]) + 1
         assert len(matches) > LIMIT and cutoff > LIMIT
-        flags = ["list", "--state", "unknown", "--account", "build-3", "--limit", str(LIMIT)]
+        if by_provider:
+            assert len({r["account"] for r in selected}) == 4
+        flags = ["list", "--state", "unknown", *selector, "--limit", str(LIMIT)]
         compact = "".join(row["id"] + "\tunknown\t-\n" for row in selected).encode("ascii")
         cases = [
-            ("baseline", [baseline, "list", "--limit", str(cutoff), "--json"], listing(history[:cutoff])),
+            ("baseline", [*prior, "--limit", str(cutoff), "--json"], listing(history[:cutoff])),
             ("filtered", [candidate, *flags, "--json"], listing(selected)),
             ("brief", [candidate, *flags, "--brief"], compact),
         ]
@@ -147,16 +162,17 @@ def compare_filter(baseline, candidate):
                 if trial:
                     samples[name].append(result)
     report = {name: summarize(runs, True) for name, runs in samples.items()}
+    factor = 5 if by_provider else 100
     passed = (report["brief"]["output_bytes"] < report["filtered"]["output_bytes"] and
-              report["filtered"]["output_bytes"] * 100 < report["baseline"]["output_bytes"])
-    report.update(jobs=JOBS, accounts=10, matches=len(matches), cutoff=cutoff, limit=LIMIT,
+              report["filtered"]["output_bytes"] * factor < report["baseline"]["output_bytes"])
+    report.update(jobs=JOBS, accounts=13 if by_provider else 10, matches=len(matches), cutoff=cutoff, limit=LIMIT,
                   samples=SAMPLES, passed=passed)
     return report
 
 
-def compare(baseline, candidate, large=False, remote=False, filtered=False):
-    if filtered:
-        return compare_filter(baseline, candidate)
+def compare(baseline, candidate, large=False, remote=False, filtered=False, by_provider=False):
+    if filtered or by_provider:
+        return compare_filter(baseline, candidate, by_provider)
     with tempfile.TemporaryDirectory() as tmp:
         env = {"HOME": tmp, "STRATO_STATE": tmp, "PATH": os.defpath}
         history = seed(Path(tmp), large, remote)
@@ -209,7 +225,7 @@ def compare(baseline, candidate, large=False, remote=False, filtered=False):
 class BenchmarkParser(argparse.ArgumentParser):
     def error(self, message):
         # argparse normally echoes unexpected arguments, including private paths.
-        self.exit(2, "Expected history.py BASELINE CANDIDATE [--large | --remote | --filter]\n")
+        self.exit(2, "Expected history.py BASELINE CANDIDATE [--large | --remote | --filter | --provider]\n")
 
 
 if __name__ == "__main__":
@@ -220,10 +236,11 @@ if __name__ == "__main__":
     modes.add_argument("--large", action="store_true", help="check full-list memory with 4 KiB diagnostics")
     modes.add_argument("--remote", action="store_true", help="use offline records with account and timing fields")
     modes.add_argument("--filter", action="store_true", help="find recent jobs by account and state")
+    modes.add_argument("--provider", action="store_true", help="find jobs from one provider across accounts")
     args = parser.parse_args()
     try:
         report = compare(str(args.baseline.resolve(strict=True)), str(args.candidate.resolve(strict=True)),
-                         large=args.large, remote=args.remote, filtered=args.filter)
+                         large=args.large, remote=args.remote, filtered=args.filter, by_provider=args.provider)
         print(json.dumps(report, separators=(",", ":")))
     except KeyboardInterrupt:
         raise SystemExit(130) from None

@@ -574,7 +574,7 @@ Outcome run_gemini(const Job &job, const Save &save) {
         // when new-session receives an argument vector directly.
         if (agy.ends_with(';') || agy.starts_with('-'))
             throw std::runtime_error("Invalid Gemini executable");
-        const auto &command = job.terminal_command;
+        const auto &command = job.prepared_command;
         if (command.empty() || std::any_of(command.begin(), command.end(),
                                            [](unsigned char c) { return c < 32 || c > 126; }))
             throw std::runtime_error("Gemini requires a single printable command");

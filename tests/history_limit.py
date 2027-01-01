@@ -101,10 +101,10 @@ with tempfile.TemporaryDirectory() as tmp:
 
     # The registry may have changed or disappeared. Match the exact saved
     # account first, then select the newest matching jobs in their current state.
-    def save(n, account, status, code, time, **extra):
+    def save(n, account, status, code, time, provider="gemini", **extra):
         directory = jobs / f"{n:016x}"
         directory.mkdir(mode=0o777 if os.name == "nt" else 0o700)
-        row = dict(id=directory.name, provider="gemini", state=status, exit=code, account=account,
+        row = dict(id=directory.name, provider=provider, state=status, exit=code, account=account,
                    created_ms=time, remote_id=remote_id, message="history-canary", **extra)
         (directory / "meta.json").write_bytes(json.dumps(row).encode())
         return row
@@ -129,7 +129,9 @@ with tempfile.TemporaryDirectory() as tmp:
         assert p.returncode == 0 and not p.stderr and p.stdout == "".join(lines[:limit]).encode()
     args = ("--state", "failed", "--brief")
     assert listing(*args, "--limit", "1").stdout == lines[0].encode()
-    for flags in (("--brief", "--json"), ("--account",), ("--state",), ("--account", "../bad"),
+    for flags in (("--provider",), ("--provider", ""), ("--provider", "invalid"),
+                  ("--provider", "gemini", "--provider", "local"),
+                  ("--brief", "--json"), ("--account",), ("--state",), ("--account", "../bad"),
                   ("--account", "build", "--account", "other"), ("--state", "err"),
                   ("--state", "queued", "--state", "unknown"), ("--brief", "--brief"),
                   ("--limit", "2", "--limit", "1")):
@@ -155,6 +157,15 @@ with tempfile.TemporaryDirectory() as tmp:
     (folder / "worker.lock").touch()
     (folder / "stdin").write_bytes(b"history-canary")
     original = (folder / "meta.json").read_bytes()
+    other = save(209, "Build", "unknown", None, 220, provider="codex-agent")
+    assert json.loads(listing("--provider", "codex-agent", "--json").stdout) == [other]
+    assert listing("--account", "Build", "--provider", "codex", "--brief").stdout == b""
+    assert listing("--provider", "codex-agent", "--limit", "1", "--state", "unknown",
+                   "--brief").stdout == f"{other['id']}\tunknown\t-\n".encode()
+    assert (folder / "meta.json").read_bytes() == original and (folder / "stdin").exists()
+    both = listing("--provider", "gemini", "--account", "build", "--state", "unknown",
+                   "--limit", "1", "--json")
+    assert json.loads(both.stdout) == [newer]
     assert json.loads(listing("--account", "build", "--json").stdout) == [fail, newer, older]
     assert (folder / "meta.json").read_bytes() == original and (folder / "stdin").exists()
     result = listing("--account", "elsewhere", "--state", "unknown", "--brief")

@@ -10,6 +10,20 @@ inline bool receipt_provider(std::string_view name) {
            name == "colab-ssh" || name == "raft" || name == "dock";
 }
 
+inline bool known_provider(std::string_view name) {
+    return name == "codex" || name == "ssh" || name == "local" || receipt_provider(name);
+}
+
+// Only match saved names. An account may have changed providers since the run.
+inline bool matches_target(const json &job, std::string_view account, std::string_view provider) {
+    const auto matches = [&](const char *key, std::string_view name) {
+        if (name.empty()) return true;
+        auto it = job.find(key);
+        return it != job.end() && it->is_string() && it->get_ref<const std::string &>() == name;
+    };
+    return matches("provider", provider) && matches("account", account);
+}
+
 inline bool active_state(std::string_view state) {
     return state == "queued" || state == "submitting" || state == "running";
 }

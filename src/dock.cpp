@@ -57,16 +57,7 @@ Outcome run_dock(const Job &j, const Save &save) {
     if (fs::exists(cancel)) return {"cancelled", 130, "Cancelled before submission"};
     // Dock merges the command's file descriptors. The wrapper preserves both
     // byte streams and records the program's exit independently of the SSH job.
-    std::string source;
-    try {
-        source = python_source(j);
-    } catch (const std::exception &) {
-        return {"blocked", {}, "Could not prepare Dock command or script"};
-    }
-    // Dock puts its supervisor, quoting and workspace checks into the same
-    // SSH argument. Reserve 16 KiB under Linux's 128 KiB argument limit.
-    if (source.size() >= 112 * 1024)
-        return {"blocked", {}, "Encoded Dock command too large (112 KiB limit). Stage files separately"};
+    if (j.prepared_command.empty()) return {"blocked", {}, "Missing Dock command"};
     if (!portal(reply(dock({"ls", "--json"})), j.workspace))
         return {"blocked", {}, "Check dock ls --json for a registered Codex portal workspace"};
     // -w prevents implicit provisioning and worktree uploads. Let the wrapper
@@ -74,7 +65,7 @@ Outcome run_dock(const Job &j, const Save &save) {
     Args args{
         "run", "-w",      j.workspace, "-d", "--json", "--for", std::to_string(j.timeout + 15LL) + "s",
         "--",  "python3", "-I",        "-c"};
-    args.push_back(std::move(source));
+    args.push_back(j.prepared_command);
     if (fs::exists(cancel)) return {"cancelled", 130, "Cancelled before submission"};
     save({{"state", "submitting"}});
     const auto ack = reply(dock(std::move(args), 90));

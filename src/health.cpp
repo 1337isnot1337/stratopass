@@ -3,8 +3,6 @@
 
 #include <algorithm>
 #include <array>
-#include <charconv>
-#include <chrono>
 #include <iostream>
 #include <iterator>
 #include <set>
@@ -21,8 +19,7 @@ const json &field(const json &job, const char *key) {
 std::string provider_name(const json &value) {
     if (!value.is_string()) return "unknown";
     const auto &name = value.get_ref<const std::string &>();
-    if (name == "codex" || name == "ssh" || name == "local" || receipt_provider(name))
-        return name;
+    if (known_provider(name)) return name;
     return "unknown";
 }
 
@@ -30,6 +27,8 @@ std::string provider_name(const json &value) {
 const char *cli_reason(const std::string &provider, std::string_view state, const json &message) {
     const auto *text = message.get_ptr<const std::string *>();
     if (!text) return nullptr;
+    if (state == "blocked" && provider == "dock" && *text == dock_size_error)
+        return "command_too_large";
     if (state == "blocked" && (provider == "gemini" || provider == "raft")) {
         // Include the provider-specific messages stored by earlier releases.
         if (*text == terminal_size_error ||
@@ -196,31 +195,10 @@ struct Summary {
 } // namespace
 
 int health(ScanMatchingJobs scan, const Args &args) {
-    std::string_view filter;
-    bool machine = false, brief = false, since = false;
-    unsigned seconds = 86400;
-    for (size_t i = 0; i < args.size(); ++i) {
-        if (args[i] == "--json" && !machine && !brief) {
-            machine = true;
-        } else if (args[i] == "--brief" && !machine && !brief) {
-            brief = true;
-        } else if (args[i] == "--account" && filter.empty() && i + 1 < args.size()) {
-            check_account_name(args[++i]);
-            filter = args[i];
-        } else if (args[i] == "--since" && !since && i + 1 < args.size()) {
-            since = true;
-            const auto &arg = args[++i];
-            const auto [end, err] = std::from_chars(arg.data(), arg.data() + arg.size(), seconds);
-            if (err != std::errc{} || end != arg.data() + arg.size() || !seconds)
-                throw std::invalid_argument("--since requires a positive number of seconds");
-        } else {
-            throw std::invalid_argument("expected health [--since SECONDS] [--account NAME] [--brief|--json]");
-        }
-    }
-
-    using namespace std::chrono;
-    const std::uint64_t now =
-        duration_cast<milliseconds>(system_clock::now().time_since_epoch()).count();
+    const ReportOptions options(args, ReportOptions::View::health);
+    const auto now = options.now;
+    const auto seconds = options.seconds;
+    const bool machine = options.machine, brief = options.brief;
     Summary overall;
     size_t invalid_count = 0;
     std::map<std::string, Summary> providers, accounts;
@@ -234,14 +212,8 @@ int health(ScanMatchingJobs scan, const Args &args) {
     std::map<std::string, size_t> client_signals;
     std::map<std::string, size_t> cli_counts;
     bool limited = false, possible_launch_error = false;
-    const auto include = [&](const json &job) {
-        const auto *created = field(job, "created_ms").get_ptr<const json::number_unsigned_t *>();
-        if (!created || *created > now || now - *created > seconds * 1000ULL) return false;
-        if (filter.empty()) return true;
-        const auto *account = field(job, "account").get_ptr<const std::string *>();
-        return account && *account == filter;
-    };
-    scan(include, [&](const json &job) {
+    bool dock_oversized = false, terminal_oversized = false;
+    scan(options, [&](const json &job) {
         const auto time = job.at("created_ms").get<std::uint64_t>();
         // Only validated states may contribute a diagnostic or suggest collection.
         const auto &code = field(job, "exit");
@@ -332,6 +304,10 @@ int health(ScanMatchingJobs scan, const Args &args) {
         if (const auto *cause = cli_reason(provider, state, message)) {
             reason = cause;
             ++cli_counts[cause];
+            if (std::string_view(cause) == "command_too_large") {
+                if (provider == "dock") dock_oversized = true;
+                else terminal_oversized = true;
+            }
         } else if (state == "unknown") {
             if (provider == "codex-agent" &&
                 message == "Codex reported it declined execution; verify the original session") {
@@ -396,7 +372,11 @@ int health(ScanMatchingJobs scan, const Args &args) {
         }
         hint += " only, use stratopass collect ID FILE.";
     }
-    if (cli_counts.contains("command_too_large")) {
+    if (dock_oversized) {
+        if (!hint.empty()) hint += ' ';
+        hint += dock_size_error;
+    }
+    if (terminal_oversized) {
         if (!hint.empty()) hint += ' ';
         hint += terminal_size_error;
     }

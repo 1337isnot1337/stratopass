@@ -36,6 +36,8 @@ with tempfile.TemporaryDirectory() as tmp:
 
     for args in (("--since",), ("--since", "0"), ("--since", "-1"), ("--since", "3s"),
                  ("--since", "18446744073709551616"), ("--since", "1", "--since", "2"),
+                 ("--provider",), ("--provider", ""), ("--provider", "CODEX"),
+                 ("--provider", "canary"), ("--provider", "ssh", "--provider", "codex"),
                  ("--account",), ("--account", ""), ("--account", "--json"), ("--account", ".bad"),
                  ("--account", "a/b"), ("--account", "x" * 65), ("--account", "a", "--account", "b"),
                  ("--brief", "--brief"), ("--brief", "--json"), ("--json", "--brief"),
@@ -78,6 +80,18 @@ with tempfile.TemporaryDirectory() as tmp:
     record(10, "failed", 0, created_ms=now + 86400000)
     record(11, "canary", 40, account="canary@example.org", provider="canary", exit="canary",
            stdout_dropped="canary", stderr_dropped=-1)
+
+    # Filter by the recorded provider before inspecting pending inputs.
+    cloud = json.loads(health("--provider", "codex", "--json"))
+    assert cloud["overall"]["jobs"] == cloud["overall"]["unknown"] == 1
+    assert cloud["providers"] == {"codex": cloud["overall"]}
+    assert cloud["accounts"] == {"lab": cloud["overall"]}
+    assert [e["id"] for e in cloud["recent_failures"]] == [f"{5:016x}"]
+    assert json.loads(health("--account", "lab", "--provider", "codex", "--json")) == cloud
+    assert json.loads(health("--provider", "codex-agent", "--json"))["overall"]["jobs"] == 0
+    assert json.loads(health("--account", "lab", "--provider", "ssh", "--json"))["overall"]["jobs"] == 0
+    assert json.loads(health("--provider", "claude", "--json"))["overall"]["awaiting_receipt"] == 1
+    assert (stopped / "script").exists()
 
     report = json.loads(health("--json"))
     saved = json.loads((stopped / "meta.json").read_bytes())
@@ -754,3 +768,15 @@ with tempfile.TemporaryDirectory() as tmp:
     assert matched == {61, 62, 63, 64}
     assert sizes["hint"].count(size_message) == 1 and "canary" not in json.dumps(sizes)
     check_brief(sizes, "--account", "sizes", "--brief")
+
+    dock_message = "Encoded Dock command too large (112 KiB limit). Stage files separately"
+    for i, (provider, state, message) in enumerate((
+        ("dock", "blocked", dock_message), ("dock", "unknown", dock_message),
+        ("gemini", "blocked", dock_message), ("dock", "blocked", size_message),
+    ), 80):
+        record(i, state, 3, provider=provider, account="portals", message=message, exit=None)
+    portals = json.loads(health("--account", "portals", "--json"))
+    assert portals["reason_counts"]["command_too_large"] == 1
+    assert "112 KiB" in portals["hint"] and "128 KiB" not in portals["hint"]
+    both = json.loads(health("--json"))
+    assert both["hint"].count("112 KiB") == both["hint"].count("128 KiB") == 1

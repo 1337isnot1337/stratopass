@@ -25,7 +25,7 @@ Outcome run_raft(const Job& j, const Save& save) {
 
     Proc p;
     try {
-        const auto& command = j.terminal_command;
+        const auto& command = j.prepared_command;
         if (command.empty()) return {"blocked", {}, "Missing Raft command"};
         const auto bin = j.bin.empty() ? "raft" : j.bin;
         p.cancel_file = j.dir / "cancel";

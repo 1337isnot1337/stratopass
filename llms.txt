@@ -1,10 +1,10 @@
-# StratoPass 0.3.28 agent setup
+# StratoPass 0.3.29 agent setup
 
 Preserve files and settings. Never guess hosts, sign in automatically, copy credentials or accept trust prompts. Get explicit approval for charges or new Colab runtimes. Use `codex-agent` or `claude` only for requested model calls. Claude requires Git, sign-in and cloud uploads.
 
 ## Install if needed
 
-Check PATH and defaults. Reuse trusted `stratopass 0.3.28` binaries (`stratopass --version`).
+Check PATH and defaults. Reuse trusted `stratopass 0.3.29` binaries (`stratopass --version`).
 
 - Unix `"$HOME/.local/bin/stratopass"`
 - PowerShell `& "$env:LOCALAPPDATA\StratoPass\bin\stratopass.exe"`
@@ -15,8 +15,8 @@ Linux or macOS (Bash)
 
 ```bash
 set -euo pipefail
-curl -q -fsSL --proto '=https' --proto-redir '=https' -o install.sh https://raw.githubusercontent.com/1337isnot1337/stratopass/v0.3.28/scripts/install.sh
-expected=6c85a2c7da9236d6fe77db391dc7db3074f2456e103c8e3b9617a1fe0eb9b896
+curl -q -fsSL --proto '=https' --proto-redir '=https' -o install.sh https://raw.githubusercontent.com/1337isnot1337/stratopass/v0.3.29/scripts/install.sh
+expected=3467203835df9da8fc08e462183ae2611b286445f8d401c728ba6b261c5d37e3
 if command -v sha256sum >/dev/null; then actual=$(sha256sum < install.sh); else actual=$(shasum -a 256 < install.sh); fi
 [[ ${actual%% *} == "$expected" ]] || exit 1
 bash install.sh
@@ -26,8 +26,8 @@ Windows (run in PowerShell 7 with `pwsh -NoProfile`)
 
 ```powershell
 $ErrorActionPreference = 'Stop'
-Invoke-WebRequest -Uri 'https://raw.githubusercontent.com/1337isnot1337/stratopass/v0.3.28/scripts/install.ps1' -OutFile install.ps1
-$expected = '11846f929dd5333078a281cf9fb57b4e7097992469f359f42c358b87f20fa3ea'
+Invoke-WebRequest -Uri 'https://raw.githubusercontent.com/1337isnot1337/stratopass/v0.3.29/scripts/install.ps1' -OutFile install.ps1
+$expected = '157a95bcc0e768734ebc078574cb2b1d9f97029c0d615e5084880cf09aef4ec3'
 if ((Get-FileHash -Algorithm SHA256 .\install.ps1).Hash -ne $expected) { throw 'Installer checksum mismatch' }
 & .\install.ps1
 ```
@@ -62,7 +62,7 @@ After a successful remote check, offer to add the [optional instructions under S
 
 ## Requested jobs
 
-Follow the project’s compute policy. On a `busy` account, `waiting=N` counts jobs waiting for the local slot. For job ages, run `stratopass health --account NAME`. Check VM load separately. Run locally only when authorized.
+Follow the project’s compute policy. On a `busy` account, `waiting=N` counts jobs waiting for the local slot. For job ages, run `stratopass health --account NAME`. Compare recent start delays and runtimes with `stratopass stats --account NAME --since 3600 --json`. Check VM load separately. Run locally only when authorized.
 
 Add `--wait-slot SEC` to `--account NAME` to wait for a slot. Workers sharing the same local registry and alias take turns in queue order. The wait defaults to zero and is separate from `--timeout`. With a positive limit, `status ID --json` reports the actual wait in `slot_wait_ms`.
 
@@ -86,6 +86,6 @@ For noisy commands, use `stratopass run --account NAME --brief -- make test`. It
 
 For long jobs, keep the client online. Use `submit` then `stratopass wait ID [ID ...] --brief` once (up to 256 distinct jobs, rows in order). `--brief` with `status`, `wait` or `result` shows state, exit and any dropped byte counts. `wait ID --tail 512` replays tails. `result ID --require-complete` rejects partial logs.
 
-Respect refusals. Never auto-retry. Find lost job IDs with `stratopass list --account NAME --limit 10 --brief`. Omit `--account NAME` for all jobs. Add `--state unknown` for unconfirmed exits. Check `stratopass status ID --json`. `blocked` means no dispatch. For unconfirmed jobs check the original account and session. Use `stratopass collect ID receipt.json` with the local ID and matching final JSON.
+Respect refusals. Never auto-retry. Find lost job IDs with `stratopass list --account NAME --limit 10 --brief`. Use `--provider codex-agent` to find Codex agent jobs across accounts. Omit both filters for all jobs. Add `--state unknown` for unconfirmed exits. Check `stratopass status ID --json`. `blocked` means no dispatch. For unconfirmed jobs check the original account and session. Use `stratopass collect ID receipt.json` with the local ID and matching final JSON.
 
-https://github.com/1337isnot1337/stratopass/blob/v0.3.28/docs/reference.md
+https://github.com/1337isnot1337/stratopass/blob/v0.3.29/docs/reference.md
