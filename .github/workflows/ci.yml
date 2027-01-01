@@ -500,6 +500,15 @@ jobs:
           python3 -I benchmarks/history.py "$RUNNER_TEMP/v0334/bin/stratopass" "$PWD/stage/bin/stratopass" --truncated
           bash scripts/install.sh --from "$PWD/dist" --prefix "$RUNNER_TEMP/v0334"
           cmp "$RUNNER_TEMP/v0334/bin/stratopass" "$PWD/stage/bin/stratopass"
+      - name: Check cancelled Gemini waits and upgrades from v0.3.35
+        run: |
+          curl --proto '=https' --proto-redir '=https' -fsSL --retry 2 https://github.com/1337isnot1337/stratopass/releases/download/v0.3.35/stratopass-linux-x86_64.tar.gz -o "$RUNNER_TEMP/v0335.tar.gz"
+          echo "b48799fb313258f1589872abc1dcfa3ed422067b1698cbe8b35a5a83bdc143ac  $RUNNER_TEMP/v0335.tar.gz" | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/v0335"
+          tar -xzf "$RUNNER_TEMP/v0335.tar.gz" -C "$RUNNER_TEMP/v0335" bin/stratopass
+          python3 -I benchmarks/gemini_cancel.py "$RUNNER_TEMP/v0335/bin/stratopass" "$PWD/stage/bin/stratopass"
+          bash scripts/install.sh --from "$PWD/dist" --prefix "$RUNNER_TEMP/v0335"
+          cmp "$RUNNER_TEMP/v0335/bin/stratopass" "$PWD/stage/bin/stratopass"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: verified-release

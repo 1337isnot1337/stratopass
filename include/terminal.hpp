@@ -10,6 +10,9 @@ class Terminal {
     fs::path temp;
 
   public:
+    struct Cancelled : std::runtime_error {
+        Cancelled() : std::runtime_error("Terminal operation cancelled") {}
+    };
     class CaptureError : public std::runtime_error {
       public:
         const bool empty_read, no_server;
@@ -45,7 +48,8 @@ class Terminal {
         p.args.insert(p.args.end(), args.begin(), args.end());
         p.input = input;
         auto r = execute(p);
-        if (r.code != 0 || r.timed_out || r.cancelled || r.truncated || r.launch_failed) {
+        if (r.cancelled) throw Cancelled{};
+        if (r.code != 0 || r.timed_out || r.truncated || r.launch_failed) {
             if (!args.empty() && (args.front() == "capture-pane" || args.front() == "display-message"))
                 throw CaptureError(r, temp / "socket");
             throw std::runtime_error("Private terminal unavailable. Check tmux and provider sign-in");

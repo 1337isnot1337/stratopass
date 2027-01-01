@@ -102,6 +102,9 @@ std::string sha256(std::string_view s); // lower hex
 std::string sha256_base64(std::string_view s);
 std::string b64_encode(const std::string &s);
 std::string b64_decode(const std::string &s);
+inline constexpr char gemini_wait_cancelled[] =
+    "Gemini wait cancelled. The remote command may still be running. "
+    "Check the original session before retrying.";
 inline constexpr char terminal_size_error[] =
     "Encoded command must be under 128 KiB. Split the input or use SSH.";
 inline constexpr char dock_size_error[] =
