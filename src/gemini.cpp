@@ -163,7 +163,15 @@ fs::path title_executable() {
         throw std::runtime_error("Cannot locate StratoPass for Gemini");
     return fs::canonical(path.c_str());
 #else
-    return fs::canonical("/proc/self/exe");
+    const auto path = fs::read_symlink("/proc/self/exe");
+    std::error_code ec;
+    if (path.is_absolute() && fs::equivalent(path, "/proc/self/exe", ec)) return path;
+    // An upgrade can unlink the executable while this job waits for a
+    // slot. The callback runs in another process, so name our live worker.
+    const auto worker = fs::path("/proc") / std::to_string(::getpid()) / "exe";
+    if (!fs::equivalent(worker, "/proc/self/exe", ec))
+        throw std::runtime_error("Cannot locate StratoPass for Gemini");
+    return worker;
 #endif
 }
 
