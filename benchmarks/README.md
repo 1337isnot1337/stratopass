@@ -86,6 +86,17 @@ Use `--python-only` to compare `print('hello')` three ways without running the e
 
 Use `python3 benchmarks/codex_usage.py --cli codex THREAD_UUID` for provider-reported usage when available. Counters may cover several turns.
 
+### Codex command logs
+
+The [v0.3.9 release check](https://github.com/1337isnot1337/stratopass/actions/runs/53072029183/job/164343690608) fed a synthetic command log to each Linux x86-64 binary before a valid result. The program exited with code 23. Both versions preserved the result after a 6 MiB log. Only v0.3.9 preserved it after a 9 MiB log.
+
+| Log | v0.3.8 memory | v0.3.9 memory | v0.3.8 wall time | v0.3.9 wall time |
+| --- | ---: | ---: | ---: | ---: |
+| 6 MiB | 14,564 KiB | 6,716 KiB | 148 ms | 120 ms |
+| 9 MiB | 22,516 KiB | 6,680 KiB | 95 ms | 133 ms |
+
+The 9 MiB timings cover different outcomes. Both versions rejected a line over 16 MiB. The [benchmark](https://github.com/1337isnot1337/stratopass/blob/v0.3.9/benchmarks/codex_noise.py) reports medians of three trials after a warmup. It samples the CLI’s memory high-water mark before the provider exits, so it misses later peaks. Wall time includes the local stand-in and excludes network and cloud startup.
+
 ### Account checks and result collection
 
 The [v0.3.8 candidate run](https://github.com/1337isnot1337/stratopass/actions/runs/53064944859/job/164320899967) compared Linux x86-64 binaries with offline providers. The runner made no cloud submissions.
