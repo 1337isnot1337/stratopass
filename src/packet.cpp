@@ -146,7 +146,7 @@ del body
     const bool feed = j.stdin_body && !j.stdin_body->empty();
     // Fill and close an empty pipe before spawning the reader. One write up
     // to the POSIX minimum PIPE_BUF fits even if the child never reads stdin.
-    const bool small_stdin = readable && feed && j.stdin_body->size() <= 512;
+    const bool small_stdin = (readable || j.capture) && feed && j.stdin_body->size() <= 512;
     const bool multiplex = feed && !small_stdin;
     if (small_stdin)
         source += "rd,w=os.pipe()\nos.write(w," + decoded_bytes(*j.stdin_body) + ")\nos.close(w)\n";

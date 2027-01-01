@@ -234,6 +234,7 @@ jobs:
           tar -xzf "$RUNNER_TEMP/v036.tar.gz" -C "$RUNNER_TEMP/v036" bin/stratopass
           python3 benchmarks/transfer.py "$RUNNER_TEMP/v036/bin/stratopass" "$PWD/stage/bin/stratopass" --framed-baseline
           python3 benchmarks/many.py "$RUNNER_TEMP/v036/bin/stratopass" "$PWD/stage/bin/stratopass"
+          python3 -I benchmarks/mixed.py "$RUNNER_TEMP/v036/bin/stratopass" "$PWD/stage/bin/stratopass"
           python3 benchmarks/input_transfer_cost.py "$RUNNER_TEMP/v036/bin/stratopass" "$PWD/stage/bin/stratopass"
           bash scripts/install.sh --from "$PWD/dist" --prefix "$RUNNER_TEMP/v036"
           cmp "$RUNNER_TEMP/v036/bin/stratopass" "$PWD/stage/bin/stratopass"

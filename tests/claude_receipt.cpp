@@ -74,6 +74,41 @@ void test_wrapped_compact_receipt() {
     screen += "\x1b[2mSession complete\x1b[0m\r\n";
     check(screen.find(id) == std::string::npos, "fixture did not split the job ID");
     check(sf::find_receipt(screen, id, true) == raw, "lost or altered a wrapped compact receipt");
+
+    using enum sf::ClaudeFrame;
+    sf::Capture capture;
+    capture.code = 0;
+    capture.out = screen;
+    auto observe = [&](sf::ClaudeFrame frame) { return sf::observe_claude(capture, id, frame); };
+    check(observe(pane).receipt == raw, "observer rejected a wrapped receipt among unrelated jobs");
+    capture.out += "\nDo you \x1b[31mTRU\x1b[0mST this folder?";
+    check(observe(pane).rejected, "ignored a styled trust prompt");
+    capture.out = std::string(4090, 'x') + " Please run\n/login\n" + raw;
+    check(observe(pane).rejected, "lost a notice across the block boundary");
+    capture.out = "\x1b]0;" + raw + "\x07";
+    check(observe(pane).rejected, "read an invisible window title");
+    capture.out = raw.substr(0, raw.size() - 1);
+    const auto partial = observe(pane);
+    check(!partial.receipt && !partial.rejected, "blocked an incomplete redraw");
+    capture.out = raw + "\n" + raw;
+    check(observe(pane).receipt == raw, "rejected the exact tool echo");
+    check(observe(final_reply).rejected, "accepted two final replies");
+    capture.out = raw + "\r\n";
+    check(observe(final_reply).receipt == capture.out, "lost a complete stdout reply");
+    capture.err = raw;
+    check(observe(final_reply).rejected, "ignored a second stream");
+    capture.out = raw.substr(0, split);
+    capture.err = raw.substr(split);
+    check(observe(final_reply).rejected, "spliced pipes");
+    capture.err.clear();
+    capture.out = "Do you trust this folder?\n" + raw;
+    check(observe(final_reply).rejected, "accepted surrounding prose");
+    capture.out = raw;
+    capture.code = 1;
+    check(observe(final_reply).rejected, "accepted stdout after an observer failure");
+    capture.code = 0;
+    capture.truncated = true;
+    check(observe(final_reply).rejected, "accepted a truncated capture");
 }
 } // namespace
 

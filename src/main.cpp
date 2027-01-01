@@ -1,10 +1,10 @@
 #include "sf.hpp"
 #include "accounts.hpp"
+#include "outcome.hpp"
 #include <algorithm>
 #include <array>
 #include <charconv>
 #include <chrono>
-#include <climits>
 #include <cstdlib>
 #include <fcntl.h>
 #include <iostream>
@@ -417,7 +417,9 @@ std::string random_id() {
 
 bool active(const json &m) {
     const auto *s = m.at("state").get_ptr<const std::string *>();
-    return s && (*s == "queued" || *s == "submitting" || *s == "running");
+    // Never overwrite a contradictory saved exit during abandoned-worker recovery.
+    const auto code = m.find("exit");
+    return s && active_state(*s) && (code == m.end() || code->is_null());
 }
 
 json metadata(const fs::path &dir) {
@@ -617,30 +619,6 @@ struct LogStream {
 };
 
 #endif
-bool valid_program_exit(const json &m) {
-    const auto &code = m.at("exit");
-#ifdef _WIN32
-    // Local Windows jobs save the full process status as a signed int.
-    if (m.at("provider") == "local") {
-        if (code.is_number_unsigned()) return code.get<std::uint64_t>() <= INT_MAX;
-        return code.is_number_integer() && code.get<std::int64_t>() >= INT_MIN &&
-               code.get<std::int64_t>() <= INT_MAX;
-    }
-#endif
-    return code.is_number_integer() && code.get<std::uint64_t>() <= 255;
-}
-
-// A corrupt saved exit must never turn an unconfirmed job into a success.
-bool valid_outcome(const json &m) {
-    const auto &state = m.at("state");
-    const auto &code = m.at("exit");
-    if (state == "done" || state == "failed")
-        return valid_program_exit(m) && (state == "done") == (code == 0);
-    if (state == "cancelled") return code.is_null() || (code.is_number_integer() && code == 130);
-    return code.is_null() && (active(m) || state == "blocked" || state == "unknown" ||
-                              state == "awaiting_receipt");
-}
-
 int job_exit(const json &m) {
     if (m.at("exit").is_number()) return m.at("exit").get<int>();
     return m.at("state") == "cancelled" ? 130 : 125;
@@ -1153,6 +1131,8 @@ int command(const std::string &action, Args args) {
         return action == "status" ? 0 : job_exit(m);
     }
     if (action == "status" || action == "cancel") {
+        if (action == "cancel" && !valid_outcome(m, /*allow_omitted_exit=*/true))
+            throw Error("invalid job metadata");
         if (action == "cancel" && active(m)) {
             atomic_write(dir / "cancel", "");
             m["cancel_requested"] = true;

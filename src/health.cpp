@@ -1,8 +1,8 @@
 #include "sf.hpp"
+#include "outcome.hpp"
 
 #include <array>
 #include <charconv>
-#include <climits>
 #include <chrono>
 #include <iostream>
 #include <iterator>
@@ -64,14 +64,6 @@ std::string account_name(const json &value) {
     return name;
 }
 
-std::optional<int> exit_code(const json &value) {
-    if (!value.is_number_integer()) return {};
-    if (value.is_number_unsigned() && value.get<std::uint64_t>() > INT_MAX) return {};
-    const auto code = value.get<std::int64_t>();
-    if (code < INT_MIN || code > INT_MAX) return {};
-    return static_cast<int>(code);
-}
-
 // Store just the counters per alias. Text omits zero counts, JSON always includes every key.
 enum Metric {
     Jobs,
@@ -91,15 +83,13 @@ constexpr std::array labels{"jobs",    "success",  "program_failed",   "possible
                             "active",  "truncated"};
 static_assert(labels.size() == MetricCount);
 
-Metric classify(const json &state, std::optional<int> code) {
-    const auto *value = state.get_ptr<const std::string *>();
-    if (!value) return Unknown;
-    if (*value == "done" && code == 0) return Success;
-    if (*value == "failed" && code && *code != 0) return code == 124 ? PossibleTimeout : ProgramFailed;
-    if (*value == "queued" || *value == "submitting" || *value == "running") return Active;
-    if (*value == "cancelled") return Cancelled;
-    if (*value == "blocked") return Blocked;
-    if (*value == "awaiting_receipt") return AwaitingReceipt;
+Metric classify(std::string_view state, const json &code) {
+    if (state == "done") return Success;
+    if (state == "failed") return code == 124 ? PossibleTimeout : ProgramFailed;
+    if (active_state(state)) return Active;
+    if (state == "cancelled") return Cancelled;
+    if (state == "blocked") return Blocked;
+    if (state == "awaiting_receipt") return AwaitingReceipt;
     return Unknown;
 }
 
@@ -153,6 +143,7 @@ int health(ScanJobs scan, const Args &args) {
     const std::uint64_t now =
         duration_cast<milliseconds>(system_clock::now().time_since_epoch()).count();
     Summary overall;
+    size_t invalid_count = 0;
     std::map<std::string, Summary> providers, accounts;
     using Key = std::pair<std::uint64_t, std::string>;
     std::map<Key, json, std::greater<>> recent;
@@ -165,8 +156,11 @@ int health(ScanJobs scan, const Args &args) {
         const auto time = created.get<std::uint64_t>();
         if (time > now || now - time > seconds * 1000ULL) return;
 
-        const auto code = exit_code(field(job, "exit"));
-        const auto &state = field(job, "state");
+        // Only validated states may contribute a diagnostic or suggest collection.
+        const auto &code = field(job, "exit");
+        std::string_view state;
+        if (valid_outcome(job, /*allow_omitted_exit=*/true))
+            state = job.at("state").get_ref<const std::string &>();
         const auto kind = classify(state, code);
         auto dropped = [&](const char *key) {
             const auto &value = field(job, key);
@@ -180,6 +174,10 @@ int health(ScanJobs scan, const Args &args) {
         const auto account = account_name(field(job, "account"));
         providers[provider].add(kind, truncated);
         const char *reason = nullptr;
+        if (state.empty()) {
+            reason = "invalid_metadata";
+            ++invalid_count;
+        }
         if (!account.empty()) {
             auto &summary = accounts[account];
             summary.add(kind, truncated);
@@ -224,7 +222,7 @@ int health(ScanJobs scan, const Args &args) {
                         {"created_ms", time},
                         {"provider", provider},
                         {"kind", labels[kind]},
-                        {"exit", code ? json(*code) : json(nullptr)}};
+                        {"exit", valid_program_exit(job) ? code : json(nullptr)}};
         if (!account.empty()) failure["account"] = account;
         if (reason) failure["reason"] = reason;
         if (kind == Unknown || kind == AwaitingReceipt) {
@@ -271,6 +269,7 @@ int health(ScanJobs scan, const Args &args) {
                        {"recent_failures", json::array()},
                        {"recent_failures_truncated", limited},
                        {"hint", hint}};
+        if (invalid_count) report["reason_counts"]["invalid_metadata"] = invalid_count;
         if (unconfirmed_count) report["reason_counts"]["receipt_unconfirmed"] = unconfirmed_count;
         for (const auto &[name, summary] : providers)
             report["providers"][name] = summary.report();

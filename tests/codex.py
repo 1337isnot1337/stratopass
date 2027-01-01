@@ -61,11 +61,18 @@ def event(kind, **fields):
     print(json.dumps(dict(type=kind, **fields)))
 
 print("private-diagnostic", file=sys.stderr)
+if mode == "noisy-stderr":
+    sys.stderr.buffer.write(b"x" * (8 * 1024 * 1024 + 1))
 if mode == "no-ack":
     sys.exit(0)  # The command ran, but no acknowledgement reached the client.
 if mode != "no-thread":
     event("thread.started", thread_id=os.environ["THREAD"])
-event("turn.started")
+if mode != "no-start":
+    event("turn.started")
+if mode == "tool-turn":
+    event("item.completed", item=dict(type="command_execution", aggregated_output="private-event"))
+    event("turn.completed", usage=dict(input_tokens=101, cached_input_tokens=11, output_tokens=3))
+    event("turn.started")
 if mode == "declined-earlier-turn":
     event("item.completed", item=dict(type="agent_message", phase="final_answer",
                                       text=json.dumps(dict(error="private-reason", executed=False))))
@@ -128,7 +135,14 @@ elif mode != "incomplete":
     if mode == "legacy":
         usage.update(cached_input_tokens=-1, cache_write_input_tokens=True,
                      reasoning_output_tokens=1.5, total_tokens="42")
+    elif mode == "zero-usage":
+        usage = dict(input_tokens=0, cached_input_tokens=0, output_tokens=0, extra=99)
     event("turn.completed", usage=usage)
+    if mode == "duplicate-completion":
+        event("turn.completed", usage=usage)
+if mode == "oversize-stdout":
+    # All events fit in the prefix. Only the truncation flag invalidates it.
+    sys.stdout.write(" " * (8 * 1024 * 1024))
 if mode == "transport-error":
     sys.exit(9)
 '''
@@ -233,6 +247,18 @@ def check(mode, args, state, code, *, script=None, stdin_script=None, stdout=b""
         for secret in (b"private-event", b"private-diagnostic", b"private-arg", b"private-script",
                        b"private-reason"):
             assert secret not in visible and secret not in saved, (mode, secret)
+        # A single completed model turn can report usage even for a conflicting
+        # receipt. Never present a partial or repeated turn as the job total.
+        if mode in ("no-ack", "oversize-stdout", "no-thread", "no-start", "commentary-only", "malformed",
+                    "failed-turn", "incomplete", "transport-error", "two-answers", "tool-turn",
+                    "declined-earlier-turn", "duplicate-completion", "zero-usage"):
+            assert "usage" not in job, (mode, job)
+        else:
+            usage = {"input_tokens": 37, "output_tokens": 5}
+            if mode != "legacy":
+                usage.update(cached_input_tokens=11, cache_write_input_tokens=0,
+                             reasoning_output_tokens=2, total_tokens=42)
+            assert job["usage"] == usage, job
         if state == "unknown":
             assert result.returncode == 125 and job["exit"] is None, (mode, result, job)
             details = {"no-receipt": "no JSON object", "partial": "missing closing brace",
@@ -258,11 +284,6 @@ def check(mode, args, state, code, *, script=None, stdin_script=None, stdout=b""
             assert not list(store.rglob("receipt.json")) and b"unverified" not in saved
             return
         assert result.returncode == job["exit"] == code, (result, job)
-        usage = {"input_tokens": 37, "output_tokens": 5}
-        if mode != "legacy":
-            usage.update(cached_input_tokens=11, cache_write_input_tokens=0,
-                         reasoning_output_tokens=2, total_tokens=42)
-        assert job["usage"] == usage, job
         [out] = store.rglob("stdout")
         assert out.read_bytes() == stdout and out.with_name("stderr").read_bytes() == stderr
         assert json.loads(out.with_name("receipt.json").read_text()) == {
@@ -270,16 +291,18 @@ def check(mode, args, state, code, *, script=None, stdin_script=None, stdout=b""
         }
 
 
-for mode in ("partial", "wrong-job", "ambiguous", "no-ack",
-             "no-thread", "commentary-only", "no-receipt", "corrupt",
+for mode in ("partial", "wrong-job", "ambiguous", "no-ack", "oversize-stdout",
+             "no-thread", "commentary-only", "no-receipt", "corrupt", "duplicate-completion",
              "tampered-exit", "failed-turn", "incomplete", "transport-error", "malformed",
              "declined", "declined-first", "declined-last", "declined-escape", "two-answers",
              "declined-fenced", "declined-fenced-trailing",
              "declined-extra", "declined-duplicate", "declined-earlier-turn"):
     check(mode, ["/bin/echo", "unverified"], "unknown", 0, stdout=b"unverified\n")
 
+check("noisy-stderr", ["/bin/sh", "-c", "printf job >&2; exit 23"], "failed", 23, stderr=b"job")
 check("timeout", ["/bin/sleep", "5"], "failed", 124)
-check("fenced", ["/bin/echo", "ok"], "done", 0, stdout=b"ok\n")
+for mode in ("fenced", "no-start", "tool-turn", "zero-usage"):
+    check(mode, ["/bin/echo", "ok"], "done", 0, stdout=b"ok\n")
 check("legacy-receipt", ["/bin/echo", "old"], "done", 0, stdout=b"old\n")
 # Validate both the current wire format and imports of pre-compact replies.
 for tail in (0, 3):

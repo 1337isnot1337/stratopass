@@ -221,18 +221,15 @@ Outcome run_ssh(const Job &j, const Save &save) {
             // Only the receipt importer writes job logs in bounded mode.
             p.input = python_source(j, &suffix);
             initial = p.input;
-            if (suffix.empty()) {
-                remote = "exec python3 -I -";
-            } else {
-                // Only lengths enter argv. Verify both frames and EOF before running the wrapper.
-                remote = "exec python3 -I -c 'import sys\nn,m=" + std::to_string(initial.size()) +
-                         "," + std::to_string(suffix.size()) + R"py(
+            // A partial wrapper can still be valid Python and start the job. Verify
+            // both frame lengths and EOF first. Only lengths go on the command line.
+            remote = "exec python3 -I -S -c 'import sys\nn,m=" + std::to_string(initial.size()) +
+                     "," + std::to_string(suffix.size()) + R"py(
 f=sys.stdin.buffer
 source=f.read(n)
 payload=f.read(m+1)
 if len(source)!=n or len(payload)!=m: sys.exit(125)
 exec(source)')py";
-            }
             p.limit = 4 * 1024 * 1024;
         } else {
             p.out_file = j.dir / "stdout";

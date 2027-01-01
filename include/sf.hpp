@@ -37,6 +37,13 @@ struct Capture {
     int code = -1;
     std::string out, err;
     bool timed_out = false, cancelled = false, truncated = false, launch_failed = false;
+    bool stdout_truncated = false, stderr_truncated = false;
+
+    void set_truncation(bool out_cut, bool err_cut) {
+        stdout_truncated = out_cut;
+        stderr_truncated = err_cut;
+        truncated = out_cut || err_cut;
+    }
 };
 struct Proc {
     Args args;
@@ -46,11 +53,13 @@ struct Proc {
     fs::path cwd, out_file, err_file, cancel_file;
     std::map<std::string, std::string> environment;
     std::vector<std::string> unset;
-    // Optional file transfer streams. After input, request chunks until empty.
-    // Each view remains valid until the next call. Consume stdout up to limit
-    // instead of saving its prefix. Windows may run each callback on its own thread.
+    // After input, request chunks until empty. Each input view remains valid
+    // until the next call. Each sink consumes its stream up to its limit instead
+    // of saving the prefix. Windows may run each callback on its own thread.
     std::function<std::string_view()> next_input;
-    std::function<void(std::string_view)> stdout_sink;
+    std::function<void(std::string_view)> stdout_sink, stderr_sink;
+    // Override limit per stream. Zero drains without capturing. Spool files remain complete.
+    std::optional<size_t> stdout_limit, stderr_limit;
 };
 #ifdef _WIN32
 // Allow padding outside quotes, preserving spaces in names and unquoted relative paths.
@@ -86,6 +95,15 @@ import_receipt(const Job &j,
 // A successful match provides its original offset only for contiguous, undecorated input.
 std::optional<std::string> find_receipt(const std::string &text, const std::string &id,
                                         bool allow_echo = false, size_t *offset = nullptr);
+// Observe only a rendered snapshot or a completed, final-only stdout capture.
+// No candidate and no rejection means the pane can still change. Only import_receipt
+// verifies the candidate and writes logs.
+enum class ClaudeFrame { pane, final_reply };
+struct ClaudeObservation {
+    std::optional<std::string> receipt;
+    bool rejected = false;
+};
+ClaudeObservation observe_claude(const Capture &, const std::string &id, ClaudeFrame);
 Outcome run_dock(const Job &, const Save &);
 Outcome run_raft(const Job &, const Save &);
 Args ssh_args(const Job &);

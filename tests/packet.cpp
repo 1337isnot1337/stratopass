@@ -402,6 +402,10 @@ sys.stderr.buffer.write(down[:211])
         duplex.id = "stdin-" + std::to_string(n);
         duplex.stdin_body = std::make_shared<const std::string>(out.substr(0, n));
         check_stdin_at_spawn(duplex);
+        auto capture = duplex;
+        capture.provider = "ssh";
+        capture.capture = true;
+        check_stdin_at_spawn(capture);
         check(duplex, 0, out + sf::sha256(*duplex.stdin_body) + "\n", err);
     }
 

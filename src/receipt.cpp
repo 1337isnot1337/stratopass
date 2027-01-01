@@ -8,7 +8,7 @@ namespace {
 constexpr size_t response_limit = 4 * 1024 * 1024;
 
 // Borrow undecorated input. Only allocate a buffer if a CSI needs stripping.
-std::string_view terminal_text(std::string_view input, std::string& text) {
+std::string_view terminal_text(std::string_view input, std::string& text, bool style_only = false) {
     auto csi = input.find("\x1b[");
     if (csi == input.npos) return input;
     text.reserve(input.size());
@@ -20,7 +20,10 @@ std::string_view terminal_text(std::string_view input, std::string& text) {
         while (!input.empty() && input.front() >= ' ' && input.front() <= '/') input.remove_prefix(1);
         if (input.empty() || input.front() < '@' || input.front() > '~') return {};
         // Styling is transparent. Don't splice tokens across cursor operations.
-        if (input.front() != 'm') text += '\n';
+        if (input.front() != 'm') {
+            if (style_only) return {};
+            text += '\n';
+        }
         input.remove_prefix(1);
         csi = input.find("\x1b[");
     }
@@ -174,19 +177,49 @@ std::string decode_tail(json& r, const std::string& name, size_t limit, bool com
         throw std::runtime_error("Invalid receipt stream size or digest");
     return bytes;
 }
-} // namespace
 
-std::optional<std::string> find_receipt(const std::string& input, const std::string& id,
-                                        bool allow_echo, size_t* offset) {
-    if (offset) *offset = input.npos;
-    if (input.size() > response_limit) return std::nullopt;
-    std::string cleaned;
-    const auto text = terminal_text(input, cleaned);
+// tmux supplies rendered text. Fold ASCII case and wrapped whitespace in
+// bounded blocks so a large Base64 reply needs no second frame-sized copy.
+bool claude_interaction(std::string_view screen) {
+    std::string notice;
+    notice.reserve(screen.size() < 4096 ? screen.size() : 4096);
+    auto blocked = [&notice] {
+        for (const auto* marker : {"attaching to an existing cloud session is not", "do you trust",
+                                   "trust this folder", "trust the files", "please run /login",
+                                   "sign in to claude", "not enabled for your account"})
+            if (notice.find(marker) != std::string::npos) return true;
+        return false;
+    };
+    for (char c : screen) {
+        if (c == ' ' || c == '\t' || c == '\r' || c == '\n') {
+            if (notice.empty() || notice.back() == ' ') continue;
+            c = ' ';
+        } else if (static_cast<unsigned char>(c) < 32 || c == 127) {
+            return true; // Unexpected controls, including OSC and embedded NUL.
+        } else if (c >= 'A' && c <= 'Z') {
+            c += 'a' - 'A';
+        }
+        notice += c;
+        if (notice.size() == 4096) {
+            if (blocked()) return true;
+            notice.erase(0, 4096 - 64); // Overlap exceeds the longest marker.
+        }
+    }
+    return blocked();
+}
+
+std::optional<std::string> scan_receipts(std::string_view text, const std::string& id,
+                                         bool allow_echo, size_t* offset, bool& conflict) {
+    // A complete contradictory claim must not disappear on the next redraw.
+    auto reject = [&conflict] {
+        conflict = true;
+        return std::nullopt;
+    };
 
     // A mismatched closer must never promote a nested object to top level.
     std::optional<std::string> match;
     std::string closers;
-    size_t start = 0, position = input.npos;
+    size_t start = 0, position = text.npos;
     bool quoted = false;
     for (size_t i = 0; i < text.size(); ++i) {
         const char c = text[i];
@@ -210,17 +243,17 @@ std::optional<std::string> find_receipt(const std::string& input, const std::str
             if (candidate.find(id) == candidate.npos && candidate.find('\\') == candidate.npos) continue;
             // An exact Claude echo already passed structural validation.
             if (match && *match == candidate) {
-                if (!allow_echo) return std::nullopt;
+                if (!allow_echo) return reject();
                 allow_echo = false;
                 continue;
             }
             bool claims_job = false;
             if (parse_receipt(candidate, id, &claims_job).is_null()) {
-                if (claims_job) return std::nullopt;
+                if (claims_job) return reject();
                 continue;
             }
-            if (match) return std::nullopt;
-            if (offset && joined.empty() && text.data() == input.data()) position = start;
+            if (match) return reject();
+            if (offset && joined.empty()) position = start;
             if (joined.empty()) match.emplace(candidate);
             else match = std::move(joined);
         }
@@ -228,6 +261,38 @@ std::optional<std::string> find_receipt(const std::string& input, const std::str
     if (!closers.empty()) return std::nullopt;
     if (offset) *offset = position;
     return match;
+}
+
+} // namespace
+
+std::optional<std::string> find_receipt(const std::string& input, const std::string& id,
+                                        bool allow_echo, size_t* offset) {
+    if (offset) *offset = input.npos;
+    if (input.size() > response_limit) return std::nullopt;
+    std::string cleaned;
+    const auto text = terminal_text(input, cleaned);
+    bool conflict = false;
+    return scan_receipts(text, id, allow_echo, text.data() == input.data() ? offset : nullptr, conflict);
+}
+
+ClaudeObservation observe_claude(const Capture& frame, const std::string& id, ClaudeFrame source) {
+    // Never splice pipes, trust a prefix or accept an interaction on stderr.
+    if (frame.code || frame.cancelled || frame.timed_out || frame.truncated || frame.launch_failed ||
+        !frame.err.empty() || frame.out.size() > response_limit)
+        return {{}, true};
+    if (source == ClaudeFrame::final_reply) {
+        // A closed, final-only channel must contain one whole compact object.
+        // No prose, tool echoes, screen decorations or legacy stream-only hashes.
+        if (!parse_receipt(frame.out, id).contains("h")) return {{}, true};
+        return {frame.out, false};
+    }
+
+    std::string cleaned;
+    const auto text = terminal_text(frame.out, cleaned, true);
+    if (!text.data() || claude_interaction(text)) return {{}, true};
+    ClaudeObservation result;
+    result.receipt = scan_receipts(text, id, true, nullptr, result.rejected);
+    return result;
 }
 
 Outcome import_receipt(const Job& j, const std::string& response) {

@@ -4,8 +4,10 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import sys
+import tarfile
 import tempfile
 
 
@@ -68,6 +70,77 @@ with tempfile.TemporaryDirectory(prefix="setup smoke ") as tmp:
         check = subprocess.run([*shell, verify], cwd=work, env=verify_env,
                                stdin=subprocess.DEVNULL, capture_output=True, timeout=30)
         assert check.returncode == code, check
+
+    if sys.platform == "linux":
+        # Match the entire Bash block, then run only the fixed equivalent against local fixtures.
+        project = "1337isnot1337/stratopass"
+        tag = "v" + version.split()[1]
+        raw = f"https://raw.githubusercontent.com/{project}/{tag}/scripts/install.sh"
+        release = f"https://github.com/{project}/releases/download/{tag}"
+        bootstrap = ("set -euo pipefail\ncurl -q -fsSL --proto '=https' --proto-redir '=https' "
+                     f"-o install.sh {raw}\n{verify}\n{invoke}\n")
+        assert re.findall(r"(?ms)^```bash\n(.*?)^```$", guide) == [bootstrap], "Bash bootstrap drift"
+
+        arch = {"x86_64": "x86_64", "aarch64": "arm64", "arm64": "arm64"}[os.uname().machine]
+        archive = f"stratopass-linux-{arch}.tar.gz"
+        fixtures = work / "release"
+        fixtures.mkdir()
+        with tarfile.open(fixtures / archive, "w:gz") as package:
+            package.add(exe, arcname="bin/stratopass")
+        checksum = hashlib.sha256((fixtures / archive).read_bytes()).hexdigest()
+
+        # Only the shim can resolve as curl. Reject unexpected URLs and output paths.
+        tools = work / "tools"
+        tools.mkdir()
+        for tool in "bash uname mkdir stat mktemp rm sha256sum tar gzip chmod ln mv cmp cp".split():
+            (tools / tool).symlink_to(shutil.which(tool, path=os.defpath))
+        curl = tools / "curl"
+        curl.write_text(r'''#!/bin/bash
+set -euo pipefail
+[[ $1 == -q && $2 == -fsSL && $3 == --proto && $4 == '=https' && $5 == --proto-redir && $6 == '=https' ]]
+shift 6
+if [[ $1 == --connect-timeout ]]; then
+    [[ $3 == --max-time && $5 == --retry ]]
+    shift 6
+fi
+[[ $# == 3 && $1 == -o ]]
+file=${2##*/}
+case "$file" in
+    install.sh) [[ $2 == install.sh && $3 == "$RAW" ]] ;;
+    SHA256SUMS|"$ARCHIVE") [[ $2 == "$HOME/.local/bin/.stratopass."*/"$file" && $3 == "$BASE/$file" ]] ;;
+    *) exit 91 ;;
+esac
+printf '%s\n' "$file" >> "$TRACE"
+cp -- "$FIXTURES/$file" "$2"
+if [[ $file == install.sh && $CASE == failed-download ]]; then exit 22; fi
+''', encoding="utf-8")
+        curl.chmod(0o700)
+
+        for case in ("failed-download", "bad-script", "bad-archive", "valid"):
+            run = work / case
+            home = run / "home"
+            home.mkdir(parents=True)
+            trace = run / "requests"
+            (fixtures / name).write_bytes(b': > "$HOME/ran"\n' if case == "bad-script" else payload)
+            expected = "0" * 64 if case == "bad-archive" else checksum
+            (fixtures / "SHA256SUMS").write_text(f"{expected}  {archive}\n", encoding="ascii")
+            clean = dict(HOME=str(home), TMPDIR=str(run), PATH=str(tools), CASE=case, TRACE=str(trace),
+                         RAW=raw, BASE=release, ARCHIVE=archive, FIXTURES=str(fixtures))
+            result = subprocess.run([*shell, bootstrap], cwd=run, env=clean, stdin=subprocess.DEVNULL,
+                                    capture_output=True, timeout=30)
+            requests = trace.read_text().splitlines()
+            dest = home / ".local/bin/stratopass"
+            if case in ("failed-download", "bad-script"):
+                assert result.returncode == (22 if case == "failed-download" else 1), result
+                assert requests == [name] and not list(home.iterdir()), result
+                continue
+            assert requests == [name, "SHA256SUMS", archive], result
+            if case == "bad-archive":
+                assert result.returncode == 1 and b"SHA-256 mismatch" in result.stderr, result
+                assert not list(dest.parent.iterdir()), result
+            else:
+                assert result.returncode == 0 and not result.stderr, result
+                assert os.access(dest, os.X_OK) and dest.read_bytes() == exe.read_bytes(), result
 
     redirected = work / "redirected input"
     redirected.write_bytes(b"next command\r\n\x1a\0\xff")

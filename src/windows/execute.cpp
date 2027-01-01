@@ -304,8 +304,10 @@ Capture execute(const Proc &p, std::string_view stdin_bytes) {
 
     const auto started = Clock::now();
     const auto timeout = std::chrono::seconds(p.timeout);
-    Output out(p.out_file, result.out, p.limit, p.stdout_sink ? &p.stdout_sink : nullptr);
-    Output err(p.err_file, result.err, p.limit);
+    Output out(p.out_file, result.out, p.stdout_limit.value_or(p.limit),
+               p.stdout_sink ? &p.stdout_sink : nullptr);
+    Output err(p.err_file, result.err, p.stderr_limit.value_or(p.limit),
+               p.stderr_sink ? &p.stderr_sink : nullptr);
     Pipe input(true), output, error;
     Pump writer, reader, diagnostics;
     // Close the job before joining workers on every exceptional path. Terminating
@@ -329,7 +331,7 @@ Capture execute(const Proc &p, std::string_view stdin_bytes) {
                           ? 127
                           : 126;
         err.append("cannot execute: Windows error " + std::to_string(rc) + "\n");
-        result.truncated = err.truncated;
+        result.set_truncation(out.truncated, err.truncated);
         return result;
     }
 
@@ -400,7 +402,7 @@ Capture execute(const Proc &p, std::string_view stdin_bytes) {
     writer.finish();
     reader.finish();
     diagnostics.finish();
-    result.truncated = out.truncated || err.truncated;
+    result.set_truncation(out.truncated, err.truncated);
     return result;
 }
 

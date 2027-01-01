@@ -29,16 +29,23 @@ class Terminal {
         fs::remove(temp / "socket.lock", ec);
         fs::remove(temp, ec);
     }
-    std::string call(const Args &args, const std::string &input = {}) const {
+  private:
+    Capture run(const Args &args, const std::string &input = {}) const {
         Proc p = base;
         p.args.insert(p.args.end(), args.begin(), args.end());
         p.input = input;
         auto r = execute(p);
         if (r.code != 0 || r.timed_out || r.cancelled || r.truncated)
             throw std::runtime_error("Private terminal unavailable. Check tmux and provider sign-in");
-        return r.out;
+        return r;
     }
-    std::string screen() const { return call({"capture-pane", "-p", "-J"}); }
+
+  public:
+    std::string call(const Args &args, const std::string &input = {}) const {
+        return run(args, input).out;
+    }
+    Capture capture() const { return run({"capture-pane", "-p", "-J"}); }
+    std::string screen() const { return capture().out; }
     const fs::path &directory() const { return base.cwd; }
 };
 } // namespace sf

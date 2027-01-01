@@ -37,7 +37,7 @@ void duplex(const char* self) {
     p.limit = expected.size();
 
     // Reuse the same storage. The large view must survive multiple partial writes.
-    std::string buffer, received;
+    std::string buffer, received, diagnostics;
     size_t calls = 0;
     p.next_input = [&]() -> std::string_view {
         const auto i = calls++;
@@ -46,11 +46,13 @@ void duplex(const char* self) {
         return buffer;
     };
     p.stdout_sink = [&](std::string_view bytes) { received += bytes; };
+    p.stderr_sink = [&](std::string_view bytes) { diagnostics += bytes; };
     const auto r = sf::execute(p);
     check(r.code == 23 && !r.timed_out && !r.cancelled, "duplex callback status");
     check(calls == chunks.size() + 1, "missing or repeated input EOF");
     check(received == expected && r.out.empty(), "streamed binary prefix and fragments");
-    check(!r.truncated && r.err == std::string(p.limit, 'E'), "independent stderr at exact limit");
+    check(!r.truncated && r.err.empty() && diagnostics == std::string(p.limit, 'E'),
+          "independent stderr sink at exact limit");
 }
 
 void input_only() {

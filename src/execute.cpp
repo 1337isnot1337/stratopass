@@ -119,6 +119,7 @@ struct Output {
     std::string& prefix;
     size_t remaining;
     const Sink* sink;
+    bool truncated = false;
     explicit Output(const fs::path& path, std::string& text, size_t limit,
                     const Sink* callback = nullptr)
         : prefix(text), remaining(limit), sink(callback) {
@@ -132,7 +133,7 @@ struct Output {
         if (!S_ISREG(info.st_mode)) throw std::invalid_argument("expected regular spool file");
     }
 
-    void append(std::string_view bytes, bool& truncated) {
+    void append(std::string_view bytes) {
         const auto n = std::min(bytes.size(), remaining);
         if (n) {
             if (sink) (*sink)(bytes.substr(0, n));
@@ -333,8 +334,10 @@ Capture execute(const Proc& p, std::string_view stdin_bytes) {
     }
 
     const auto deadline = Clock::now() + std::chrono::seconds(p.timeout);
-    Output out(p.out_file, result.out, p.limit, p.stdout_sink ? &p.stdout_sink : nullptr);
-    Output err(p.err_file, result.err, p.limit);
+    Output out(p.out_file, result.out, p.stdout_limit.value_or(p.limit),
+               p.stdout_sink ? &p.stdout_sink : nullptr);
+    Output err(p.err_file, result.err, p.stderr_limit.value_or(p.limit),
+               p.stderr_sink ? &p.stderr_sink : nullptr);
     Channel input(stdin_bytes.empty() && !p.next_input ? Channel::empty_input : Channel::write_input);
     Channel output(Channel::read_output), error(Channel::read_output);
     pid_t pid = -1;
@@ -344,8 +347,9 @@ Capture execute(const Proc& p, std::string_view stdin_bytes) {
             check(rc, "posix_spawn");
         result.launch_failed = true;
         result.code = rc == ENOENT || rc == ENOTDIR ? 127 : 126;
-        err.append("cannot execute: " + std::generic_category().message(rc) + "\n", result.truncated);
+        err.append("cannot execute: " + std::generic_category().message(rc) + "\n");
         err.finish();
+        result.set_truncation(out.truncated, err.truncated);
         return result;
     }
     // Keep both callbacks under the child guard so exceptions kill the group and reap the leader.
@@ -376,7 +380,7 @@ Capture execute(const Proc& p, std::string_view stdin_bytes) {
                 fd.close();
                 return;
             }
-            sink.append({buffer, static_cast<size_t>(n)}, result.truncated);
+            sink.append({buffer, static_cast<size_t>(n)});
             if (!drain) return;
             pending -= static_cast<int>(n);
         }
@@ -475,6 +479,7 @@ Capture execute(const Proc& p, std::string_view stdin_bytes) {
     receive(error.parent, err, true);
     out.finish();
     err.finish();
+    result.set_truncation(out.truncated, err.truncated);
     return result;
 }
 } // namespace sf

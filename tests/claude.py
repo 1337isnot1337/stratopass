@@ -68,7 +68,9 @@ if os.environ.get("VERIFY_GUARD"):
     Path(os.environ["CALLS"]).with_name("receipt").write_bytes(receipt)
 print(os.environ["ACK"])
 if "PAD_ACK" in os.environ:
-    print("x" * 65536, flush=True)
+    # A different URL after a long progress line must invalidate the early ID.
+    print("x" * (1024 * 1024 + 3), file=sys.stderr)
+    print("https://claude.ai/code/session_LateConflict1234", end="", file=sys.stderr, flush=True)
     Path(os.environ["PAD_ACK"]).touch()
 sys.exit(int(os.environ["SUBMIT_EXIT"]))
 '''
@@ -196,7 +198,9 @@ check("", "blocked", missing_git=True)
 check("", "blocked", logged_in=False)
 check("", "blocked", method="api_key")
 check("sent without a usable identifier", "unknown")
-check("https://claude.ai/code/cse_abcdefgh/../../other", "unknown")
+# The window ends at a plausible ID, but the following slash invalidates it.
+link = "https://claude.ai/code/cse_abcdefgh"
+check(link.rjust(4096, "x") + "/../../other", "unknown")
 check("Session ID: session_ABCDEFGH\nhttps://claude.ai/code/cse_abcdefgh", "unknown")
 check("Session ID: session_ABCDEFGH", "awaiting_receipt", "session_ABCDEFGH", ambiguous=True)
 check("Session ID: session_PYTHON01", "awaiting_receipt", "session_PYTHON01", python_stdin=True)
@@ -204,7 +208,7 @@ check("Session ID: cse_0123456789abcdef\nView: https://claude.ai/code/cse_012345
       "awaiting_receipt", "cse_0123456789abcdef", large=True)
 # The command may have reached the cloud before the CLI failed.
 check("https://claude.ai/code/cse_0123456789abcdef", "unknown", "cse_0123456789abcdef", submit_exit=1)
-# The same valid prefix is insufficient when the rest of the acknowledgement was truncated.
+# Check both pipes through EOF, even when submission fails.
 check("https://claude.ai/code/cse_0123456789abcdef", "unknown", submit_exit=1, pad_ack=True)
 check("Session ID: session_0123456789abcdef\nhttps://claude.ai/code/cse_0123456789abcdef",
       "unknown", submit_exit=1)

@@ -5,6 +5,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import time
 
 
 binary = Path(sys.argv[1]).resolve(strict=True)
@@ -62,15 +63,24 @@ with tempfile.TemporaryDirectory() as tmp:
     saved("unknown", None, b"unknown\t-\n")
     # Cancellation before submission has no program exit to print.
     saved("cancelled", None, b"cancelled\t-\n", fallback=130)
+    saved("cancelled", 130, b"cancelled\t130\n")
     saved("done", 0, b"done\t0\n", logs_pruned=True, stdout_dropped=0, stderr_dropped=0)
     saved("failed", 7, b"failed\t7\t3\t0\n", stdout_dropped=3)
     saved("done", 0, b"done\t0\t0\t9\n", stdout_dropped=0, stderr_dropped=9)
     saved("done", 0, b"done\t0\t4\t4294967297\n", stdout_dropped=4, stderr_dropped=2**32 + 1)
 
     for state, code in (("private_canary", None), ("unknown", 0), ("failed", 0), ("failed", 256),
-                        ("done", 3), ("done", None), ("failed", -1), ("cancelled", 0)):
-        record = dict(id=directory.name, provider="ssh", state=state, exit=code)
+                        ("done", 3), ("done", None), ("failed", -1), ("cancelled", 0),
+                        ("running", 7), ("blocked", 125), ("awaiting_receipt", 1)):
+        record = dict(id=directory.name, provider="ssh", state=state, exit=code,
+                      created_ms=time.time_ns() // 1_000_000)
         (directory / "meta.json").write_text(json.dumps(record))
+        health = json.loads(cli("health", "--json").stdout)
+        assert health["providers"]["ssh"]["unknown"] == health["providers"]["ssh"]["jobs"] == 1
+        assert health["reason_counts"]["invalid_metadata"] == 1
+        reject("cancel", directory.name, "--json")
+        assert not (directory / "cancel").exists()
+        assert json.loads((directory / "meta.json").read_text()) == record
         for action in ("status", "result", "wait"):
             reject(action, directory.name, "--brief")
         for action in ("result", "wait"):

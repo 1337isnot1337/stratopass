@@ -1,0 +1,43 @@
+#pragma once
+#include "sf.hpp"
+
+#include <climits>
+
+namespace sf {
+inline bool active_state(std::string_view state) {
+    return state == "queued" || state == "submitting" || state == "running";
+}
+
+inline bool valid_program_exit(const json &m) {
+    const auto it = m.find("exit");
+    if (it == m.end() || !it->is_number_integer()) return false;
+    const auto &code = *it;
+#ifdef _WIN32
+    // Local Windows jobs save the full process status as a signed int.
+    const auto provider = m.find("provider");
+    if (provider == m.end()) return false;
+    if (*provider == "local") {
+        if (code.is_number_unsigned()) return code.get<std::uint64_t>() <= INT_MAX;
+        const auto status = code.get<std::int64_t>();
+        return status >= INT_MIN && status <= INT_MAX;
+    }
+#endif
+    return code.get<std::uint64_t>() <= 255;
+}
+
+// Health also reads older records that omit a null exit. Never treat a
+// malformed non-null exit as missing, even for an unconfirmed job.
+inline bool valid_outcome(const json &m, bool allow_omitted_exit = false) {
+    const auto it = m.find("state");
+    if (it == m.end() || !it->is_string()) return false;
+    const auto &state = it->get_ref<const std::string &>();
+    const auto code = m.find("exit");
+    if (state == "done" || state == "failed")
+        return valid_program_exit(m) && (state == "done") == (*code == 0);
+    const bool no_exit = code == m.end() ? allow_omitted_exit : code->is_null();
+    if (state == "cancelled")
+        return no_exit || (code != m.end() && code->is_number_integer() && *code == 130);
+    return no_exit && (active_state(state) || state == "blocked" || state == "unknown" ||
+                       state == "awaiting_receipt");
+}
+} // namespace sf

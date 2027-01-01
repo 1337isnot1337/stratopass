@@ -193,6 +193,8 @@ Health reads local job metadata for the last day by default. Use `--brief` for a
 
 When an account lock prevents dispatch, the job counts as `blocked`. For these jobs, `health --json` includes the total in `reason_counts.account_slot_busy` and counts by alias in `account_slot_busy_counts`. Both fields are omitted when there are no matches. The full text report shows `slot_busy` on affected account lines. Counts cover the entire reporting window and exclude older diagnostics that also indicated quota or configuration problems.
 
+Health reports inconsistent states and exits as `unknown` with `reason=invalid_metadata`. The optional `reason_counts.invalid_metadata` total covers the whole window. These records cannot trigger provider diagnostics or collection advice. Health accepts older records that omit a null exit. Program exits range from 0 to 255, except for local Windows jobs, which retain the signed process status.
+
 The limited list keeps only the newest requested records in memory. It still checks every local job. Pruning previews how many bytes old successful logs occupy. Add `--apply` to remove those output files. Metadata, failures and unconfirmed jobs remain. A pruned job keeps its original exit in JSON and reports unavailable output on text replay.
 
 ## Output, files and privacy

@@ -193,15 +193,20 @@ Outcome run_codex(const Job& j, const Save& save) {
         // The VM enforces the program deadline. Allow setup and delivery
         // of the final receipt even for a one-second program budget.
         p.timeout = j.timeout + 120;
-        p.limit = 8 * 1024 * 1024;
+        p.stdout_limit = 8 * 1024 * 1024;
+        // Only stdout carries events. Job stderr comes from the verified receipt.
+        p.stderr_limit = 0;
 
         save({{"state", "submitting"}});
         submitted = true;
         const auto result = execute(p);
+        if (result.launch_failed) return {"blocked", {}, "Could not start the Codex CLI"};
         // Even a failed transport may have returned a usable thread identifier.
         std::string_view events = result.out;
         std::optional<std::string> answer;
         bool have_thread = false, complete = false;
+        bool saw_start = false, single_turn = false;
+        json pending_usage;
         while (!events.empty()) {
             // A single event can contain both Base64 tails. Parse directly from the capture.
             const auto nl = events.find('\n');
@@ -215,6 +220,10 @@ Outcome run_codex(const Job& j, const Save& save) {
             if (type == "turn.started") {
                 if (answer)
                     return {"unknown", {}, "Codex started another turn after a final answer"};
+                // A later turn can still supply a receipt. Its counters alone
+                // cannot establish the total across several turns.
+                single_turn = have_thread && !saw_start && !complete;
+                saw_start = true;
                 complete = false;
                 continue;
             }
@@ -240,7 +249,7 @@ Outcome run_codex(const Job& j, const Save& save) {
                 answer = std::move(item.at("text").get_ref<std::string&>());
             } else if (type == "turn.completed") {
                 complete = true;
-                if (!answer) continue;
+                if (!answer || !single_turn) continue;
                 json counts = json::object();
                 bool measured = false;
                 if (event.contains("usage")) {
@@ -255,12 +264,15 @@ Outcome run_codex(const Job& j, const Save& save) {
                 }
                 // Some Cloud CLI versions emit all zeros without a usage event.
                 // A completed agent response necessarily used model tokens.
-                if (measured) save({{"usage", counts}});
+                if (measured) pending_usage = std::move(counts);
             }
         }
-        if (result.code != 0 || result.timed_out || result.cancelled || result.truncated ||
+        if (result.code != 0 || result.timed_out || result.cancelled || result.stdout_truncated ||
             !complete || !answer || answer->empty())
             return {"unknown", {}, "Codex completion could not be confirmed"};
+        // Only a clean event stream identifies a single completed attempt.
+        // Its model usage is independent of whether the program receipt verifies.
+        if (!pending_usage.is_null()) save({{"usage", pending_usage}});
         const auto& message = *answer;
         // Only the completed final answer is eligible. A provider may add
         // Markdown fences, but conflicting receipts must still fail closed.

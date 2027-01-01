@@ -26,20 +26,24 @@ with open("calls", "a") as calls:
 if mode == "raw":
     os.execv(command[0], command)
 
-if mode.startswith("input-"):
+if Path("private-input").is_file() or mode.startswith("inline-"):
     request = sys.stdin.buffer.read()
     Path("request").write_bytes(request)
     assert len(sys.argv[-1]) < 512 and "private-input" not in sys.argv[-1]
     if mode == "input-short":
         request = request[:-1]
-    if mode == "input-extra":
-        request += b"x"
+    if mode == "inline-prefix":
+        # Losing just the final print leaves valid Python that would start the program.
+        request = b"".join(request.splitlines(keepends=True)[:-1])
+        Path("prefix").write_bytes(request)
+    if mode in ("input-extra", "inline-extra"):
+        request += b"\n"
     result = subprocess.run(command, input=request, stdout=subprocess.PIPE, timeout=8)
     if result.returncode:
         sys.exit(result.returncode)
     reply = result.stdout
 else:
-    assert sys.argv[-1] in ("exec python3 -I -", "python3 -I -")
+    assert sys.argv[-1].startswith("exec python3 -I -S -c ")
     reply = subprocess.check_output(command, timeout=8)
 Path("wire").write_bytes(reply)
 if mode == "corrupt":
@@ -97,10 +101,15 @@ def check(provider, limit, code=0, mode="capture", *, payload=program, expected=
             assert run.returncode == code and (logs.stdout, logs.stderr) == expected, job
             return
 
-        if mode.startswith("input-"):
+        if data is not None or mode.startswith("inline-"):
             request = (root / "request").read_bytes()
-            assert request.endswith(data) and len(request) < len(data) + 4096
-            if mode != "input-ok":
+            if mode.startswith("input-"):
+                assert request.endswith(data) and len(request) < len(data) + 4096
+            elif data:
+                assert not request.endswith(data)
+            if mode == "inline-prefix":
+                compile((root / "prefix").read_bytes(), "<prefix>", "exec")
+            if mode not in ("input-ok", "capture"):
                 assert run.returncode == 125 and status["state"] == "unknown" and status["exit"] is None
                 assert not (root / "ran").exists() and not logs.stdout and not logs.stderr
                 return
@@ -155,6 +164,13 @@ binary = hashlib.shake_256(b"private-input").digest(1024 * 1024)
 for mode in ("input-ok", "input-short", "input-extra"):
     check("ssh", 32, mode=mode, payload=reader, data=binary,
           expected=(hashlib.sha256(binary).digest(), b""))
+# Inline data requires the whole wrapper too, even for an empty file.
+check("ssh", 32, mode="inline-prefix", payload=reader)
+check("ssh", 32, mode="inline-prefix", payload=reader, data=b"\0")
+check("codex", 32, mode="inline-extra", payload=reader, data=b"")
+for size in (0, 512, 513):
+    data = binary[:size]
+    check("ssh", 32, payload=reader, data=data, expected=(hashlib.sha256(data).digest(), b""))
 # Compressible input still fits in the ordinary self-contained wrapper.
 repeated = b"x" * len(binary)
 check("codex", 32, payload=reader, data=repeated, expected=(hashlib.sha256(repeated).digest(), b""))

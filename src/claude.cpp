@@ -1,8 +1,8 @@
 #include "sf.hpp"
 
 #include <algorithm>
+#include <limits>
 #include <regex>
-#include <set>
 #include <string_view>
 #include <chrono>
 #include <thread>
@@ -84,16 +84,64 @@ void configure_environment(Proc& p) {
 #endif
 }
 
-// Claude prints a session label, a link, or both. Ignore query strings and
-// require every recognized identifier to agree before saving a canonical URL.
-std::string session_id(const std::string& text) {
-    static const std::regex ack(
-        R"((?:^[ \t]{0,32}Session ID:[ \t]{0,32}|https://claude\.ai/code/)((?:session|cse)_[a-zA-Z0-9_-]{8,96})(?=[?\s]|$))",
-        std::regex_constants::ECMAScript | std::regex_constants::multiline);
-    std::set<std::string> ids;
-    for (std::sregex_iterator it(text.begin(), text.end(), ack), end; it != end; ++it)
-        ids.insert((*it)[1].str());
-    return ids.size() == 1 ? *ids.begin() : "";
+// Upload progress can dwarf the acknowledgement. Keep one candidate per
+// pipe and defer an unterminated ID until the next byte or a confirmed EOF.
+struct SessionIds {
+    std::string line, id;
+    bool continued = false, conflict = false;
+
+    void scan(size_t end) {
+        if ((continued || line.find("Session ID:") == line.npos) &&
+            line.find("https://claude.ai/code/") == line.npos) return;
+        static const std::regex ack(
+            R"((?:^[ \t]{0,32}Session ID:[ \t]{0,32}|https://claude\.ai/code/)((?:session|cse)_[a-zA-Z0-9_-]{8,96})(?=[?\s]|$))");
+        const auto flags = continued ? std::regex_constants::match_not_bol : std::regex_constants::match_default;
+        for (std::sregex_iterator it(line.cbegin(), line.cend(), ack, flags), last; it != last; ++it) {
+            if (static_cast<size_t>(it->position()) >= end) break;
+            if (id.empty()) id = (*it)[1].str();
+            else if ((*it)[1] != id) {
+                conflict = true;
+                return;
+            }
+        }
+    }
+
+    void append(std::string_view bytes) {
+        constexpr size_t window = 4096, overlap = 192;
+        while (!bytes.empty() && !conflict) {
+            const auto part = bytes.substr(0, window - line.size());
+            const auto eol = part.find_first_of("\r\n");
+            line += part.substr(0, eol);
+            bytes.remove_prefix(eol == part.npos ? part.size() : eol + 1);
+            if (eol == part.npos && line.size() < window) break;
+
+            // The longest label plus ID is 179 bytes. For a long line, leave
+            // enough lookahead to check the delimiter even at a window edge.
+            const auto end = line.size() - (eol == part.npos ? overlap : 0);
+            scan(end);
+            line.erase(0, end);
+            continued = eol == part.npos;
+        }
+    }
+};
+
+std::pair<int, std::string> submit_claude(Proc p) {
+    // Windows pumps the streams concurrently. Keep the sinks local to this
+    // invocation so the later help and terminal calls use normal captures.
+    SessionIds out, err;
+    p.stdout_sink = [&](std::string_view bytes) { out.append(bytes); };
+    p.stderr_sink = [&](std::string_view bytes) { err.append(bytes); };
+    // Both sinks discard progress. Read to EOF so a late conflict is visible.
+    p.limit = std::numeric_limits<size_t>::max();
+    const auto result = execute(p);
+    if (result.timed_out || result.cancelled || result.truncated || result.launch_failed)
+        return {result.code, {}};
+    // Only a complete capture can terminate a final line without a newline.
+    out.append("\n");
+    err.append("\n");
+    if (out.conflict || err.conflict || (!out.id.empty() && !err.id.empty() && out.id != err.id))
+        return {result.code, {}};
+    return {result.code, out.id.empty() ? err.id : out.id};
 }
 
 Outcome manual_collection(const Job& j, const std::string& reason) {
@@ -104,14 +152,13 @@ Outcome manual_collection(const Job& j, const std::string& reason) {
 
 #ifndef _WIN32
 // Preserve word boundaries when CLI help wraps descriptions to the terminal width.
-std::string normalized_text(std::string_view text, bool lowercase = false) {
+std::string normalized_text(std::string_view text) {
     std::string result;
     result.reserve(text.size());
     for (char c : text) {
         if (c == ' ' || (c >= '\t' && c <= '\r')) {
             if (!result.empty() && result.back() != ' ') result += ' ';
         } else {
-            if (lowercase && c >= 'A' && c <= 'Z') c += 'a' - 'A';
             result += c;
         }
     }
@@ -156,9 +203,9 @@ Outcome watch_claude(const Job& j, Proc p, const std::string& cli, const std::st
     bool retried_capture = false;
     std::string previous;
     while (std::chrono::steady_clock::now() < deadline && !fs::exists(j.dir / "cancel")) {
-        std::string screen;
+        Capture frame;
         try {
-            screen = terminal.screen();
+            frame = terminal.capture();
         } catch (const std::runtime_error&) {
             // Retry only this read on the same private terminal. The loop
             // rechecks the deadline and cancellation after the pause.
@@ -169,17 +216,12 @@ Outcome watch_claude(const Job& j, Proc p, const std::string& cli, const std::st
             continue;
         }
         // Repeated captures while the VM is busy need no JSON or notice parsing.
-        if (screen != previous) {
-            // The job ID itself can cross a terminal border or contain JSON escapes.
-            if (auto receipt = find_receipt(screen, j.id, true))
-                return import_receipt(j, *receipt);
-            const auto notice = normalized_text(screen, true);
-            for (const auto* marker : {"attaching to an existing cloud session is not", "do you trust",
-                                       "trust this folder", "trust the files", "please run /login",
-                                       "sign in to claude", "not enabled for your account"})
-                if (notice.find(marker) != std::string::npos)
-                    return manual_collection(j, "Claude blocked automatic attachment or requires interaction.");
-            previous = std::move(screen);
+        if (!frame.err.empty() || frame.out != previous) {
+            const auto observation = observe_claude(frame, j.id, ClaudeFrame::pane);
+            if (observation.rejected)
+                return manual_collection(j, "Claude requires interaction or returned ambiguous output.");
+            if (observation.receipt) return import_receipt(j, *observation.receipt);
+            previous = std::move(frame.out);
         }
         std::this_thread::sleep_for(delay);
         delay = std::min(delay * 2, 2000ms);
@@ -241,17 +283,14 @@ Outcome run_claude(const Job& j, const Save& save) {
 
         p.args = {cli.string(), "--safe-mode", "--effort", "low", "--cloud", make_prompt(j)};
         p.timeout = 120;
-        p.limit = 65536;
         if (fs::exists(p.cancel_file)) return cancelled;
         save({{"state", "submitting"}});
         submitting = true;
-        const auto result = execute(p);
-        if (result.timed_out || result.cancelled || result.truncated) return unknown;
-        const auto id = session_id(result.out + "\n" + result.err);
+        const auto [code, id] = submit_claude(p);
         if (id.empty()) return unknown;
 
         const auto url = "https://claude.ai/code/" + id;
-        if (result.code != 0) {
+        if (code != 0) {
             // A failed submission can still have created a session. Keep its
             // recovery link, but never attach to it or launch another job here.
             save({{"remote_id", id}, {"url", url}});

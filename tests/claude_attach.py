@@ -57,7 +57,20 @@ if tool == "claude":
         assert set(row) == {"job", "exit", "o", "od", "e", "ed", "h"}
         assert row["exit"] == 23 and row["h"] == receipt_digest(row)
         receipt.write_bytes(data)
-        print("Session ID:", session)
+        if mode == "valid":
+            # A late label after a carriage return, with no final newline.
+            print("x" * (1024 * 1024 + 3) + "\rSession ID: " + session, end="", file=sys.stderr)
+        elif mode == "echo":
+            # A continuation is not a fresh label. Only the split URL is valid.
+            noise = "x" * (4096 - 192) + "Session ID: session_FakeSession12345 "
+            print(noise.ljust(4090, "x") + "https://claude.ai/code/" + session + "?private")
+        elif mode == "wrapped-help":
+            # A complete, agreeing reply stays usable despite trailing progress.
+            print("Session ID:", session)
+            print("x" * 70000)
+            print("https://claude.ai/code/" + session, file=sys.stderr)
+        else:
+            print("Session ID:", session)
         if mode == "failed-submit":
             sys.exit(1)  # A session and valid receipt exist despite the CLI failure.
     sys.exit()
@@ -77,7 +90,8 @@ elif action == ["capture-pane", "-p", "-J"]:
     if mode == "transient-capture":
         if first:
             sys.exit(1)
-    elif mode == "persistent-capture" or not first:
+    elif mode == "persistent-capture" or (not first and mode not in
+                                          ("history", "conflict-scroll", "third-copy")):
         sys.exit(1)  # A rejected or disconnected pane also disappears on the next poll.
     if mode == "unsupported":
         print("Error: Attaching to an existing cloud session is not supported in this version.")
@@ -85,7 +99,7 @@ elif action == ["capture-pane", "-p", "-J"]:
         print("PLEASE run\n   /login")
     elif mode != "disconnected":
         data = json.loads(receipt.read_bytes())
-        if mode == "wrong-id":
+        if mode == "wrong-id" or (mode == "history" and first):
             data["job"] = ("1" if data["job"][0] == "0" else "0") + data["job"][1:]
             data["h"] = receipt_digest(data)
         elif mode == "bad-digest":
@@ -105,11 +119,20 @@ elif action == ["capture-pane", "-p", "-J"]:
             line = line.replace(data["job"], "\\u%04x" % ord(data["job"][0]) + data["job"][1:], 1)
         if mode in ("legacy-receipt", "bad-digest"):
             (root / "captured").write_text(line)
+        if mode == "trust-first":
+            print("Do you\n  TRUST this folder?")
         print(line)
+        if mode == "login-last":
+            print("PLEASE run\n   /login")
+        elif mode == "stderr-prompt":
+            print("Do you trust the files?", file=sys.stderr)
         # The same pane may contain both the tool output and Claude's final reply.
         if mode == "echo":
             print(line)
-        elif mode == "conflict":
+        elif mode == "third-copy" and first:
+            print(line)
+            print(line)
+        elif mode == "conflict" or (mode == "conflict-scroll" and first):
             data["exit"] = 0
             data["h"] = receipt_digest(data)
             print(json.dumps(data, separators=(",", ":")))
@@ -152,7 +175,7 @@ def check(mode):
             shown = json.loads((root / "captured").read_bytes())
             assert "h" not in shown and {"stdout_sha256", "stderr_sha256"} <= shown.keys()
         manual = mode not in ("valid", "echo", "wrapped-help", "wrapped-id", "escaped-id",
-                              "legacy-receipt", "transient-capture")
+                              "legacy-receipt", "transient-capture", "history")
         if manual:
             state = "unknown" if mode == "failed-submit" else "awaiting_receipt"
             assert job["state"] == state and job["exit"] is None, (mode, job)
@@ -171,7 +194,8 @@ def check(mode):
                 original = json.loads((root / "receipt").read_bytes())
                 shown = json.loads((root / "captured").read_bytes())
                 assert shown.pop("h") != original.pop("h") and shown == original
-            if mode in ("bad-digest", "failed-submit", "persistent-capture"):
+            if mode in ("bad-digest", "failed-submit", "persistent-capture", "trust-first",
+                        "login-last", "stderr-prompt", "conflict-scroll", "third-copy"):
                 directory = root / "state" / "jobs" / job["id"]
                 for name in ("stdout", "stderr", "receipt.json"):
                     assert not (directory / name).exists(), name
@@ -206,11 +230,14 @@ def check(mode):
         # A normal capture can precede one failed read and its single retry.
         limit = 3 if mode in ("disconnected", "wrong-id", "bad-digest", "conflict", "truncated-echo") else 2
         assert 1 <= len(captures) <= limit and all(c == ["capture-pane", "-p", "-J"] for c in captures), actions
-        if mode in ("transient-capture", "persistent-capture"):
+        if mode in ("trust-first", "login-last", "stderr-prompt", "conflict-scroll", "third-copy"):
+            assert len(captures) == 1, (mode, actions)
+        if mode in ("transient-capture", "persistent-capture", "history"):
             assert len(captures) == 2, (mode, actions)
 
 
 for case in ("valid", "wrapped-id", "escaped-id", "wrapped-help", "echo", "legacy-receipt", "conflict",
              "truncated-echo", "legacy-help", "unsupported", "wrong-id", "bad-digest", "disconnected",
-             "login", "unrelated-help", "no-tmux", "failed-submit", "transient-capture", "persistent-capture"):
+             "login", "unrelated-help", "no-tmux", "failed-submit", "transient-capture", "persistent-capture",
+             "trust-first", "login-last", "stderr-prompt", "conflict-scroll", "third-copy", "history"):
     check(case)

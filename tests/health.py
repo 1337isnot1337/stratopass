@@ -69,7 +69,8 @@ with tempfile.TemporaryDirectory() as tmp:
     record(5, "unknown", 30, provider="codex", account="lab")
     record(6, "awaiting_receipt", 90, provider="claude", account=None,
            remote_id="canary", url="https://canary.invalid/")
-    record(7, "cancelled", 110, exit=130)
+    stopped = record(7, "cancelled", 110, exit=130, input_cleanup_pending=True)
+    (stopped / "script").touch()
     record(8, "failed", 90000, exit=2)
     record(9, "failed", 0, created_ms=None)
     record(10, "failed", 0, created_ms=now + 86400000)
@@ -77,6 +78,9 @@ with tempfile.TemporaryDirectory() as tmp:
            stdout_dropped="canary", stderr_dropped=-1)
 
     report = json.loads(health("--json"))
+    saved = json.loads((stopped / "meta.json").read_bytes())
+    assert (saved["state"], saved["exit"]) == ("cancelled", 130)
+    assert "input_cleanup_pending" not in saved and not (stopped / "script").exists()
     assert report["overall"] == dict(jobs=8, success=1, program_failed=1, possible_timeout=1,
                                      blocked=1, unknown=2, awaiting_receipt=1, cancelled=1,
                                      active=0, truncated=2), report
@@ -139,7 +143,9 @@ with tempfile.TemporaryDirectory() as tmp:
     assert damaged["accounts"] == {} and damaged["overall"]["jobs"] == 8
     assert damaged["overall"]["unknown"] == 8 and damaged["overall"]["success"] == 0
     assert damaged["providers"]["claude"]["unknown"] == 2
-    assert all(set(row) == {"id", "created_ms", "provider", "kind", "exit", "has_remote_id"}
+    assert damaged["reason_counts"]["invalid_metadata"] == 8
+    assert all(row["reason"] == "invalid_metadata" for row in damaged["recent_failures"])
+    assert all(set(row) == {"id", "created_ms", "provider", "kind", "exit", "has_remote_id", "reason"}
                for row in damaged["recent_failures"])
     assert [row["exit"] for row in damaged["recent_failures"]] == [None, 1, 0] + [None] * 5
     assert [(row["id"], row["kind"]) for row in damaged["recent_failures"][-2:]] == [
@@ -161,6 +167,31 @@ with tempfile.TemporaryDirectory() as tmp:
     many = json.loads(health("--json"))
     assert many["accounts"]["worker-20"]["blocked"] == 0
     check_brief(many, "--brief")
+
+    # Match result's status range. Invalid exits stay visible as unverified jobs.
+    store = Path(tmp) / "exit-range"
+    env["STRATO_STATE"] = str(store)
+    health("--json")
+    record(1, "failed", 1, exit=-1)
+    record(2, "failed", 1, exit=256)
+    # Distinct jobs can share a timestamp and remote session. Ignore a copied metadata file.
+    record(3, "failed", 1, exit=255, remote_id="canary")
+    record(4, "failed", 1, exit=255, remote_id="canary")
+    record(5, "failed", 1, exit=255, remote_id="canary", id=f"{3:016x}")
+    record(6, "failed", 1, provider="local", exit=-1, account=None)
+    record(7, "failed", 1, provider="local", exit=256, account=None)
+    bounds = json.loads(health("--json"))
+    ssh = bounds["providers"]["ssh"]
+    assert ssh == bounds["accounts"]["build-1"]
+    assert ssh["jobs"] == 4 and ssh["program_failed"] == ssh["unknown"] == 2
+    wide = os.name == "nt"
+    assert bounds["overall"]["jobs"] == 6 and bounds["overall"]["program_failed"] == (4 if wide else 2)
+    assert bounds["overall"]["unknown"] == (2 if wide else 4)
+    assert bounds["reason_counts"]["invalid_metadata"] == bounds["overall"]["unknown"]
+    rows = bounds["recent_failures"]
+    assert [row["id"] for row in rows] == [f"{i:016x}" for i in (7, 6, 4, 3, 2, 1)]
+    assert [row["exit"] for row in rows] == ([256, -1] if wide else [None, None]) + [255, 255, None, None]
+    check_brief(bounds, "--brief")
 
     # A remote ID can help with reconciliation. Its presence alone never authorizes collection.
     store = Path(tmp) / "recovery"
@@ -196,7 +227,7 @@ with tempfile.TemporaryDirectory() as tmp:
     record(10, "failed", 10, provider="codex-agent", message=declined, exit=None)
     raw = health("--json")
     recovery = json.loads(raw)
-    assert recovery["reason_counts"] == {"provider_declined": 1, "remote_precondition_failed": 0}, recovery
+    assert recovery["reason_counts"] == dict(empty["reason_counts"], provider_declined=1, invalid_metadata=1)
     assert codex_advice in recovery["hint"] and gemini_advice not in recovery["hint"]
     reasons = [row for row in recovery["recent_failures"] if "reason" in row]
     assert len(reasons) == 1 and reasons[0]["id"] == f"{6:016x}"
@@ -275,7 +306,8 @@ with tempfile.TemporaryDirectory() as tmp:
     assert all(detail not in raw + text for detail in (declined, "Gemini remote terminal", "failed_precondition"))
     history = json.loads(raw)
     assert codex_advice in history["hint"] and gemini_advice in history["hint"]
-    assert history["reason_counts"] == {"provider_declined": 2, "remote_precondition_failed": 2}, history
+    assert history["reason_counts"] == {
+        "provider_declined": 2, "remote_precondition_failed": 2, "invalid_metadata": 1}, history
     check_brief(history, "--brief")
     agent = history["providers"]["codex-agent"]
     assert agent["jobs"] == 3 and agent["unknown"] == 2 and agent["program_failed"] == 1
@@ -286,7 +318,8 @@ with tempfile.TemporaryDirectory() as tmp:
     assert recent[1]["kind"] == "program_failed" and recent[1]["exit"] == 125
     assert recent[2]["kind"] == "unknown" and recent[2]["has_remote_id"] is True
     assert [row.get("reason") for row in recent] == [
-        "provider_declined", None, "remote_precondition_failed"] + [None] * 7
+        "provider_declined", None, "remote_precondition_failed", None, None, None,
+        "invalid_metadata", None, None, None]
     matches = [line for line in text.splitlines() if "reason=remote_precondition_failed" in line.split()]
     assert len(matches) == 1 and matches[0].startswith(f"{3:016x} gemini "), text
 
@@ -303,7 +336,8 @@ with tempfile.TemporaryDirectory() as tmp:
     record(13, "unknown", 13, provider="gemini", message="Gemini submission unconfirmed" + retry)
     other = json.loads(health("--json"))
     assert "receipt_unconfirmed" not in other["reason_counts"] and "single final JSON" not in other["hint"]
-    assert all("reason" not in row for row in other["recent_failures"])
+    assert [row.get("reason") for row in other["recent_failures"]] == [
+        None, None, None, "invalid_metadata", None]
 
     messages = [
         ("codex-agent", codex),
@@ -320,7 +354,8 @@ with tempfile.TemporaryDirectory() as tmp:
     record(14, "unknown", 3600, provider="codex-agent", message=codex)  # Outside the ten shown.
     raw, text = health("--json"), health()
     receipts = json.loads(raw)
-    assert receipts["reason_counts"] == dict(empty["reason_counts"], receipt_unconfirmed=len(messages) + 1)
+    assert receipts["reason_counts"] == dict(
+        empty["reason_counts"], receipt_unconfirmed=len(messages) + 1, invalid_metadata=1)
     assert receipts["recent_failures_truncated"] and receipts["overall"]["program_failed"] == 1
     assert "single final JSON receipt" in receipts["hint"]
     assert all(message not in raw + text for _, message in messages)
@@ -330,6 +365,30 @@ with tempfile.TemporaryDirectory() as tmp:
     assert [row.get("reason") for row in recent] == [None, None] + ["receipt_unconfirmed"] * len(messages)
     assert all(row["kind"] == "unknown" and row["exit"] is None for row in recent[1:])
     check_brief(receipts, "--brief")
+
+    # Contradictory exits never trigger recovery advice, even with exact diagnostics.
+    store = Path(tmp) / "inconsistent"
+    env["STRATO_STATE"] = str(store)
+    health("--json")
+    record(1, "unknown", 1, provider="codex-agent", exit=125, message=declined)
+    record(2, "unknown", 2, provider="gemini", exit=False, message=precondition)
+    record(3, "unknown", 3, provider="codex-agent", exit="canary", message=codex)
+    record(4, "awaiting_receipt", 4, provider="claude", exit=0, remote_id="canary")
+    record(5, "cancelled", 5, exit=0)
+    record(6, "cancelled", 6)
+    record(7, "cancelled", 7, exit=None)
+    record(8, "failed", 8, exit=130)
+    active = record(9, "running", 9, exit=1)
+    before = (active / "meta.json").read_bytes()
+    invalid = json.loads(health("--json"))
+    assert invalid["overall"] == dict(empty["overall"], jobs=9, unknown=6, cancelled=2, program_failed=1)
+    assert invalid["reason_counts"] == dict(empty["reason_counts"], invalid_metadata=6)
+    assert [row.get("reason") for row in invalid["recent_failures"]] == ["invalid_metadata"] * 5 + [
+        None, "invalid_metadata"]
+    assert not any(word in invalid["hint"] for word in (
+        "collect", codex_advice, gemini_advice, "single final JSON"))
+    check_brief(invalid, "--brief")
+    assert (active / "meta.json").read_bytes() == before and not (active / "worker.lock").exists()
 
     # Count only confirmed account contention. The older generic error also covered quota failures.
     store = Path(tmp) / "slots"
@@ -348,7 +407,8 @@ with tempfile.TemporaryDirectory() as tmp:
     record(9, "blocked", 9, message=[busy])
     record(10, "blocked", 90000, message=busy, exit=None)
     other = json.loads(health("--json"))
-    assert set(other) == set(empty) and other["reason_counts"] == empty["reason_counts"]
+    assert set(other) == set(empty)
+    assert other["reason_counts"] == dict(empty["reason_counts"], invalid_metadata=1)
     assert "slot_busy" not in health()
 
     record(11, "blocked", 0, message=busy, exit=None)
@@ -356,13 +416,15 @@ with tempfile.TemporaryDirectory() as tmp:
     record(13, "blocked", 3601, message=busy, exit=None, provider="codex", account="lab")
     raw, text = health("--json"), health()
     slots = json.loads(raw)
-    assert slots["reason_counts"] == dict(empty["reason_counts"], account_slot_busy=3)
+    assert slots["reason_counts"] == dict(empty["reason_counts"], account_slot_busy=3, invalid_metadata=1)
     assert slots["account_slot_busy_counts"] == {"build-1": 2, "lab": 1}
-    assert slots["overall"]["blocked"] == 11 and slots["recent_failures_truncated"]
+    assert slots["overall"]["blocked"] == 10 and slots["overall"]["unknown"] == 2
+    assert slots["recent_failures_truncated"]
     for summary in (slots["overall"], *slots["accounts"].values(), *slots["providers"].values()):
         assert set(summary) == set(empty["overall"]), summary
     recent = slots["recent_failures"]
-    assert [row.get("reason") for row in recent] == ["account_slot_busy"] + [None] * 9
+    assert [row.get("reason") for row in recent] == [
+        "account_slot_busy", None, None, None, None, None, "invalid_metadata", None, None, None]
     assert recent[0]["kind"] == "blocked" and busy not in raw + text
     assert text.count("reason=account_slot_busy") == 1
     assert "slot_busy=0" not in text
