@@ -137,6 +137,25 @@ The [Linux x86-64 check](https://github.com/1337isnot1337/stratopass/actions/run
 
 With `--one-per-account`, the second worker starts on the other account. [The benchmark](https://github.com/1337isnot1337/stratopass/blob/v0.3.18/benchmarks/batch_accounts.py) checks that jobs on each account run in file order and that results come back in the original order. These timings exclude network and provider startup.
 
+### Fitting larger commands into a terminal
+
+Gemini and Raft require an encoded command under 128 KiB. If fast compression misses that limit, v0.3.26 tries stronger compression locally before sending anything.
+
+We packed 44 Python modules from [v0.3.25](https://github.com/1337isnot1337/stratopass/tree/v0.3.25) into a 319,815-byte script. StratoPass v0.3.25 rejected the script before dispatch. The v0.3.26 candidate sent it to a Gemini VM in one job. The VM compiled every module and returned the SHA-256 digest of the script. It matched the local copy.
+
+The [Linux comparison](https://github.com/1337isnot1337/stratopass/actions/runs/53126157369/job/164514910230) used a 720,469-byte Python test matrix, first as a script and then as stdin. StratoPass v0.3.25 blocked all four commands. With v0.3.26, each ran once and returned the SHA-256 digest of the original input. A short script took the same number of bytes on both versions.
+
+| Transport | Matrix as script | Matrix as stdin | Short script |
+| --- | ---: | ---: | ---: |
+| Gemini | 103,377 B | 103,232 B | 1,247 B |
+| Raft | 103,377 B | 103,232 B | 1,247 B |
+
+The table counts command bytes before terminal framing. Local stand-ins ran the shell commands. Data that compresses poorly can still exceed the limit.
+
+```sh
+python3 -I benchmarks/command_limit.py /path/to/v0.3.25/stratopass /path/to/v0.3.26/stratopass
+```
+
 ### Sending files, scripts and stdin over SSH
 
 With `--capture`, StratoPass v0.3.25 sends scripts and input data after the Python wrapper. The VM checks each length and rejects trailing bytes before starting the program. In v0.3.24, the wrapper contained Base64 copies of scripts and most stdin data.
