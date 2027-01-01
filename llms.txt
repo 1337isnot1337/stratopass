@@ -72,7 +72,9 @@ stratopass run --account NAME --python analyze.py --stdin records.csv -- summary
 
 Put options before `--` and script arguments after. Use `--python FILE` (Python 3) or `--script FILE` (shell). `--stdin FILE` sends up to 1 MiB (default EOF). Pipe via `--stdin -`, `--python -` or `--script -` only once per job. Use files for PowerShell binary data or when the shell reads stdin. Dry runs read both inputs. Jobs send both to the provider (`codex-agent` prompt). SSH needs remote Python 3 for `--stdin` or `--capture N` (last N bytes per stream).
 
-Check a batch offline with `stratopass batch FILE --check` (count only). For long jobs, keep the client online. Use `submit` then `stratopass wait ID [ID ...] --brief` once (up to 256 distinct jobs, rows in order). `--brief` with `status`, `wait` or `result` shows state, exit and any dropped byte counts. `wait ID --tail 512` replays tails. `result ID --require-complete` rejects partial logs.
+Check a batch offline with `stratopass batch FILE --check` (count only). For repeated account names, `stratopass batch FILE --one-per-account` runs each account’s rows in order while other accounts work in parallel.
+
+For long jobs, keep the client online. Use `submit` then `stratopass wait ID [ID ...] --brief` once (up to 256 distinct jobs, rows in order). `--brief` with `status`, `wait` or `result` shows state, exit and any dropped byte counts. `wait ID --tail 512` replays tails. `result ID --require-complete` rejects partial logs.
 
 Respect refusals. Never auto-retry. Lost output? Find the ID on stderr or via `stratopass list --limit 10 --json`. Check `stratopass status ID --json`. `blocked` means no dispatch. For unconfirmed jobs check the original account and session. Use `stratopass collect ID receipt.json` with the local ID and matching final JSON.
 

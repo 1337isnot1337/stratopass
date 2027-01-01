@@ -15,13 +15,21 @@ with tempfile.TemporaryDirectory() as tmp:
     env = dict(os.environ, HOME=tmp, STRATO_STATE=str(root / "state"))
     manifest = root / "jobs with spaces.json"
     marker = root / "ran"
-    literal = ["", "two words", "'quoted'", "$HOME", "$(touch injected)", "--dry-run", "--json"]
+    literal = ["", "two words", "'quoted'", "$HOME", "$(touch injected)", "--dry-run", "--json",
+               "--one-per-account", "--account", "literal"]
     record = [*local, "import json, sys; open(sys.argv[1], 'w').write(json.dumps(sys.argv[2:]))",
               str(marker), *literal]
 
     def batch(*options, stdin=None, env=env):
         return subprocess.run([cli, "batch", manifest, *options], env=env, cwd=root,
                               input=stdin, capture_output=True, text=True, timeout=15)
+
+    manifest.write_text(json.dumps([record, [*local, "pass"]]))
+    preview = batch("--check", "--one-per-account")
+    assert preview.returncode == 0 and preview.stdout == "planned\t2\n" and not marker.exists()
+    assert batch("--one-per-account", "--jobs", "2").returncode == 0
+    assert json.loads(marker.read_text()) == literal
+    marker.unlink()
 
     manifest.write_text("[")
     assert batch().returncode != 0

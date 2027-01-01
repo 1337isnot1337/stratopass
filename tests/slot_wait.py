@@ -192,6 +192,31 @@ with tempfile.TemporaryDirectory(prefix="stratopass slot ") as tmp:
         if os.name == "nt":
             windows_cleanup()
             assert calls.read_bytes() == b"HNNHNXHN"
+
+        # Adjacent rows target the same account. The second worker must reach
+        # the other alias before the first command can finish.
+        invoke("accounts", "add", "peer", "--provider", "ssh", "-w", "slot.invalid", "--bin", ssh)
+        manifest = root / "batch.json"
+        rows = [["--account", "edge", "--", "first"],
+                ["--account", "edge", "--", "after-first"],
+                ["--tail", "8", "--account", "peer", "--", "peer"],
+                ["--account", "peer", "--wait-slot", "1", "--", "after-peer"]]
+        options = ["batch", manifest, "--jobs", "2", "--one-per-account"]
+        before = calls.read_bytes()
+        manifest.write_text(json.dumps(rows + [["--account", "absent", "--", "probe"]]))
+        invoke(*options, code=125)
+        manifest.write_text(json.dumps(rows))
+        invoke(*options, "--one-per-account", code=125)
+        plans = invoke(*options, "--dry-run", "--json")
+        assert [row["account"] for row in plans] == ["edge", "edge", "peer", "peer"]
+        assert not (root / "first.ready").exists() and not (root / "peer.ready").exists()
+        assert calls.read_bytes() == before
+        jobs = invoke(*options, "--json", code=17)
+        assert [job["exit"] for job in jobs] == [17, 0, 19, 0], jobs
+        assert [job["account"] for job in jobs] == ["edge", "edge", "peer", "peer"]
+        assert len({job["id"] for job in jobs}) == 4 and calls.read_bytes() == before
+        for name in ("first.ready", "peer.ready", "first.done", "peer.done"):
+            assert (root / name).read_bytes() == b"x"
     finally:
         for job in reversed(active):
             invoke("cancel", job, code=None)

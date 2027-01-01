@@ -106,7 +106,7 @@ Starting with v0.3.14, workers using the same local account registry and alias g
 
 On Linux, the first waiter can recheck the lock as soon as the holder closes it. If the notification never arrives, the waiter still checks on a timer. StratoPass checks quota once it holds the lock. It never switches accounts or retries a dispatch.
 
-You can cancel a queued job by ID. Each waiting job occupies one batch worker.
+You can cancel a queued job by ID. Each job waiting on an account lock occupies one batch worker. Use `stratopass batch FILE --one-per-account` to keep rows in the same batch from competing for that lock.
 
 Use `--bin` with an absolute path to select a trusted provider executable. Native Windows requires an .exe or .com file. A Codex agent account can save `--env ID`. A Gemini account can save `--launcher-dir DIR` for an existing, trusted, private empty directory. Keep aliases short and non-sensitive. Job history records them. Do not put credentials in the registry.
 
@@ -359,6 +359,10 @@ stratopass batch batch.json --check
 stratopass batch batch.json --dry-run
 stratopass batch batch.json --jobs 2 --json
 ```
+
+If several rows use the same saved account, run `stratopass batch batch.json --jobs 2 --one-per-account`. For rows targeting `build`, `build` and `docs`, the first build and the docs job can start together. The second build starts after the first finishes, even if the first failed. Reports stay in manifest order.
+
+This option runs at most one row per `--account` name at a time within the batch. Each row keeps its original target. Rows without `--account` can use any free worker. If another process holds the account, the row’s `--wait-slot` limit still applies.
 
 Use `--check` when you only need to validate a manifest. It runs the same offline checks as `--dry-run` and prints `planned`, a tab and the row count on success. A bad row returns 125 with its one-based index on stderr and no partial output. It creates no jobs and checks no live quota. Use `--dry-run --json` instead to inspect the selected targets. In batches, spell a path named `--check` as `./--check`.
 
