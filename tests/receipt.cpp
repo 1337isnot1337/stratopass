@@ -255,8 +255,10 @@ void test_compressed_tails() {
             {"stdout_dropped", 0}}, "inflated stream larger than the tail");
     reject({{"stdout_zlib", sf::b64_encode(pack(out.substr(1)))},
             {"stdout_sha256", sf::sha256(out.substr(1))}}, "short inflated stream with a drop count");
-    job.provider = "codex-agent";
-    expect_rejection(job, response, "compressed receipt from another provider");
+    for (const auto* provider : {"codex-agent", "claude", "codex", "ssh", "raft"}) {
+        job.provider = provider;
+        expect_rejection(job, response, "unexpected compressed receipt for "s + provider);
+    }
     check(sf::read_file(job.dir / "stdout", job.tail) == out &&
           sf::read_file(job.dir / "stderr", job.tail) == "\0"s, "rejected reply replaced saved bytes");
 }

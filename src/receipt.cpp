@@ -336,7 +336,7 @@ std::optional<Outcome> try_import_receipt(const Job& j, std::string_view respons
     const auto limit = static_cast<size_t>(j.tail);
     const bool compact = r.contains("h");
     if (compact) verify_compact(j, r, limit);
-    if (j.provider != "gemini" && (r.contains("stdout_zlib") || r.contains("stderr_zlib")))
+    if (!j.capture && j.provider != "gemini" && (r.contains("stdout_zlib") || r.contains("stderr_zlib")))
         throw std::runtime_error("Unexpected compressed receipt");
     const auto out = decode_tail(r, compact ? "o" : "stdout", limit, compact);
     const auto err = decode_tail(r, compact ? "e" : "stderr", limit, compact);

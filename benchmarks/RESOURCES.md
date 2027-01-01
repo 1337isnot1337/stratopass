@@ -63,6 +63,8 @@ Run `python3 -I benchmarks/command_limit.py V0328 CANDIDATE --dock` to compare c
 
 Run `python3 -I benchmarks/replay_check.py V0331 CANDIDATE` on Linux to check `result --require-complete` with a compact receipt containing 1 MiB per stream. It checks both versions on the original bytes, then shortens or extends stdout and replaces or empties stderr. The script reports median CPU, elapsed time and peak RSS for intact output after one warmup, plus file count and metadata size. CPU includes GNU time. Elapsed time includes both pipes.
 
+Run `python3 -I benchmarks/input_transfer_cost.py V0331 CANDIDATE --output` to measure SSH capture replies. A local stand-in runs the remote wrapper with a 1 MiB limit. It sends back the combined C++ sources in `src`, 1 MiB of pseudorandom bytes or 1 MiB of zeros. The benchmark checks the program exit and both streams. It counts application bytes before SSH framing or compression, including the command and wrapper in the total.
+
 Run `python3 -I benchmarks/install_download.py scripts/install.sh dist` on Linux with a matching release directory. A local `curl` stand-in serves the verified release. It counts the payload bytes requested on the first install and two reinstalls, one with an archive-only manifest and one with executable digests. These counts exclude the installer script and HTTP headers.
 
 Run `python3 -I benchmarks/history.py V0330 CANDIDATE --accounts` on Linux to compare 13 individual account queries with a single `stats --by-account --json` report. Both versions read the same history of 5,000 jobs. The script checks all 13 summaries and the combined totals. It measures three runs after warmup.
