@@ -158,6 +158,22 @@ The [CI run](https://github.com/1337isnot1337/stratopass/actions/runs/5309533626
 
 In two separate live checks, the same VM workload triggered 11 updates on v0.3.14 and 10 on v0.3.15. Both jobs took about 15 seconds. Both returned the expected 400 bytes from each stream, the omitted byte counts and exit code 23.
 
+### CPU use while a Gemini command runs
+
+With agy 1.6.7 or later, v0.3.17 starts ordinary jobs in a smaller terminal. Keeping fewer cells on screen reduces the work the local client does while the VM runs a command. If the reply is too large, StratoPass can widen that same terminal once. It checks the visible part of the reply against the full result before accepting it.
+
+| Linux laptop, four live jobs per build | v0.3.16 | v0.3.17 |
+| --- | ---: | ---: |
+| Median local client CPU time per second of waiting | 48.6 ms | 26.0 ms |
+| Median elapsed time per job | 14.47 s | 14.58 s |
+| Median peak resident memory sampled per job | 357 MiB | 359 MiB |
+
+Each program waited eight seconds on the VM. We sampled the local Gemini client’s CPU counters during the first 7.5 seconds after submission, before it could receive a result. This excludes startup, helpers and result processing. A test wrapper added overhead. Memory samples can miss peaks.
+
+All jobs used `--tail 4500`. Two per build returned 512 bytes per stream. Two filled both streams and dropped 32 bytes from stdout and 64 from stderr. All eight returned the expected bytes and exit code 23. Only the two full replies on v0.3.17 needed a redraw.
+
+To reproduce the [offline size check](https://github.com/1337isnot1337/stratopass/actions/runs/53099714980/job/164432453663), run [terminal_cost.py](https://github.com/1337isnot1337/stratopass/blob/v0.3.17/benchmarks/terminal_cost.py) with the v0.3.16 and v0.3.17 binaries in that order, followed by `--ordinary`. With output limits of 4,096 and 4,500 bytes per stream, the initial terminal shrank from 256 × 80 to 160 × 56 cells. Both builds used 256 × 80 cells for two full streams.
+
 ### Gemini terminal size
 
 The same release check ran [terminal_cost.py](https://github.com/1337isnot1337/stratopass/blob/v0.3.14/benchmarks/terminal_cost.py) with `--compact` and a simulated terminal. Both Linux builds sent commands of the same length and returned identical output. The table counts character cells in the initial terminal. It measures screen size only.

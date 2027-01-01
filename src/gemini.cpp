@@ -42,9 +42,9 @@ PaneSize pane_size(size_t command, size_t tail, bool modern) {
     // Keep the widest view when even a full redraw may need scrollback.
     if (!modern || full == 4096) return {full, 80, full};
 
-    // Keep both requested tails when they fit the ordinary pane. For large
-    // limits agy 1.6.7+ can redraw a clipped result on the original client.
-    const auto limit = full > 512 ? std::min<size_t>(tail, 4096) : tail;
+    // Reserve 1 KiB per stream for ordinary jobs. For large pastes or output
+    // limits, allow 4 KiB before relying on a redraw of the original pane.
+    const auto limit = std::min<size_t>(tail, command > 4096 || full > 512 ? 4096 : 1024);
     const auto columns = std::max<size_t>(160, (width(limit) + 31) / 32 * 32);
     if (columns == full) return {full, 80, full};
     const auto usable = columns - 16;
@@ -434,14 +434,12 @@ json terminal_loss(const Terminal &original, bool has_frame) {
 // expand history or start a new conversation during this recovery.
 std::optional<std::string> reopen_receipt(const Terminal &terminal, const Args &launch,
                                           const Job &job, const Save &save, const std::string &id,
-                                          GeminiReceipts &receipts, Clock::time_point deadline,
-                                          json loss) {
+                                          GeminiReceipts &receipts, Clock::time_point deadline) {
     auto until = std::min(deadline, Clock::now() + 30s);
     auto stopped = [&] { return Clock::now() >= until || fs::exists(job.dir / "cancel"); };
     if (stopped() || launcher(job) != terminal.directory()) return std::nullopt;
     terminal.call(launch);
-    loss["terminal_reopened"] = true;
-    save(loss);
+    save({{"terminal_reopened", true}});
     auto delay = 100ms;
     bool awaiting_redraw = false;
     while (!stopped()) {
@@ -740,9 +738,10 @@ Outcome run_gemini(const Job &job, const Save &save) {
                 if (fresh || partial || rejected || can_expand || expanded || clipped ||
                     !receipts.observed.empty() || cancelled())
                     break;
+                // Preserve the original client's exit even if launching recovery fails.
+                save(terminal_loss(terminal, screen.has_value()));
                 Terminal resumed(p);
-                auto packet = reopen_receipt(resumed, launch(full), job, save, id, receipts, until,
-                                             terminal_loss(terminal, screen.has_value()));
+                auto packet = reopen_receipt(resumed, launch(full), job, save, id, receipts, until);
                 if (!packet) break;
                 return finish_receipt(*packet, false);
             }

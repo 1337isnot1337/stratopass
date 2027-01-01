@@ -684,3 +684,29 @@ with tempfile.TemporaryDirectory() as tmp:
             assert "queued=2 oldest_queued_ms=" in health("--account", "build-1")
             check_brief(backlog, "--brief")
         assert "account_queue" not in json.loads(health("--json"))
+
+    # A local signal can explain an unconfirmed job even if a new client
+    # could not start. It never substitutes for the program's exit code.
+    def lost(i, signal, **fields):
+        metadata = dict(provider="gemini", terminal_loss="client_exit", terminal_signal=signal,
+                        account="signals", exit=None)
+        metadata.update(fields)
+        record(i, "unknown", 2, **metadata)
+
+    lost(31, 9)
+    lost(32, 15, terminal_reopened=True)
+    for i, value in enumerate((0, -1, 128, 9.5, "9canary", True), 33):
+        lost(i, value)
+    lost(39, 9, provider="ssh")
+    lost(40, 9, terminal_loss="server_missing")
+    opts = ["--account", "signals"]
+    signals = json.loads(health(*opts, "--json"))
+    assert signals["gemini_recovery"]["client_signals"] == {"9": 1, "15": 1}
+    assert signals["gemini_recovery"]["reopened"] == 1
+    rows = signals["recent_failures"]
+    assert len(rows) == 10 and all(row["exit"] is None for row in rows)
+    assert {int(row["id"], 16): row["terminal_signal"] for row in rows
+            if "terminal_signal" in row} == {31: 9, 32: 15}
+    plain = health(*opts)
+    assert plain.count("local_client_signal=") == 2 and "local_client_signal=9" in plain
+    check_brief(signals, *opts, "--brief")
