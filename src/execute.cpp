@@ -388,7 +388,11 @@ Capture execute(const Proc& p, std::string_view stdin_bytes) {
     // With no cancellation marker the pipes themselves can wake us at EOF.
     const auto fallback_wait = p.cancel_file.empty() ? std::chrono::milliseconds{INT_MAX} : 25ms;
     auto exit_delay = 1ms;
-    std::optional<Fd> pidfd, cancel_watch;
+    std::optional<Fd> pidfd;
+    Fd cancel_watch;
+#ifdef __linux__
+    bool can_watch = !p.cancel_file.empty();
+#endif
     for (;;) {
         const bool outputs_closed = output.parent.value < 0 && error.parent.value < 0;
         const bool refill = input.parent.value >= 0 && remaining.empty() && p.next_input;
@@ -429,7 +433,7 @@ Capture execute(const Proc& p, std::string_view stdin_bytes) {
         }
 #endif
         const int exit_fd = pidfd ? pidfd->value : -1;
-        const int cancel_fd = cancel_watch ? cancel_watch->value : -1;
+        const int cancel_fd = cancel_watch.value;
         pollfd fds[] = {{input.parent.value, POLLOUT, 0},
                         {output.parent.value, POLLIN, 0},
                         {error.parent.value, POLLIN, 0},
@@ -451,14 +455,16 @@ Capture execute(const Proc& p, std::string_view stdin_bytes) {
             if (timed_recheck) exit_delay = std::min(25ms, exit_delay * 2);
 #ifdef __linux__
             // Arm only after an idle interval. A failed attempt keeps the 25ms fallback.
-            else if (!p.cancel_file.empty() && !cancel_watch && Clock::now() < deadline)
-                watch_cancel(cancel_watch.emplace(), p.cancel_file);
+            else if (can_watch && cancel_fd < 0 && Clock::now() < deadline) {
+                watch_cancel(cancel_watch, p.cancel_file);
+                can_watch = cancel_watch.value >= 0;
+            }
 #endif
             continue; // Recheck the flag after registration, before any longer wait.
         }
         // Any one-shot event, including overflow or watch loss, is only a hint.
         // Drop it and let the next iteration test the actual cancellation path.
-        if (fds[4].revents) cancel_watch.reset();
+        if (fds[4].revents) cancel_watch.close();
         if (fds[0].revents) {
 #ifdef __APPLE__
             const auto n = ::send(input.parent.value, remaining.data(), remaining.size(), 0);
