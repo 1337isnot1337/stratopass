@@ -3,6 +3,7 @@ import base64
 from hashlib import shake_256
 import json
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -52,8 +53,10 @@ if args[0] == "new-session":
     settings = json.loads(args[args.index("--settings") + 1])
     assert settings["title"]["enabled"] and settings["title"]["type"] == "command"
     assert "runningLightSpeed" not in settings  # Older clients get just the title setting.
-    callback = shlex.split(settings["title"]["command"])
-    assert callback[:4] == ["python3", "-I", "-S", "-c"]
+    command = settings["title"]["command"]
+    callback = shlex.split(command)
+    assert len(callback) == 3 and callback[0] == "exec" and Path(callback[1]).is_absolute()
+    assert callback[2] == "--gemini-title"
     session_id = args[-1] if "--resume" in args else fresh_id
     metadata = dict(agent_state="idle", conversation_id=session_id, email="private")
     if mode == "fresh-uninitialized":
@@ -74,7 +77,8 @@ if args[0] == "new-session":
         metadata["agent_state"] = "working"
     if mode == "queued":
         metadata["pending_input_count"] = 1
-    title = subprocess.check_output(callback, input=json.dumps(metadata).encode(), timeout=2)
+    title = subprocess.check_output(["/bin/sh", "-c", command], input=json.dumps(metadata).encode(),
+                                    env={"PATH": "/nonexistent"}, timeout=2)
     assert b"private" not in title
     (root / "title").write_bytes(title)
 elif args[:3] == ["capture-pane", "-p", "-J"]:
@@ -328,7 +332,12 @@ def check(mode, screens, actions, code=None, workspace=conversation, *, redraw=F
             script = root / "large script.sh"
             script.write_bytes(b"printf '%s' '" + payload + b"' | 'argv probe' \"$@\"\n")
             command = ["--script", script, "--", *args]
-        run = [cli, "run", "--provider", "gemini", "-w", workspace]
+        executable = cli
+        if mode == "trust":
+            executable = root / "a user's $HOME \\ (test)" / "stratopass"
+            executable.parent.mkdir()
+            shutil.copy2(cli, executable)
+        run = [executable, "run", "--provider", "gemini", "-w", workspace]
         explicit_stdin = mode in ("binary-stdin", "empty-stdin")
         if explicit_stdin:
             command = ["--tail", "7", *command]
@@ -493,6 +502,26 @@ def check(mode, screens, actions, code=None, workspace=conversation, *, redraw=F
             assert out.with_name("stderr").read_bytes() == diagnostic
 
 
+def check_title(data, expected="busy"):
+    payload = data if isinstance(data, bytes) else json.dumps(data).encode()
+    result = subprocess.run([cli, "--gemini-title"], env={"PATH": "/nonexistent"},
+                            input=payload, capture_output=True, check=True, timeout=3)
+    assert result.stdout == f"stratopass {expected}\n".encode() and not result.stderr, result
+
+
+idle = dict(agent_state="idle", conversation_id=conversation.upper(), pending_input_count=0,
+            email="private", workspace={"agent_state": "working"})
+for bad in (b"", b"[]", b"null", b'{"agent_state":"idle"', b'{"agent_state":"busy","agent_state":"idle"}',
+            json.dumps(idle).encode() + b"\0suffix", b"[" * 2000 + b"]" * 2000,
+            json.dumps(idle).encode() + b" " * (1024 * 1024)):
+    check_title(bad)
+for key, values in (("pending_input_count", (1, -1, True, "0", [])),
+                    ("agent_state", ("working", "idle " + conversation, None, ["idle"])),
+                    ("conversation_id", (conversation[:8], conversation + "\n", False, {}))):
+    for value in values:
+        check_title({**idle, key: value})
+check_title(idle, "idle " + conversation)
+check_title({"agent_state": "idle"}, "idle")
 check("invalid", [], [], workspace="my-project")
 check("invalid", [], [], workspace=conversation[:8])
 check("invalid", [], [], workspace=conversation[:-1] + ";")
