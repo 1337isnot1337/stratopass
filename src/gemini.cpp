@@ -34,21 +34,24 @@ struct PaneSize {
 };
 
 PaneSize pane_size(size_t command, size_t tail, bool modern) {
-    // Leave room for the paste, JSON, two Base64 streams, 20 rows of UI
-    // and 16 columns of line decorations. The full view always has 80 rows.
-    const auto cells = [&](size_t limit) { return command + 512 + 8 * ((limit + 2) / 3); };
-    const auto width = [&](size_t limit) { return 16 + (cells(limit) + 59) / 60; };
-    const auto full = std::clamp<size_t>((width(tail) + 127) / 128 * 128, 256, 4096);
+    // Allow for JSON, two Base64 streams, 20 rows of UI and 16 columns
+    // of line decorations. A full redraw fits both paste and reply.
+    const auto reply = [](size_t limit) { return 512 + 8 * ((limit + 2) / 3); };
+    const auto width = [](size_t cells) { return 16 + (cells + 59) / 60; };
+    const auto full = std::clamp<size_t>((width(command + reply(tail)) + 127) / 128 * 128, 256, 4096);
     // Keep the widest view when even a full redraw may need scrollback.
     if (!modern || full == 4096) return {full, 80, full};
 
     // Reserve 1 KiB per stream for ordinary jobs. For large pastes or output
     // limits, allow 4 KiB before relying on a redraw of the original pane.
     const auto limit = std::min<size_t>(tail, command > 4096 || full > 512 ? 4096 : 1024);
-    const auto columns = std::max<size_t>(160, (width(limit) + 31) / 32 * 32);
+    // We verify the paste before Enter. It can scroll away as the reply
+    // arrives, so the initial view only needs to fit the larger of the two.
+    const auto cells = std::max(command, reply(limit));
+    const auto columns = std::max<size_t>(160, (width(cells) + 31) / 32 * 32);
     if (columns == full) return {full, 80, full};
     const auto usable = columns - 16;
-    const auto rows = 20 + (cells(limit) + usable - 1) / usable;
+    const auto rows = 20 + (cells + usable - 1) / usable;
     return {columns, std::max<size_t>(40, (rows + 3) / 4 * 4), full};
 }
 
