@@ -137,6 +137,24 @@ The [Linux x86-64 check](https://github.com/1337isnot1337/stratopass/actions/run
 
 With `--one-per-account`, the second worker starts on the other account. [The benchmark](https://github.com/1337isnot1337/stratopass/blob/v0.3.18/benchmarks/batch_accounts.py) checks that jobs on each account run in file order and that results come back in the original order. These timings exclude network and provider startup.
 
+### Reporting a batch of 128 jobs
+
+The [Linux check](https://github.com/1337isnot1337/stratopass/actions/runs/53120033199/job/164495778834) ran 64 local commands and 64 commands through a local SSH stand-in. The SSH commands split evenly between the `ssh` and `codex` providers. Each job printed to both streams and exited with 0, 7, 23 or 125.
+
+| Command | Report | Elapsed | CPU | Write calls | Logical bytes written |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| v0.3.23 `batch --json` | 29,522 B | 429.5 ms | 227.0 ms | 898 | 110,306 B |
+| v0.3.24 `batch --json` | 29,522 B | 309.4 ms | 223.7 ms | 770 | 87,330 B |
+| v0.3.24 `batch --brief` | 3,216 B | 355.8 ms | 223.9 ms | 769 | 61,024 B |
+
+Each value is the median of three runs with one worker and fresh job storage. Linux write counters include the CLI, its child processes and the report sent to stdout. They measure logical writes, including pipes. The test makes no network requests.
+
+For these direct commands, v0.3.24 saves the first active job record before launch and skips the queue record. That applies to both output formats. The check matched every reported job ID to the saved state, verified both log files and checked that the first failing row set the exit code.
+
+```sh
+python3 benchmarks/many.py /path/to/v0.3.23/stratopass /path/to/v0.3.24/stratopass --batch
+```
+
 ### Keeping build logs out of the terminal
 
 The [Linux check](https://github.com/1337isnot1337/stratopass/actions/runs/53117439779/job/164487411732) ran a local Python program that wrote 512 KiB each to stdout and stderr. The table counts the bytes the CLI sent to the terminal, including newlines.
