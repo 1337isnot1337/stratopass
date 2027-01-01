@@ -200,7 +200,8 @@ Outcome run_ssh(const Job &j, const Save &save) {
     if (j.timeout <= 0 || j.timeout > std::numeric_limits<int>::max() - grace)
         return {"blocked", {}, "invalid SSH timeout"};
     Proc p;
-    std::string_view initial, suffix;
+    CaptureInputs frames;
+    std::string_view initial, suffix, last;
     p.timeout = j.timeout + grace;
     p.cancel_file = j.dir / "cancel";
     try {
@@ -219,15 +220,19 @@ Outcome run_ssh(const Job &j, const Save &save) {
         std::string remote;
         if (j.capture) {
             // Only the receipt importer writes job logs in bounded mode.
-            p.input = python_source(j, &suffix);
+            p.input = python_source(j, &frames);
             initial = p.input;
-            // A partial wrapper can still be valid Python and start the job. Verify
-            // both frame lengths and EOF first. Only lengths go on the command line.
+            if (frames.script) suffix = *frames.script;
+            if (frames.input) last = *frames.input;
+            // A partial wrapper can still be valid Python. Read every frame
+            // and check EOF before running it. Only lengths appear in argv.
             remote = "exec python3 -I -S -c 'import sys\nn,m=" + std::to_string(initial.size()) +
-                     "," + std::to_string(suffix.size()) + R"py(
-f=sys.stdin.buffer
-source=f.read(n)
-payload=f.read(m+1)
+                     "," + std::to_string(last.size()) + "\nf=sys.stdin.buffer\nsource=f.read(n)\n";
+            if (frames.script) {
+                remote += "k=" + std::to_string(suffix.size()) +
+                          "\nscript=f.read(k)\nif len(script)!=k: sys.exit(125)\n";
+            }
+            remote += R"py(payload=f.read(m+1)
 if len(source)!=n or len(payload)!=m: sys.exit(125)
 exec(source)')py";
             p.limit = 4 * 1024 * 1024;
@@ -316,9 +321,14 @@ ${1%.}"' '/bin/sh')sh";
             if (remote.size() >= 128 * 1024)
                 return {"blocked", {}, "quoted command too long, use --script"};
         }
-        // Both snapshots outlive execute(), including its Windows writer.
+        // Keep all snapshots alive until execute() joins the Windows writer.
+        if (suffix.empty()) std::swap(suffix, last);
         if (!suffix.empty())
-            p.next_input = [suffix]() mutable { return std::exchange(suffix, std::string_view{}); };
+            p.next_input = [suffix, last]() mutable {
+                const auto chunk = suffix;
+                suffix = std::exchange(last, std::string_view{});
+                return chunk;
+            };
         p.args.push_back(std::move(remote));
         save({{"state", "submitting"}});
         // Cancellation may arrive during preparation. After execute starts, dispatch is uncertain.

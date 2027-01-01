@@ -36,12 +36,13 @@ Use a quiet Linux host with procfs, Python 3 and GNU time at `/usr/bin/time`. In
 )
 ```
 
-To compare terminal output and queue delays, set `v0322` and `v0323` to the verified v0.3.22 and v0.3.23 binaries.
+To compare terminal output, queue delays and SSH transfers, set `v0322`, `v0323` and `v0324` to the verified binaries for v0.3.22, v0.3.23 and v0.3.24.
 
 ```sh
 python3 -I benchmarks/run_brief.py "$v0322" "$candidate"
 python3 -I benchmarks/slot_handoff.py "$v0322" "$candidate" --ticket
 python3 -I benchmarks/many.py "$v0323" "$candidate" --batch
+python3 -I benchmarks/input_transfer_cost.py "$v0324" "$candidate" --framed
 ```
 
 ## What CI checks
@@ -77,6 +78,8 @@ Run `python3 -I benchmarks/codex_noise.py V038 CANDIDATE --tools` on Linux to co
 `codex_noise.py` runs a local Codex stand-in that returns binary program output and a nonzero exit. It varies diagnostic volume independently of the JSON event stream, checks whether a receipt was saved and samples the CLI’s memory high-water mark at the last provider flush. This sample excludes any later growth during final parsing.
 
 `input_transfer_cost.py` feeds 1 MiB of random, mixed and repetitive data through SSH capture. Its local SSH stand-in runs the actual wrapper and checks both output streams, the exit code and the digest of the input. Byte counts cover the remote command, stdin and replies before SSH framing and encryption. CI checks byte savings on random and mixed input and allows up to 512 bytes of overhead on repetitive input. Timing includes the stand-in and workload. Smaller cases exercise the 512-byte boundary and compare command arguments with stdin. The CLI memory sample comes from the end of the request.
+
+With `--framed`, `input_transfer_cost.py` compares captured uploads against v0.3.24. The cases include the project’s C++ sources, a generated Python script, that script with separate stdin and four binary inputs. CI requires at least 10% fewer bytes in six cases and no increase for 1 MiB of random data. The test checks the digest and size of what the program read, both output streams and exit 23.
 
 `wait_slot.py` runs once per Linux package. It checks seven lock and cancellation paths, counting quota checks and dispatches. In the lost-reply case the provider must receive exactly one request. A cancelled or expired wait must send none.
 

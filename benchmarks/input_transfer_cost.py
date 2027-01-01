@@ -1,6 +1,7 @@
 """Compare SSH input delivery on Linux with two trusted builds, offline.
 
-Run input_transfer_cost.py BASELINE CANDIDATE. Discard one warmup per build
+Run input_transfer_cost.py BASELINE CANDIDATE. Add --framed to check SSH
+capture with source files, scripts and binary input. Discard one warmup per build
 and alternate their order for three trials. Wall and child CPU times cover
 the CLI, a local SSH shim that buffers the request, and the real wrapper and
 workload. Wire counts include the remote command, stdin and both reply streams
@@ -71,12 +72,28 @@ def sample(binary, data, mode):
         env = dict(HOME=tmp, TMPDIR=tmp, PATH=tmp, STRATO_STATE=str(root / "state"), CLI=str(binary))
         args = [binary, "run", "--provider", "ssh", "-w", "synthetic", "--timeout", "10"]
         program = ["python3", "-I", "-c", PROGRAM]
-        capture = mode == "capture"
+        capture = mode in ("capture", "script", "duplex", "files")
         if capture:
             args.extend(["--capture", "64"])
         else:
             (root / "timeout").symlink_to("/usr/bin/timeout")
-        if mode == "bash_argv":
+        if mode == "files":
+            (root / "source.cpp").write_bytes(data)
+            reader = PROGRAM.replace("sys.stdin.buffer.read()", "open('source.cpp', 'rb').read()")
+            args.extend(["--file", "source.cpp", "--", "python3", "-I", "-c", reader])
+            payload = b""
+        elif mode == "duplex":
+            table, runtime = data[:len(data) // 2], data[len(data) // 2:]
+            script = PROGRAM.replace("sys.stdin.buffer.read()", "bytes.fromhex('" + table.hex()
+                                     + "') + sys.stdin.buffer.read()")
+            (root / "program.py").write_text(script)
+            args.extend(["--python", "program.py", "--stdin", "-"])
+            payload = runtime
+        elif mode == "script":
+            script = PROGRAM.replace("sys.stdin.buffer.read()", "bytes.fromhex('" + data.hex() + "')")
+            args.extend(["--python", "-"])
+            payload = script.encode()
+        elif mode == "bash_argv":
             # Only synthetic data may appear in argv. Keep the same binary reader.
             encoded = b64encode(data).decode("ascii")
             script = f'printf %s {encoded} | /usr/bin/base64 -d | "$@"'
@@ -136,15 +153,39 @@ def compare(builds, data, mode="capture"):
 
 
 if __name__ == "__main__":
-    if sys.platform != "linux" or len(sys.argv) != 3:
-        sys.exit("Linux usage: input_transfer_cost.py BASELINE CANDIDATE")
+    framed = sys.argv[3:] == ["--framed"]
+    if sys.platform != "linux" or not (len(sys.argv) == 3 or framed):
+        sys.exit("Linux usage: input_transfer_cost.py BASELINE CANDIDATE [--framed]")
     os.umask(0o077)
     try:
-        base, new = (Path(arg).resolve(strict=True) for arg in sys.argv[1:])
+        base, new = (Path(arg).resolve(strict=True) for arg in sys.argv[1:3])
         if base.samefile(new):
             sys.exit("Use two distinct builds")
         builds = dict(baseline=base, candidate=new)
         binary = shake_256(b"stratopass-stdin").digest(SIZE)
+        if framed:
+            src = Path(__file__).resolve().parents[1] / "src"
+            code = b"".join(p.read_bytes() for p in sorted(src.glob("*.cpp")))
+            if not 100000 <= len(code) < SIZE:
+                raise ValueError("expected a StratoPass source checkout")
+            # A generated Python script containing a lookup table.
+            table = binary[:256 * 1024]
+            report = dict(transport="mock_ssh", samples=SAMPLES, capture_bytes=64,
+                          cpp_bytes=len(code), table_bytes=len(table),
+                          files=compare(builds, code, "files"),
+                          script=compare(builds, table, "script"),
+                          duplex=compare(builds, table + binary[len(table):2 * len(table)], "duplex"),
+                          random_32k=compare(builds, binary[:32768]),
+                          random_1m=compare(builds, binary),
+                          mixed_1m=compare(builds, binary[:SIZE // 2] + bytes(range(256)) * (SIZE // 512)),
+                          repeated_1m=compare(builds, bytes(range(256))*(SIZE//256)))
+            for key in ("files", "script", "duplex", "random_32k", "mixed_1m", "repeated_1m"):
+                if report[key]["wire_bytes_saved"] * 10 < report[key]["baseline"]["wire_bytes"]:
+                    raise ValueError("expected smaller requests for " + key)
+            if report["random_1m"]["wire_bytes_saved"] < 0:
+                raise ValueError("random input grew")
+            print(json.dumps(report, separators=(",", ":")))
+            sys.exit(0)
         repeated = bytes(range(256)) * (SIZE // 256)
         split = SIZE * 7 // 8
         report = dict(transport="mock_ssh", samples=SAMPLES, input_bytes=SIZE, capture_bytes=64,

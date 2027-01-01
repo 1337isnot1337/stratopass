@@ -95,8 +95,11 @@ std::string sha256_base64(std::string_view s);
 std::string b64_encode(const std::string &s);
 std::string b64_decode(const std::string &s);
 std::string remote_command(const Job &j);
-// SSH can supply the returned stdin view as the wrapper's payload variable.
-std::string python_source(const Job &j, std::string_view *raw_stdin = nullptr);
+// SSH can send these as separate binary frames after the wrapper.
+struct CaptureInputs {
+    Script script, input;
+};
+std::string python_source(const Job &j, CaptureInputs *frames = nullptr);
 // Agent receipts use the compact or legacy two-digest schema.
 std::string make_prompt(const Job &j);
 Outcome

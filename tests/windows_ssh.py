@@ -4,10 +4,12 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
 import tempfile
+import zlib
 
 
 if os.name != "nt":
@@ -23,7 +25,7 @@ with tempfile.TemporaryDirectory(prefix="stratopass ssh ") as tmp:
     shutil.copyfile(fixture, fake)
     config = root / "profiles.json"
     profiles = {name: dict(provider="ssh", workspace=name + ".invalid", bin=str(fake),
-                           cwd="/work/Team's Folder", timeout=17) for name in (*cases, "script")}
+                           cwd="/work/Team's Folder", timeout=17) for name in (*cases, "script", "capture")}
     config.write_text(json.dumps({"profiles": profiles}), encoding="utf-8")
     # An accidental fallback to a bare ssh.exe must fail before any connection.
     env = dict(SYSTEMROOT=os.environ["SYSTEMROOT"], PATH=tmp, HOME=tmp, USERPROFILE=tmp,
@@ -67,6 +69,27 @@ with tempfile.TemporaryDirectory(prefix="stratopass ssh ") as tmp:
         if options:
             assert invoke("result", job["id"], code=23) == (script, b"")
         assert not (Path(env["STRATO_STATE"]) / "jobs" / job["id"] / "script").exists()
+
+    # A binary upload spans the wrapper, compressed script and uncompressed stdin.
+    # The fixture drops the connection. Neither the attached nor the detached job
+    # can claim an exit code without a receipt.
+    runtime = hashlib.shake_256(b"capture input").digest(131072)
+    local = root / "input.bin"
+    local.write_bytes(runtime)
+    record = fake.parent / "capture.bin"
+    for action in ("run", "submit"):
+        out, err = invoke(action, "--json", "--profile", "capture", "--capture", "64",
+                          "--script", "-", "--stdin", local, data=script, code=125 if action == "run" else 0)
+        if action == "submit":
+            out, err = invoke("wait", json.loads(out)["id"], "--json", code=125)
+        job = json.loads(out)
+        assert job["state"] == "unknown" and job["exit"] is None and not err
+        remote, wire = record.read_bytes().split(b"\0", 1)
+        n, m = map(int, re.search(rb"\bn,m=(\d+),(\d+)\n", remote).groups())
+        k = int(re.search(rb"\bk=(\d+)\n", remote).group(1))
+        assert 0 < k < len(script) and m == len(runtime) and len(wire) == n + k + m
+        assert zlib.decompress(wire[n:n + k]) == script and wire[n + k:] == runtime
+        record.unlink()
 
     # The fixture checks each binary request, including the host-specific remote path.
     payload = bytes(range(256))

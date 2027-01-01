@@ -7,6 +7,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import zlib
 
 
 cli = Path(sys.argv[1]).resolve()
@@ -15,7 +16,7 @@ if not gnu_timeout:
     sys.exit("GNU timeout is required on PATH")
 
 fake = r'''#!/usr/bin/env python3
-import json, os, subprocess, sys
+import json, os, re, subprocess, sys
 from pathlib import Path
 
 assert sys.argv[-2] == "build"
@@ -26,17 +27,19 @@ with open("calls", "a") as calls:
 if mode == "raw":
     os.execv(command[0], command)
 
-if Path("private-input").is_file() or mode.startswith("inline-"):
+if Path("private-input").is_file() or mode.startswith("wrapper-"):
     request = sys.stdin.buffer.read()
-    Path("request").write_bytes(request)
+    n, m = map(int, re.search(r"\nn,m=(\d+),(\d+)\n", sys.argv[-1]).groups())
+    assert len(request) == n + m and 0 < n < 4096
+    Path("input").write_bytes(request[n:])
     assert len(sys.argv[-1]) < 512 and "private-input" not in sys.argv[-1]
     if mode == "input-short":
         request = request[:-1]
-    if mode == "inline-prefix":
+    if mode == "wrapper-prefix":
         # Losing just the final print leaves valid Python that would start the program.
-        request = b"".join(request.splitlines(keepends=True)[:-1])
+        request = b"".join(request[:n].splitlines(keepends=True)[:-1])
         Path("prefix").write_bytes(request)
-    if mode in ("input-extra", "inline-extra"):
+    if mode in ("input-extra", "wrapper-extra"):
         request += b"\n"
     result = subprocess.run(command, input=request, stdout=subprocess.PIPE, timeout=8)
     if result.returncode:
@@ -68,7 +71,8 @@ sys.exit(int(sys.argv[1]))
 streams = (bytes(range(256)) * 259 + b"\xff\0", b"err\0\x80!\r\n")
 
 
-def check(provider, limit, code=0, mode="capture", *, payload=program, expected=streams, data=None):
+def check(provider, limit, code=0, mode="capture", *, payload=program, expected=streams,
+          data=None, compressed=False):
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
         env = dict(HOME=tmp, PATH=tmp, STRATO_STATE=str(root / "state"), MODE=mode)
@@ -101,13 +105,13 @@ def check(provider, limit, code=0, mode="capture", *, payload=program, expected=
             assert run.returncode == code and (logs.stdout, logs.stderr) == expected, job
             return
 
-        if data is not None or mode.startswith("inline-"):
-            request = (root / "request").read_bytes()
-            if mode.startswith("input-"):
-                assert request.endswith(data) and len(request) < len(data) + 4096
-            elif data:
-                assert not request.endswith(data)
-            if mode == "inline-prefix":
+        if data is not None or mode.startswith("wrapper-"):
+            suffix = (root / "input").read_bytes()
+            if compressed:
+                assert len(suffix) < len(data) * 3 // 4 and zlib.decompress(suffix) == data
+            else:
+                assert suffix == (data or b"")
+            if mode == "wrapper-prefix":
                 compile((root / "prefix").read_bytes(), "<prefix>", "exec")
             if mode not in ("input-ok", "capture"):
                 assert run.returncode == 125 and status["state"] == "unknown" and status["exit"] is None
@@ -164,24 +168,26 @@ binary = hashlib.shake_256(b"private-input").digest(1024 * 1024)
 for mode in ("input-ok", "input-short", "input-extra"):
     check("ssh", 32, mode=mode, payload=reader, data=binary,
           expected=(hashlib.sha256(binary).digest(), b""))
-# Inline data requires the whole wrapper too, even for an empty file.
-check("ssh", 32, mode="inline-prefix", payload=reader)
-check("ssh", 32, mode="inline-prefix", payload=reader, data=b"\0")
-check("codex", 32, mode="inline-extra", payload=reader, data=b"")
+# A shortened wrapper must not run, even for a missing or empty input.
+check("ssh", 32, mode="wrapper-prefix", payload=reader)
+check("ssh", 32, mode="wrapper-prefix", payload=reader, data=b"\0")
+check("codex", 32, mode="wrapper-extra", payload=reader, data=b"")
 for size in (0, 512, 513):
     data = binary[:size]
     check("ssh", 32, payload=reader, data=data, expected=(hashlib.sha256(data).digest(), b""))
-# Compressible input still fits in the ordinary self-contained wrapper.
+# Both the full compressed stream and its declared length must arrive.
 repeated = b"x" * len(binary)
-check("codex", 32, payload=reader, data=repeated, expected=(hashlib.sha256(repeated).digest(), b""))
+for mode in ("input-ok", "input-short", "input-extra"):
+    check("codex", 32, mode=mode, payload=reader, data=repeated, compressed=True,
+          expected=(hashlib.sha256(repeated).digest(), b""))
 
-# Zlib shrinks both mixed inputs, but only the second still saves bytes
-# after Base64. A random prefix alone cannot decide whether to compress.
-for cutoff, mode in ((896 * 1024, "input-ok"), (512 * 1024, "capture")):
+# The two inputs have the same random prefix. Only the second compresses
+# enough to fit the buffer reserved for large uploads.
+for cutoff, compressed in ((896 * 1024, False), (512 * 1024, True)):
     mixed = binary[:cutoff] + repeated[cutoff:]
-    check("ssh", 32, mode=mode, payload=reader, data=mixed,
+    check("ssh", 32, payload=reader, data=mixed, compressed=compressed,
           expected=(hashlib.sha256(mixed).digest(), b""))
-# Small inputs stay in the wrapper even when zlib cannot shrink them.
+# A small binary input can travel unencoded too.
 small = binary[:64 * 1024 - 1]
 check("ssh", 32, payload=reader, data=small, expected=(hashlib.sha256(small).digest(), b""))
 

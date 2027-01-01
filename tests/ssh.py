@@ -34,7 +34,15 @@ if [ -n "${CHECK_STDIN:-}" ]; then
         [ -d "$job" ] && [ ! -e "$job/script" ] || exit 91
     done
     cat > "$HOME/received"
-    if [ "$CHECK_STDIN" = truncate ]; then
+    if [ "$CHECK_STDIN" = short ]; then
+        # Remove the last byte even when the script or input spans many lines.
+        python3 -I -S -c 'import sys; sys.stdout.buffer.write(sys.stdin.buffer.read()[:-1])' \
+            < "$HOME/received" > "$HOME/truncated"
+        exec < "$HOME/truncated"
+    elif [ "$CHECK_STDIN" = surplus ]; then
+        printf x >> "$HOME/received"
+        exec < "$HOME/received"
+    elif [ "$CHECK_STDIN" = truncate ]; then
         if [ -s "$HOME/received" ]; then
             head -n 1 "$HOME/received" > "$HOME/truncated"
         else
@@ -362,6 +370,40 @@ def check_files():
                 assert set(remote.iterdir()) == before
 
 
+def check_capture_inputs():
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        env = ssh_env(root)
+        (root / "remote" / "python3").symlink_to(sys.executable)
+        body = b"\0\xff\n" + bytes(range(256)) * 700
+        marker = root / "started"
+        script = ("import sys\nopen(" + repr(str(marker)) + ", 'xb').close()\n"
+                  "sys.stdout.buffer.write(sys.stdin.buffer.read())\n"
+                  "sys.stderr.buffer.write(b'err\\xff')\nraise SystemExit(125)\n").encode()
+        # Cover a plain script and a compressed script large enough to need a file.
+        # The small input tests the prefilled pipe and the large one requires streaming.
+        large = script + b"#" * 120000
+        for source, data in ((script, body[:512]), (script, body), (large, b""), (large, body)):
+            (root / "input").write_bytes(data)
+            args = [cli, "run", "--provider", "ssh", "-w", "build", "--json", "--capture", "17",
+                    "--python", "-", "--stdin", "input"]
+            for mode in ("short", "surplus", "keep"):
+                p = subprocess.run(args, input=source, cwd=root, env=dict(env, CHECK_STDIN=mode),
+                                   capture_output=True, timeout=12)
+                assert p.returncode == 125 and marker.exists() == (mode == "keep"), (p.stdout, p.stderr)
+                m = json.loads(p.stdout)
+                if mode != "keep":
+                    assert (m["state"], m["exit"]) == ("unknown", None)
+                    continue
+                assert (m["state"], m["exit"]) == ("failed", 125)
+                job = root / "state" / "jobs" / m["id"]
+                assert (job / "stdout").read_bytes() == data[-17:]
+                assert (job / "stderr").read_bytes() == b"err\xff"
+                assert m["stdout_dropped"] == max(0, len(data) - 17) and not m["stderr_dropped"]
+                marker.unlink()
+
+
+check_capture_inputs()
 check_files()
 check_one_file()
 check_batch()

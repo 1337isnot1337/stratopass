@@ -4,30 +4,38 @@
 
 namespace sf {
 namespace {
-// Encode only data, never the supervisor. Keep the plain representation for
-// tiny or high-entropy inputs where an extra Python import would cost more.
-std::string decoded_bytes(const std::string& input, std::string_view* raw = nullptr) {
-    const bool can_stream = raw && input.size() >= 64 * 1024;
-    if (input.size() >= 192 && input.size() <= 4 * 1024 * 1024) {
-        const auto size = static_cast<uLong>(input.size());
-        // Base64 takes four bytes per three compressed bytes. Allow 128 extra
-        // bytes (~170 encoded) for the longer SSH command that reads raw stdin.
-        // If zlib fills the buffer, send the original bytes without a second try.
-        uLongf len = can_stream ? 3 * (size / 4) + 128 : compressBound(size);
-        std::string compressed(len, '\0');
-        if (compress2(reinterpret_cast<Bytef*>(compressed.data()), &len,
-                      reinterpret_cast<const Bytef*>(input.data()), size, Z_BEST_SPEED) == Z_OK &&
-            len + 64 < size) {
-            compressed.resize(len);
-            return "__import__('zlib').decompress(b.b64decode('" + b64_encode(compressed) + "'))";
-        }
-    }
-    // SSH capture can send large uncompressed inputs after the wrapper.
-    if (can_stream) {
-        *raw = input;
-        return "payload";
-    }
+// Stop if compression cannot save at least 64 bytes. Limit the time spent
+// compressing large binary transfers that can go straight to SSH.
+std::string packed_bytes(const std::string& input, bool binary) {
+    if (input.size() < 192 || input.size() > 4 * 1024 * 1024) return {};
+    const auto size = static_cast<uLong>(input.size());
+    uLongf len = binary && size >= 64 * 1024 ? 3 * (size / 4) : size - 64;
+    std::string packed(len, '\0');
+    if (compress2(reinterpret_cast<Bytef*>(packed.data()), &len,
+                  reinterpret_cast<const Bytef*>(input.data()), size, Z_BEST_SPEED) != Z_OK ||
+        len + 64 >= size)
+        return {};
+    packed.resize(len);
+    return packed;
+}
+
+std::string decoded_bytes(const std::string& input) {
+    const auto packed = packed_bytes(input, false);
+    if (!packed.empty())
+        return "__import__('zlib').decompress(b.b64decode('" + b64_encode(packed) + "'))";
     return "b.b64decode('" + b64_encode(input) + "')";
+}
+
+std::string decoded_input(const Script& bytes, Script* frame, const char* name) {
+    // Text-only transports still need a self-contained Python program.
+    if (!frame) return decoded_bytes(*bytes);
+    auto packed = packed_bytes(*bytes, true);
+    if (packed.empty()) {
+        *frame = bytes;
+        return name;
+    }
+    *frame = std::make_shared<const std::string>(std::move(packed));
+    return std::string("__import__('zlib').decompress(") + name + ")";
 }
 
 // Python decodes -c as an argument. Let its file tokenizer handle a BOM or
@@ -58,8 +66,8 @@ bool inline_python(const std::string& body, bool utf8_checked) {
 
 // These bytes are sent to a VM on every request. Encode inputs separately
 // from code and keep just the requested suffix of each pipe in memory.
-std::string python_source(const Job& j, std::string_view* raw_stdin) {
-    if (raw_stdin) *raw_stdin = {};
+std::string python_source(const Job& j, CaptureInputs* frames) {
+    if (frames) *frames = {};
     if (j.script.empty() && (j.argv.empty() || j.argv.front().empty()))
         throw std::invalid_argument("Expected a command or script");
     if (j.timeout <= 0 || j.tail < 0)
@@ -100,10 +108,12 @@ std::string python_source(const Job& j, std::string_view* raw_stdin) {
     }
     std::string pass;
     if (!j.script.empty()) {
-        std::string staged;
-        if (!j.script_body) staged = read_file(j.script, 1024 * 1024);
-        const auto& body = j.script_body ? *j.script_body : staged;
-        const auto script = readable ? json(body).dump() + ".encode()" : decoded_bytes(body);
+        auto bytes = j.script_body;
+        if (!bytes)
+            bytes = std::make_shared<const std::string>(read_file(j.script, 1024 * 1024));
+        const auto& body = *bytes;
+        const auto script = readable ? json(body).dump() + ".encode()"
+                                     : decoded_input(bytes, frames ? &frames->script : nullptr, "script");
         std::string prefix;
         // The VM may have no writable temporary directory. Small scripts fit
         // in one exec argument. Python supplies '-c' as argv[0] itself.
@@ -148,10 +158,13 @@ del body
     // to the POSIX minimum PIPE_BUF fits even if the child never reads stdin.
     const bool small_stdin = (readable || j.capture) && feed && j.stdin_body->size() <= 512;
     const bool multiplex = feed && !small_stdin;
-    if (small_stdin)
-        source += "rd,w=os.pipe()\nos.write(w," + decoded_bytes(*j.stdin_body) + ")\nos.close(w)\n";
-    else if (multiplex)
-        source += "data=memoryview(" + decoded_bytes(*j.stdin_body, raw_stdin) + ")\n";
+    if (feed) {
+        const auto input = decoded_input(j.stdin_body, frames ? &frames->input : nullptr, "payload");
+        if (small_stdin)
+            source += "rd,w=os.pipe()\nos.write(w," + input + ")\nos.close(w)\n";
+        else
+            source += "data=memoryview(" + input + ")\n";
+    }
     source += "end=now()+" + std::to_string(j.timeout) + "\n";
     const auto cwd = j.cwd.empty() ? std::string{} : ",cwd=b.b64decode('" + b64_encode(j.cwd) + "')";
     // Don't reap the leader while a descendant can still hold either pipe.
