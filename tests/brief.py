@@ -1,4 +1,4 @@
-"""Check metadata-only status, wait and result output on POSIX."""
+"""Check metadata-only list, status, wait and result output on POSIX."""
 import json
 import os
 from pathlib import Path
@@ -32,6 +32,8 @@ with tempfile.TemporaryDirectory() as tmp:
     submitted = cli("submit", "--provider", "local", "--", sys.executable, "-I", "-S", "-c", child)
     job = submitted.stdout.decode().strip()
     brief(job, b"failed\t23\n", 23)
+    listing = cli("list", "--brief")
+    assert (listing.stdout, listing.stderr) == (f"{job}\tfailed\t23\n".encode(), b""), listing
     logs = cli("logs", job)
     assert (logs.stdout, logs.stderr) == (b"out", b"err"), logs
 
@@ -46,7 +48,7 @@ with tempfile.TemporaryDirectory() as tmp:
     reject("logs", job, "--brief")
     reject("cancel", job, "--brief")
     reject("collect", job, "-", "--brief")
-    reject("list", "--brief")
+    reject("list", "--brief", "--tail", "1")
     for action in ("run", "submit"):
         reject(action, "--provider", "local", "--dry-run", "--brief", "--", sys.executable)
 
