@@ -53,7 +53,7 @@ const std::map<std::string, Provider> providers{{"ssh", {"ssh", "direct", true, 
                                                 {"claude", {"claude", "agent", false, run_claude}},
                                                 {"local", {"", "local", false, run_local}}};
 
-constexpr auto usage = R"(StratoPass 0.3.27  |  Run programs on cloud workspaces in your subscription
+constexpr auto usage = R"(StratoPass 0.3.28  |  Run programs on cloud workspaces in your subscription
 
   stratopass run     [options] -- PROGRAM [ARG ...]
   stratopass submit  [options] -- PROGRAM [ARG ...]
@@ -264,6 +264,7 @@ struct BatchCache {
     std::map<std::string, Input> inputs;
     std::map<std::string, Job> profiles;
     size_t remaining = 4 * stdin_limit;
+    TerminalPreview terminal;
 
     // Resolve each named profile once during serial planning. Workers must not
     // switch targets if an earlier row rewrites the profile before dispatch.
@@ -304,6 +305,10 @@ struct BatchCache {
         return body;
     }
 };
+
+bool uses_terminal(const Job &job) {
+    return job.provider == "gemini" || job.provider == "raft";
+}
 
 Request parse(const Args &args, std::string_view action, json *preflight = nullptr,
               Script body = {}, BatchCache *cache = nullptr) {
@@ -422,19 +427,29 @@ Request parse(const Args &args, std::string_view action, json *preflight = nullp
     }
     if (j.script.empty() && (j.argv.empty() || j.argv.front().empty()))
         throw Error("expected -- PROGRAM [ARG ...], --script FILE or --python FILE");
+    const bool preview = r.dry || preflight;
     if (!files.empty()) {
         j.files = files.size();
         const auto load = [&](const std::string &path) -> Script {
             if (cache) return cache->input(path, preflight != nullptr, true);
             return std::make_shared<const std::string>(read_relative_file(path, stdin_limit));
         };
-        j.stdin_body = file_input(files, stdin_limit, r.dry || preflight, load);
+        j.stdin_body = file_input(files, stdin_limit, preview && !uses_terminal(j), load);
     } else if (input != options.end()) {
         const auto &path = input->second;
         if (cache)
             j.stdin_body = cache->input(path, preflight != nullptr);
         else
             j.stdin_body = std::make_shared<const std::string>(read_stdin_body(path));
+    }
+    if (preview && uses_terminal(j)) {
+        // The wrapper contains the job ID as a fixed-width hex literal. Measure
+        // the real encoding without allocating an ID or changing the user's argv.
+        Job probe = j;
+        probe.id.assign(16, '0');
+        if (probe.files) file_command(probe);
+        j.terminal_command = remote_command(probe, cache ? &cache->terminal : nullptr);
+        if (j.terminal_command.size() >= terminal_command_limit) throw Error(terminal_size_error);
     }
     return r;
 }
@@ -936,21 +951,28 @@ void work(Job &j, json &m) {
     std::unique_ptr<AccountSlot> slot;
     bool busy = false;
     const auto cancel = j.dir / "cancel";
-    if (!j.account.empty() && !fs::exists(cancel)) {
-        std::uint64_t waited = 0;
-        try {
-            slot = claim_account(j, &waited);
-        } catch (const AccountBusy &) {
-            busy = true;
-        } catch (const std::exception &) {
-            // An interrupted quota check cannot authorize dispatch.
-        }
-        if (j.wait_slot) m["slot_wait_ms"] = waited;
-    }
     try {
+        // A blocked command should never queue for an account or query its quota.
+        if (uses_terminal(j) && !fs::exists(cancel)) j.terminal_command = remote_command(j);
+        const bool oversized = j.terminal_command.size() >= terminal_command_limit;
+        if (!oversized && !j.account.empty() && !fs::exists(cancel)) {
+            std::uint64_t waited = 0;
+            try {
+                slot = claim_account(j, &waited);
+            } catch (const AccountBusy &) {
+                busy = true;
+            } catch (const std::exception &) {
+                // An interrupted quota check cannot authorize dispatch.
+            }
+            if (j.wait_slot) m["slot_wait_ms"] = waited;
+        }
         if (fs::exists(cancel))
             o = {"cancelled", 130, {}};
-        else if (busy)
+        else if (oversized) {
+            m["command_bytes"] = j.terminal_command.size();
+            if (j.wait_slot) m["slot_wait_ms"] = 0;
+            o = {"blocked", {}, terminal_size_error};
+        } else if (busy)
             o = {"blocked", {}, "account slot busy"};
         else if (!j.account.empty() && !slot)
             o = {"blocked", {}, "account unavailable or changed; check stratopass accounts --brief"};
@@ -1084,6 +1106,7 @@ int start(Request r, bool submit, json *result = nullptr) {
     if (j.python_script) m["python_script"] = true;
     if (j.files) m["files"] = j.files;
     if (r.dry) {
+        if (!j.terminal_command.empty()) m["command_bytes"] = j.terminal_command.size();
         if (result)
             *result = std::move(m);
         else {
@@ -1221,7 +1244,7 @@ int command(const std::string &action, Args args) {
         return 0;
     }
     if (action == "--version") {
-        std::cout << "stratopass 0.3.27\n";
+        std::cout << "stratopass 0.3.28\n";
         return 0;
     }
     if (action == "completion") {

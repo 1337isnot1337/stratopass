@@ -35,8 +35,8 @@ std::string relative_name(std::string path) {
 Script file_input(const Args &paths, size_t limit, bool validate_only,
                   const std::function<Script(const std::string &)> &load) {
     std::set<std::string> names;
-    // Preflight still reads every snapshot and measures each actual header.
-    // Only execution needs a contiguous copy for the transport.
+    // Terminal previews need the actual frame to check the encoded limit.
+    // Other previews can validate each header and file without a joined copy.
     auto input = validate_only ? nullptr : std::make_shared<std::string>();
     for (const auto &path : paths) {
         auto name = relative_name(path);

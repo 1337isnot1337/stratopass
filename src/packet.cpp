@@ -26,9 +26,19 @@ std::string decoded_bytes(const std::string& input, int level) {
     return "b.b64decode('" + b64_encode(input) + "')";
 }
 
-std::string decoded_input(const Script& bytes, Script* frame, const char* name, int level) {
+std::string decoded_input(const Script& bytes, Script* frame, const char* name, int level,
+                          TerminalPreview::Input* previous) {
     // Text-only transports still need a self-contained Python program.
-    if (!frame) return decoded_bytes(*bytes, level);
+    if (!frame) {
+        if (!previous || bytes->size() < 4096) return decoded_bytes(*bytes, level);
+        // Repeated files may be framed in a new buffer. Match the bytes, never
+        // just a length or a filename. The two compression levels can differ.
+        if (!previous->bytes || (previous->bytes != bytes && *previous->bytes != *bytes))
+            *previous = {bytes, {}, {}};
+        auto& text = level == Z_BEST_SPEED ? previous->fast : previous->compact;
+        if (text.empty()) text = decoded_bytes(*bytes, level);
+        return text;
+    }
     auto packed = packed_bytes(*bytes, true, level);
     if (packed.empty()) {
         *frame = bytes;
@@ -70,7 +80,8 @@ Script script_bytes(const Job& j) {
 
 // These bytes are sent to a VM on every request. Encode inputs separately
 // from code and keep just the requested suffix of each pipe in memory.
-std::string program(const Job& j, const Script& bytes, CaptureInputs* frames, int level) {
+std::string program(const Job& j, const Script& bytes, CaptureInputs* frames, int level,
+                    TerminalPreview* preview = nullptr) {
     if (frames) *frames = {};
     if (j.script.empty() && (j.argv.empty() || j.argv.front().empty()))
         throw std::invalid_argument("Expected a command or script");
@@ -113,9 +124,9 @@ std::string program(const Job& j, const Script& bytes, CaptureInputs* frames, in
     std::string pass;
     if (!j.script.empty()) {
         const auto& body = *bytes;
-        const auto script = readable
-                                ? json(body).dump() + ".encode()"
-                                : decoded_input(bytes, frames ? &frames->script : nullptr, "script", level);
+        const auto script = readable ? json(body).dump() + ".encode()"
+                                     : decoded_input(bytes, frames ? &frames->script : nullptr, "script",
+                                                     level, preview ? &preview->script : nullptr);
         std::string prefix;
         // The VM may have no writable temporary directory. Small scripts fit
         // in one exec argument. Python supplies '-c' as argv[0] itself.
@@ -161,7 +172,8 @@ del body
     const bool small_stdin = (readable || j.capture) && feed && j.stdin_body->size() <= 512;
     const bool multiplex = feed && !small_stdin;
     if (feed) {
-        const auto input = decoded_input(j.stdin_body, frames ? &frames->input : nullptr, "payload", level);
+        const auto input = decoded_input(j.stdin_body, frames ? &frames->input : nullptr, "payload",
+                                         level, preview ? &preview->input : nullptr);
         if (small_stdin)
             source += "rd,w=os.pipe()\nos.write(w," + input + ")\nos.close(w)\n";
         else
@@ -269,8 +281,8 @@ r['h']=B()py" + digest + ")\n";
     return source;
 }
 
-std::string terminal_command(const Job& j, const Script& bytes, int level) {
-    const auto source = program(j, bytes, nullptr, level);
+std::string terminal_command(const Job& j, const Script& bytes, int level, TerminalPreview* preview) {
+    const auto source = program(j, bytes, nullptr, level, preview);
     // Gemini and Raft need one printable shell command. Leave the encoded
     // data intact inside a single shell-quoted Python bytes literal.
     constexpr char hex[] = "0123456789abcdef";
@@ -316,15 +328,15 @@ std::string python_source(const Job& j, CaptureInputs* frames) {
     return program(j, script_bytes(j), frames, Z_BEST_SPEED);
 }
 
-std::string remote_command(const Job& j) {
+std::string remote_command(const Job& j, TerminalPreview* preview) {
     const auto bytes = script_bytes(j);
     {
-        auto command = terminal_command(j, bytes, Z_BEST_SPEED);
+        auto command = terminal_command(j, bytes, Z_BEST_SPEED, preview);
         if (command.size() < terminal_command_limit) return command;
     }
     // Repack the same snapshot locally. Both transports check the new
     // size before launching their client. No second dispatch is possible.
-    return terminal_command(j, bytes, Z_BEST_COMPRESSION);
+    return terminal_command(j, bytes, Z_BEST_COMPRESSION, preview);
 }
 
 std::string make_prompt(const Job& j) {

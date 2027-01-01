@@ -574,15 +574,10 @@ Outcome run_gemini(const Job &job, const Save &save) {
         // when new-session receives an argument vector directly.
         if (agy.ends_with(';') || agy.starts_with('-'))
             throw std::runtime_error("Invalid Gemini executable");
-        auto command = remote_command(job);
+        const auto &command = job.terminal_command;
         if (command.empty() || std::any_of(command.begin(), command.end(),
                                            [](unsigned char c) { return c < 32 || c > 126; }))
             throw std::runtime_error("Gemini requires a single printable command");
-        // The remote Python -c argument must fit Linux's per-argument limit.
-        if (command.size() >= terminal_command_limit) {
-            save({{"command_bytes", command.size()}});
-            return {"blocked", {}, terminal_size_error};
-        }
 
         auto dir = launcher(job);
         auto p = client(dir);

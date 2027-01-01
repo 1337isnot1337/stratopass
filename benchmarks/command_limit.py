@@ -2,14 +2,17 @@
 
 Local Gemini and Raft stand-ins execute the actual shell command. Count bytes
 before terminal framing and check the digest of the script seen by Python.
+With v0.3.27 first, add --preview to check plans and waits for an occupied slot.
 """
-from hashlib import sha256
+import fcntl
+from hashlib import sha256, shake_256
 import json
 from pathlib import Path
 import runpy
 import subprocess
 import sys
 import tempfile
+import time
 
 terminal = runpy.run_path(str(Path(__file__).with_name("terminal_cost.py")))
 
@@ -22,7 +25,7 @@ def test_matrix(count):
             "print(len(cases), sha256(Path(__file__).read_bytes()).hexdigest())\n").encode()
 
 
-def sample(binary, provider, workspace, script, expected, stdin=None):
+def sample(binary, provider, workspace, script, expected, stdin=None, *, preview=False):
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp).resolve()
         state = root / "state"
@@ -38,6 +41,11 @@ def sample(binary, provider, workspace, script, expected, stdin=None):
         if stdin is not None:
             (root / "records").write_bytes(stdin)
             cmd += ["--stdin", "records"]
+        if preview:
+            p = subprocess.run([*cmd[:2], "--dry-run", *cmd[2:]], cwd=root, env=env, input=script,
+                               capture_output=True, check=True, timeout=10)
+            predicted = json.loads(p.stdout)["command_bytes"]
+            assert not state.exists() and not (root / "calls").exists()
         result = subprocess.run(cmd, cwd=root, env=env, input=script, capture_output=True, timeout=20)
         report = json.loads(result.stdout)
         job, = (state / "jobs").iterdir()
@@ -52,17 +60,66 @@ def sample(binary, provider, workspace, script, expected, stdin=None):
         assert report["stdout_dropped"] == report["stderr_dropped"] == 0
         wire = (root / "wire").read_bytes()
         assert 0 < len(wire) < 128 * 1024 and all(32 <= c <= 126 for c in wire)
+        if preview:
+            assert len(wire) == predicted
         return dict(state="done", dispatches=1, command_bytes=len(wire))
 
 
+def busy(binary, provider, workspace):
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp).resolve()
+        registry = root / "accounts.json"
+        profile = dict(provider=provider, workspace=workspace)
+        registry.write_text(json.dumps({"accounts": {"vm": profile}}))
+        registry.chmod(0o600)
+        state = root / "state"
+        env = dict(HOME=str(root), STRATO_ACCOUNTS=str(registry), STRATO_STATE=str(state), PATH=str(root))
+        (root / "blob").write_bytes(shake_256(b"large binary").digest(128 * 1024))
+        args = ["--account", "vm", "--wait-slot", "1", "--stdin", "blob", "--", "wc", "-c"]
+        (root / "batch").write_text(json.dumps([args]))
+        (root / ".slots").mkdir(mode=0o700)
+
+        def call(*options):
+            return subprocess.run([binary, *options], env=env, cwd=root, timeout=8, capture_output=True)
+
+        with (root / ".slots/vm.lock").open("wb") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            plan = call("run", "--dry-run", "--json", *args)
+            check = call("batch", "batch", "--check")
+            assert not state.exists()
+            start = time.monotonic()
+            p = call("run", "--json", *args)
+            elapsed = round((time.monotonic() - start) * 1000, 2)
+        job = json.loads(p.stdout)
+        assert p.returncode == 125 and job["state"] == "blocked"
+        assert plan.returncode == check.returncode
+        if plan.returncode:
+            assert plan.returncode == 125 and not plan.stdout and not check.stdout
+            assert b"under 128 KiB" in plan.stderr and b"under 128 KiB" in check.stderr
+            assert job["command_bytes"] >= 128 * 1024 and job["slot_wait_ms"] == 0
+        else:
+            assert job["message"] == "account slot busy" and job["slot_wait_ms"] > 0
+        return dict(preview_exit=plan.returncode, check_exit=check.returncode, elapsed_ms=elapsed,
+                    slot_wait_ms=job.get("slot_wait_ms"), command_bytes=job.get("command_bytes"))
+
+
 def main():
-    baseline, candidate = (Path(arg).resolve() for arg in sys.argv[1:])
+    baseline, candidate = (Path(arg).resolve() for arg in sys.argv[1:3])
     script = test_matrix(12000)
     expected = b"12000 " + sha256(script).hexdigest().encode() + b"\n"
     reader = b"import hashlib,sys\nprint(hashlib.sha256(sys.stdin.buffer.read()).hexdigest())\n"
     digest = sha256(script).hexdigest().encode() + b"\n"
-    report = dict(script_bytes=len(script), recovered=0)
+    preview = sys.argv[3:] == ["--preview"]
+    report = dict(script_bytes=len(script))
+    if not preview:
+        report["recovered"] = 0
     for provider, workspace in (("gemini", terminal["SESSION"]), ("raft", terminal["BOX"])):
+        if preview:
+            old, new = (busy(cli, provider, workspace) for cli in (baseline, candidate))
+            assert old["preview_exit"] == 0 and new["preview_exit"] == 125
+            fit = sample(candidate, provider, workspace, script, expected, preview=True)
+            report[provider] = dict(baseline=old, candidate=new, fitted_bytes=fit["command_bytes"])
+            continue
         short = [sample(cli, provider, workspace, b"print(7)\n", b"7\n") for cli in (baseline, candidate)]
         assert short[0] == short[1]
         old = sample(baseline, provider, workspace, script, None)
@@ -76,6 +133,7 @@ def main():
 
 
 if __name__ == "__main__":
-    if not __debug__ or len(sys.argv) != 3 or not sys.platform.startswith("linux"):
-        raise SystemExit("Run on Linux with assertions enabled: command_limit.py V0325 CANDIDATE")
+    if (not __debug__ or not sys.platform.startswith("linux") or len(sys.argv) < 3 or
+            sys.argv[3:] not in ([], ["--preview"])):
+        raise SystemExit("Run on Linux with assertions enabled: command_limit.py BASELINE CANDIDATE [--preview]")
     main()

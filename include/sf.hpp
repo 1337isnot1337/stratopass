@@ -30,6 +30,7 @@ struct Job {
     bool python_script = false;
     Script stdin_body;
     size_t files = 0; // Number of explicit --file frames in stdin_body.
+    std::string terminal_command; // Prepared locally before taking a Gemini or Raft slot.
 };
 struct Outcome {
     std::string state;
@@ -97,7 +98,15 @@ std::string b64_decode(const std::string &s);
 inline constexpr size_t terminal_command_limit = 128 * 1024;
 inline constexpr char terminal_size_error[] =
     "Encoded command must be under 128 KiB. Split the input or use SSH.";
-std::string remote_command(const Job &j);
+// Serial batch planning can reuse the last encoded script and input while
+// still sizing each command with its own arguments, timeout and output limit.
+struct TerminalPreview {
+    struct Input {
+        Script bytes;
+        std::string fast, compact;
+    } script, input;
+};
+std::string remote_command(const Job &j, TerminalPreview *preview = nullptr);
 // SSH can send these as separate binary frames after the wrapper.
 struct CaptureInputs {
     Script script, input;
