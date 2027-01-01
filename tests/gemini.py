@@ -71,11 +71,17 @@ elif args[:3] == ["capture-pane", "-p", "-J"]:
     # Scripted history may remain visible after Enter, before the receipt appears.
     if index >= len(screens) and (root / "receipt").exists():
         text = (root / "receipt").read_text()
-        if mode.startswith("reopen-") or mode == "read-present":
+        if mode.startswith("reopen-") or mode in ("read-present", "read-ambiguous"):
             if starts == 1 or mode == "reopen-twice":
                 if mode == "read-present":
                     socket_path.touch()
-                print("private-terminal-canary", file=sys.stderr)
+                if mode in ("read-ambiguous", "reopen-stale"):
+                    import socket
+                    with socket.socket(socket.AF_UNIX) as server:
+                        server.bind(str(socket_path))
+                    print("no server running on", socket_path, file=sys.stderr)
+                else:
+                    print("private-terminal-canary", file=sys.stderr)
                 sys.exit(1)
             if mode == "reopen-loading" and index == len(screens) + 1:
                 print("Loading conversation")
@@ -178,8 +184,11 @@ elif args == ["display-message", "-p", "#{pane_title}"]:
         title = title.replace(fresh_id, fresh_id[:-1] + "2")
     enter = ["send-keys", "Enter"]
     if enter in calls:
-        if starts == 1 and (mode.startswith("reopen-") or mode == "read-present"):
-            print("private-terminal-canary", file=sys.stderr)
+        if starts == 1 and (mode.startswith("reopen-") or mode in ("read-present", "read-ambiguous")):
+            if mode == "reopen-stale":
+                print("no server running on", socket_path, file=sys.stderr)
+            else:
+                print("private-terminal-canary", file=sys.stderr)
             sys.exit(1)
         if mode == "reopen-starting" and not (root / "warming").exists():
             (root / "warming").touch()
@@ -472,10 +481,12 @@ check("not-bash", [remote, bash, "❯ [Pasted text #1 $N chars]"], paste)
 check("disconnect", [remote, bash, collapsed], submit)
 # Only an empty read may be retried, once, while the original session is still idle.
 check("read-recovered", [remote, bash, collapsed], submit, 0)
-for lost in ("read-present", "read-lost", "read-partial", "read-error", "read-switched", "read-busy", "read-redraw"):
+for lost in ("read-present", "read-ambiguous", "read-lost", "read-partial",
+             "read-error", "read-switched", "read-busy", "read-redraw"):
     check(lost, [remote, bash, collapsed], submit)
 check("reopen-loading", [remote, bash, collapsed], submit, 0)
 check("reopen-starting", [remote, bash, collapsed], submit, 0)
+check("reopen-stale", [remote, bash, collapsed], submit, 0)
 check("reopen-exit", [remote, bash, collapsed], submit, 17)
 for lost in ("reopen-missing", "reopen-switched", "reopen-redraw", "reopen-trust",
              "reopen-twice", "reopen-conflict"):

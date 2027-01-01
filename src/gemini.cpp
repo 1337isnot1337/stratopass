@@ -459,8 +459,9 @@ Outcome run_gemini(const Job &job, const Save &save) {
                 } catch (const Terminal::CaptureError &title) {
                     // Two empty reads alone do not prove the server exited.
                     // Never reopen an unbound launch or replace partial evidence.
-                    if (fresh || !title.empty_read || !terminal.socket_missing() || partial ||
-                        rejected || can_expand || expanded || clipped || !receipts.observed.empty())
+                    if (fresh || !title.empty_read || !terminal.server_gone(error, title) ||
+                        partial || rejected || can_expand || expanded || clipped ||
+                        !receipts.observed.empty())
                         throw;
                     auto packet = reopen_receipt(terminal, launch, job, save, id, receipts, until);
                     if (!packet) break;

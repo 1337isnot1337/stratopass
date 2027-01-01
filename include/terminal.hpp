@@ -12,11 +12,12 @@ class Terminal {
   public:
     class CaptureError : public std::runtime_error {
       public:
-        const bool empty_read;
-        explicit CaptureError(const Capture &r)
+        const bool empty_read, no_server;
+        CaptureError(const Capture &r, const fs::path &socket)
             : std::runtime_error("Private terminal unavailable. Check tmux and provider sign-in"),
               empty_read(r.code == 1 && r.out.empty() && !r.timed_out && !r.truncated &&
-                         !r.cancelled && !r.launch_failed) {}
+                         !r.cancelled && !r.launch_failed),
+              no_server(empty_read && r.err == "no server running on " + socket.string() + "\n") {}
     };
 
     explicit Terminal(Proc p) : base(std::move(p)) {
@@ -46,7 +47,7 @@ class Terminal {
         auto r = execute(p);
         if (r.code != 0 || r.timed_out || r.cancelled || r.truncated || r.launch_failed) {
             if (!args.empty() && (args.front() == "capture-pane" || args.front() == "display-message"))
-                throw CaptureError(r);
+                throw CaptureError(r, temp / "socket");
             throw std::runtime_error("Private terminal unavailable. Check tmux and provider sign-in");
         }
         return r;
@@ -58,9 +59,13 @@ class Terminal {
     }
     Capture capture() const { return run({"capture-pane", "-p", "-J"}); }
     std::string screen() const { return capture().out; }
-    bool socket_missing() const {
+    bool server_gone(const CaptureError &pane, const CaptureError &title) const {
         std::error_code ec;
-        return fs::symlink_status(temp / "socket", ec).type() == fs::file_type::not_found;
+        const auto type = fs::symlink_status(temp / "socket", ec).type();
+        // tmux can leave the socket behind when its final client exits.
+        // Require agreement on the exact private path before reusing it.
+        return type == fs::file_type::not_found ||
+               (type == fs::file_type::socket && pane.no_server && title.no_server);
     }
     const fs::path &directory() const { return base.cwd; }
 };
