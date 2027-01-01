@@ -3,8 +3,12 @@
 #include <algorithm>
 #include <atomic>
 #include <charconv>
+#include <functional>
 #include <iostream>
 #include <map>
+#include <mutex>
+#include <optional>
+#include <queue>
 #include <system_error>
 #include <thread>
 #include <utility>
@@ -101,14 +105,46 @@ struct Workers {
     }
 };
 
-int run_rows(json::array_t &rows, const BatchRun &run, BatchPass mode, size_t jobs);
+// One ready row per alias. An unbound row has no predecessor. Completing
+// a row exposes at most one successor, so an idle worker can safely leave.
+struct AccountOrder {
+    std::vector<size_t> following;
+    std::map<std::string, size_t> last;
+    std::priority_queue<size_t, std::vector<size_t>, std::greater<>> ready;
+    std::mutex mutex;
+
+    explicit AccountOrder(size_t count) : following(count, count) {}
+
+    void add(size_t index, const std::string *alias) {
+        if (alias) {
+            auto [entry, first] = last.try_emplace(*alias, index);
+            if (!first) {
+                following[std::exchange(entry->second, index)] = index;
+                return;
+            }
+        }
+        ready.push(index);
+    }
+
+    size_t take(size_t finished) {
+        std::lock_guard guard(mutex);
+        const auto end = following.size();
+        if (finished < end && following[finished] < end) ready.push(following[finished]);
+        if (ready.empty()) return end;
+        const auto row = ready.top();
+        ready.pop();
+        return row;
+    }
+};
+
+int run_rows(json::array_t &rows, const BatchRun &run, BatchPass mode, size_t jobs, bool per_account);
 } // namespace
 
 int batch(const Args &args, const BatchRun &run) {
     if (args.empty() || preview_option(args.front()))
         throw std::invalid_argument("batch requires a JSON file");
     size_t jobs = 2;
-    bool dry = false, check = false, as_json = false, have_jobs = false;
+    bool dry = false, check = false, as_json = false, have_jobs = false, per_account = false;
     for (size_t i = 1; i < args.size(); ++i) {
         if (args[i] == "--dry-run")
             dry = true;
@@ -116,6 +152,8 @@ int batch(const Args &args, const BatchRun &run) {
             check = true;
         else if (args[i] == "--json")
             as_json = true;
+        else if (args[i] == "--one-per-account" && !per_account)
+            per_account = true;
         else if (args[i] == "--jobs" && !have_jobs && i + 1 < args.size()) {
             have_jobs = true;
             const auto &n = args[++i];
@@ -133,7 +171,7 @@ int batch(const Args &args, const BatchRun &run) {
     // Finish the workers and remove staged scripts before writing to a possibly closed pipe.
     auto report = read_manifest(args.front());
     const auto mode = check ? BatchPass::validate : dry ? BatchPass::plan : BatchPass::execute;
-    const int code = run_rows(report.get_ref<json::array_t &>(), run, mode, jobs);
+    const int code = run_rows(report.get_ref<json::array_t &>(), run, mode, jobs, per_account);
 #ifndef _WIN32
     // Change SIGPIPE only after all workers have joined.
     std::signal(SIGPIPE, SIG_IGN);
@@ -157,7 +195,7 @@ int batch(const Args &args, const BatchRun &run) {
 }
 
 namespace {
-int run_rows(json::array_t &rows, const BatchRun &run, BatchPass mode, size_t jobs) {
+int run_rows(json::array_t &rows, const BatchRun &run, BatchPass mode, size_t jobs, bool per_account) {
     const bool dry = mode != BatchPass::execute;
     const auto preflight = dry ? mode : BatchPass::validate;
     Scripts scripts;
@@ -166,6 +204,8 @@ int run_rows(json::array_t &rows, const BatchRun &run, BatchPass mode, size_t jo
     std::vector<std::string> revisions(commands.size());
     std::string scratch_revision;
     std::vector<Script> bodies(commands.size());
+    std::optional<AccountOrder> order;
+    if (per_account && !dry && jobs > 1) order.emplace(rows.size());
     Args scratch;
     for (size_t index = 0; index < rows.size(); ++index) {
         try {
@@ -187,6 +227,7 @@ int run_rows(json::array_t &rows, const BatchRun &run, BatchPass mode, size_t jo
             // --account, --env and --capture each consume one value. Leave
             // provider and numeric checks to the same parser as a direct run.
             std::string *script = nullptr;
+            const std::string *account = nullptr;
             for (size_t i = 0; i < command.size() && command[i] != "--"; i += 2) {
                 // Staging can replace a script path before the run parser sees it.
                 if (preview_option(command[i]) || command[i] == "--json" ||
@@ -196,6 +237,7 @@ int run_rows(json::array_t &rows, const BatchRun &run, BatchPass mode, size_t jo
                 if (script_option && script)
                     throw std::invalid_argument("use only one --script or --python option");
                 if (i + 1 == command.size() || command[i + 1] == "--") break;
+                if (command[i] == "--account") account = &command[i + 1];
                 if (script_option) {
                     if (command[i + 1] == "-")
                         throw std::invalid_argument("batch requires a script file (use ./- for a file named -)");
@@ -210,6 +252,7 @@ int run_rows(json::array_t &rows, const BatchRun &run, BatchPass mode, size_t jo
             codes[index] = run(command, preflight, row, revision, body);
             if (!dry) {
                 if (codes[index] != 0) throw std::invalid_argument("preflight failed");
+                if (order) order->add(index, account);
                 bodies[index] = std::move(body);
             }
         } catch (const fs::filesystem_error &) {
@@ -238,24 +281,25 @@ int run_rows(json::array_t &rows, const BatchRun &run, BatchPass mode, size_t jo
             rows[i] = unknown("batch execution failed");
         }
     };
-    const auto count = std::min(jobs, commands.size());
+    const auto count = std::min(jobs, order ? order->ready.size() : commands.size());
     if (count == 1) {
         for (size_t i = 0; i < commands.size(); ++i) execute_row(i);
     } else if (count > 1) {
         std::atomic_size_t next{0};
         Workers workers;
         workers.slots.reserve(count - 1);
-        // The counter only assigns distinct slots. Joining publishes the results.
+        // Run outside the queue lock. Joining publishes the results.
         auto worker = [&] {
+            size_t i = commands.size();
             for (;;) {
-                const size_t i = next.fetch_add(1, std::memory_order_relaxed);
+                i = order ? order->take(i) : next.fetch_add(1, std::memory_order_relaxed);
                 if (i >= commands.size()) return;
                 execute_row(i);
             }
         };
         try {
             for (size_t n = 1; n < count; ++n) {
-                if (next.load(std::memory_order_relaxed) >= commands.size() - 1) break;
+                if (!order && next.load(std::memory_order_relaxed) >= commands.size() - 1) break;
                 workers.slots.emplace_back(worker);
             }
         } catch (const std::system_error &) {

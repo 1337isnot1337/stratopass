@@ -125,6 +125,18 @@ The [v0.3.14 release check](https://github.com/1337isnot1337/stratopass/actions/
 
 Run [slot_order.py](https://github.com/1337isnot1337/stratopass/blob/v0.3.14/benchmarks/slot_order.py) with the v0.3.12 and v0.3.14 binaries in that order. The check measures which jobs start first when workers share a local registry and alias. It makes no network requests.
 
+### Running a batch across two accounts
+
+The [Linux x86-64 check](https://github.com/1337isnot1337/stratopass/actions/runs/53102348497/job/164439938775) ran eight commands with two workers. The first four commands used one account and the next four used another. Each command slept for 120 ms in an offline SSH fixture. Both versions allowed ten seconds to wait for an account.
+
+| Median of three runs | v0.3.17 | v0.3.18 with `--one-per-account` |
+| --- | ---: | ---: |
+| Batch elapsed time | 927 ms | 532 ms |
+| Time both accounts ran commands together | 120 ms | 481 ms |
+| Sum of all jobs’ slot waits | 657 ms | 0 ms |
+
+With `--one-per-account`, the second worker starts on the other account. [The benchmark](https://github.com/1337isnot1337/stratopass/blob/v0.3.18/benchmarks/batch_accounts.py) checks that jobs on each account run in file order and that results come back in the original order. These timings exclude network and provider startup.
+
 ### Waiting for an account or a Gemini result
 
 StratoPass v0.3.16 can wake up when a busy Linux account becomes available or when Gemini reports that it’s idle. It still checks the account lock, quota and job receipt. Timed checks cover missed notifications.

@@ -106,7 +106,7 @@ Starting with v0.3.14, workers using the same local account registry and alias g
 
 On Linux, the first waiter can recheck the lock as soon as the holder closes it. If the notification never arrives, the waiter still checks on a timer. StratoPass checks quota once it holds the lock. It never switches accounts or retries a dispatch.
 
-You can cancel a queued job by ID. Each waiting job occupies one batch worker.
+You can cancel a queued job by ID. Each job waiting on an account lock occupies one batch worker. Use `stratopass batch FILE --one-per-account` to keep rows in the same batch from competing for that lock.
 
 Use `--bin` with an absolute path to select a trusted provider executable. Native Windows requires an .exe or .com file. A Codex agent account can save `--env ID`. A Gemini account can save `--launcher-dir DIR` for an existing, trusted, private empty directory. Keep aliases short and non-sensitive. Job history records them. Do not put credentials in the registry.
 
@@ -213,7 +213,9 @@ Health reads local job metadata for the last day by default. Use `--brief` for a
 
 When an account lock prevents dispatch, the job counts as `blocked`. For these jobs, `health --json` includes the total in `reason_counts.account_slot_busy` and counts by alias in `account_slot_busy_counts`. Both fields are omitted when there are no matches. The full text report shows `slot_busy` on affected account lines. Counts cover the entire reporting window and exclude older diagnostics that also indicated quota or configuration problems.
 
-Run `stratopass health --account NAME` to see how many jobs are queued and how old the oldest one is. In JSON, `account_queue` lists `jobs` and `oldest_ms` for accounts with queued jobs in the selected time window. These jobs count toward `active`. Their age includes preflight checks and time waiting for the account.
+Run `stratopass health --account NAME` to see what’s running and what’s waiting. `in_flight` counts jobs in `submitting` or `running`. `oldest_in_flight_ms` measures elapsed time since the first of those jobs started, including provider setup. `queued` and `oldest_queued_ms` cover preflight checks and time waiting for the account.
+
+In JSON, `account_in_flight` and `account_queue` list `jobs` and `oldest_ms` for each affected account in the selected window. Both groups count toward `active`. StratoPass omits the elapsed time if it can’t verify every start time. Check VM load separately.
 
 `health --json` groups completed waits by account in `account_slot_wait_ms`. Each entry gives the total and mean in milliseconds, including zero waits, cancellations and expired waits. `known` counts the measurements. Jobs with a wait budget but no usable measurement count as `unknown` and don’t affect the mean. The text report shows the total with `+?` if any measurements are missing.
 
@@ -361,6 +363,10 @@ stratopass batch batch.json --check
 stratopass batch batch.json --dry-run
 stratopass batch batch.json --jobs 2 --json
 ```
+
+If several rows use the same saved account, run `stratopass batch batch.json --jobs 2 --one-per-account`. For rows targeting `build`, `build` and `docs`, the first build and the docs job can start together. The second build starts after the first finishes, even if the first failed. Reports stay in manifest order.
+
+This option runs at most one row per `--account` name at a time within the batch. Each row keeps its original target. Rows without `--account` can use any free worker. If another process holds the account, the row’s `--wait-slot` limit still applies.
 
 Use `--check` when you only need to validate a manifest. It runs the same offline checks as `--dry-run` and prints `planned`, a tab and the row count on success. A bad row returns 125 with its one-based index on stderr and no partial output. It creates no jobs and checks no live quota. Use `--dry-run --json` instead to inspect the selected targets. In batches, spell a path named `--check` as `./--check`.
 

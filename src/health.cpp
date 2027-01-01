@@ -156,6 +156,8 @@ struct Summary {
     metrics::Counter slot_wait_ms;
     size_t queued = 0;
     std::uint64_t oldest_queued_ms = 0;
+    size_t in_flight = 0;
+    metrics::Reading oldest_in_flight_ms = 0;
 
     void add(Metric kind, bool truncated) {
         ++counts[Jobs];
@@ -177,6 +179,10 @@ struct Summary {
         if (slot_busy) std::cout << " slot_busy=" << slot_busy;
         if (slot_wait_ms.known) std::cout << " slot_wait_ms=" << slot_wait_ms.text();
         if (queued) std::cout << " queued=" << queued << " oldest_queued_ms=" << oldest_queued_ms;
+        if (in_flight) {
+            std::cout << " in_flight=" << in_flight;
+            if (oldest_in_flight_ms) std::cout << " oldest_in_flight_ms=" << *oldest_in_flight_ms;
+        }
         std::cout << '\n';
     }
 };
@@ -279,6 +285,18 @@ int health(ScanMatchingJobs scan, const Args &args) {
             if (state == "queued" && provider != "local" && provider != "unknown") {
                 ++summary.queued;
                 summary.oldest_queued_ms = std::max(summary.oldest_queued_ms, now - time);
+            }
+            if ((state == "submitting" || state == "running") &&
+                provider != "local" && provider != "unknown") {
+                ++summary.in_flight;
+                const auto started = metrics::number(field(job, "started_ms"));
+                // A missing start could belong to the oldest job. Do not
+                // substitute its creation time, which includes the slot wait.
+                auto &age = summary.oldest_in_flight_ms;
+                if (!started || *started < time || *started > now)
+                    age.reset();
+                else if (age)
+                    *age = std::max(*age, now - *started);
             }
             const auto budget = metrics::number(field(job, "wait_slot"));
             if (budget && *budget > 0 && *budget <= 86400 && !state.empty() &&
@@ -397,6 +415,11 @@ int health(ScanMatchingJobs scan, const Args &args) {
             if (summary.queued)
                 report["account_queue"][name] = {{"jobs", summary.queued},
                                                   {"oldest_ms", summary.oldest_queued_ms}};
+            if (summary.in_flight) {
+                auto &busy_jobs = report["account_in_flight"][name];
+                busy_jobs["jobs"] = summary.in_flight;
+                if (summary.oldest_in_flight_ms) busy_jobs["oldest_ms"] = *summary.oldest_in_flight_ms;
+            }
             if (summary.slot_wait_ms.known)
                 report["account_slot_wait_ms"][name] = summary.slot_wait_ms.report();
             if (summary.slot_busy) {

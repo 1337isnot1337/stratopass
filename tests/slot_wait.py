@@ -118,6 +118,10 @@ with tempfile.TemporaryDirectory(prefix="stratopass slot ") as tmp:
         until(calls.exists, "fake SSH did not start")
         edge = invoke("accounts", "--json")["edge"]
         assert edge["state"] == "busy" and edge["busy"] is True, edge
+        active_now = invoke("health", "--account", "edge", "--json")
+        assert "account_queue" not in active_now
+        owner_info = active_now["account_in_flight"]["edge"]
+        assert owner_info["jobs"] == 1 and owner_info["oldest_ms"] >= 0
         immediate = blocked("edge")
         assert immediate.get("wait_slot", 0) == 0, immediate
         assert "slot_wait_ms" not in immediate, immediate
@@ -127,6 +131,9 @@ with tempfile.TemporaryDirectory(prefix="stratopass slot ") as tmp:
         registered(1)
         successor = submit("next", "--wait-slot", "30")
         registered(2)
+        occupied = invoke("health", "--account", "edge", "--json")
+        assert occupied["account_queue"]["edge"]["jobs"] == 2
+        assert occupied["account_in_flight"]["edge"]["jobs"] == 1
         start, before = time.monotonic(), os.times()
         expired = blocked("edge", "--wait-slot", "1")
         assert expired["wait_slot"] == 1 and time.monotonic() - start >= 0.9, expired
@@ -192,6 +199,50 @@ with tempfile.TemporaryDirectory(prefix="stratopass slot ") as tmp:
         if os.name == "nt":
             windows_cleanup()
             assert calls.read_bytes() == b"HNNHNXHN"
+
+        assert "account_in_flight" not in invoke("health", "--account", "edge", "--json")
+
+        # Adjacent rows target the same account. The second worker must reach
+        # the other alias before the first command can finish.
+        invoke("accounts", "add", "peer", "--provider", "ssh", "-w", "slot.invalid", "--bin", ssh)
+        manifest = root / "batch.json"
+        rows = [["--account", "edge", "--", "first"],
+                ["--account", "edge", "--", "after-first"],
+                ["--tail", "8", "--account", "peer", "--", "peer"],
+                ["--account", "peer", "--wait-slot", "1", "--", "after-peer"]]
+        options = ["batch", manifest, "--jobs", "2", "--one-per-account"]
+        before = calls.read_bytes()
+        manifest.write_text(json.dumps(rows + [["--account", "absent", "--", "probe"]]))
+        invoke(*options, code=125)
+        manifest.write_text(json.dumps(rows))
+        invoke(*options, "--one-per-account", code=125)
+        plans = invoke(*options, "--dry-run", "--json")
+        assert [row["account"] for row in plans] == ["edge", "edge", "peer", "peer"]
+        assert not (root / "first.ready").exists() and not (root / "peer.ready").exists()
+        assert calls.read_bytes() == before
+        jobs = invoke(*options, "--json", code=17)
+        assert [job["exit"] for job in jobs] == [17, 0, 19, 0], jobs
+        assert [job["account"] for job in jobs] == ["edge", "edge", "peer", "peer"]
+        assert len({job["id"] for job in jobs}) == 4 and calls.read_bytes() == before
+        for name in ("first.ready", "peer.ready", "first.done", "peer.done"):
+            assert (root / name).read_bytes() == b"x"
+
+        # A different process still owns the account. Do not send either
+        # blocked row to the idle peer or start it on the occupied account.
+        owner = submit("hold")
+        until(lambda: calls.read_bytes() == before + b"H", "external owner did not start")
+        manifest.write_text(json.dumps([
+            ["--account", "edge", "--", "probe"],
+            ["--account", "edge", "--wait-slot", "1", "--", "probe"],
+            ["--account", "peer", "--", "next"]]))
+        jobs = invoke(*options, "--json", code=125)
+        assert [job["state"] for job in jobs] == ["blocked", "blocked", "done"], jobs
+        assert [job["account"] for job in jobs] == ["edge", "edge", "peer"]
+        assert jobs[1]["slot_wait_ms"] >= 900 and calls.read_bytes() == before + b"HN"
+        assert invoke("accounts", "--json")["edge"]["busy"] is True
+        cancel(owner)
+        wait(owner, 125)
+        registered(0)
     finally:
         for job in reversed(active):
             invoke("cancel", job, code=None)

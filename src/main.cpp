@@ -52,12 +52,12 @@ const std::map<std::string, Provider> providers{{"ssh", {"ssh", "direct", true, 
                                                 {"claude", {"claude", "agent", false, run_claude}},
                                                 {"local", {"", "local", false, run_local}}};
 
-constexpr auto usage = R"(StratoPass 0.3.17  |  Run programs on cloud workspaces in your subscription
+constexpr auto usage = R"(StratoPass 0.3.18  |  Run programs on cloud workspaces in your subscription
 
   stratopass run     [options] -- PROGRAM [ARG ...]
   stratopass submit  [options] -- PROGRAM [ARG ...]
-  stratopass batch   FILE [--jobs N] [--dry-run] [--json]
-  stratopass batch   FILE [--jobs N] --check
+  stratopass batch   FILE [--jobs N] [--one-per-account] [--dry-run] [--json]
+  stratopass batch   FILE [--jobs N] [--one-per-account] --check
   stratopass run|submit [options] (--script|--python) FILE [-- ARG ...]
   stratopass status|cancel ID [--json]
   stratopass status|wait ID [ID ...] --brief   1 to 256 distinct jobs
@@ -1130,7 +1130,7 @@ int command(const std::string &action, Args args) {
         return 0;
     }
     if (action == "--version") {
-        std::cout << "stratopass 0.3.17\n";
+        std::cout << "stratopass 0.3.18\n";
         return 0;
     }
 #ifndef _WIN32

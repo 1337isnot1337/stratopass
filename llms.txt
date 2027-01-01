@@ -1,10 +1,10 @@
-# StratoPass 0.3.17 agent setup
+# StratoPass 0.3.18 agent setup
 
 Preserve files and settings. Never guess hosts, sign in automatically, copy credentials or accept trust prompts. Get explicit approval for charges or new Colab runtimes. Use `codex-agent` or `claude` only for requested model calls. Claude requires Git, sign-in and cloud uploads.
 
 ## Install if needed
 
-Check PATH and defaults. Reuse trusted `stratopass 0.3.17` binaries (`stratopass --version`).
+Check PATH and defaults. Reuse trusted `stratopass 0.3.18` binaries (`stratopass --version`).
 
 - Unix `"$HOME/.local/bin/stratopass"`
 - PowerShell `& "$env:LOCALAPPDATA\StratoPass\bin\stratopass.exe"`
@@ -15,8 +15,8 @@ Linux or macOS (Bash)
 
 ```bash
 set -euo pipefail
-curl -q -fsSL --proto '=https' --proto-redir '=https' -o install.sh https://raw.githubusercontent.com/1337isnot1337/stratopass/v0.3.17/scripts/install.sh
-expected=81bf39097d1aab326de9ad150bdc24c47c8c52c202f525e768800d2ec084d36c
+curl -q -fsSL --proto '=https' --proto-redir '=https' -o install.sh https://raw.githubusercontent.com/1337isnot1337/stratopass/v0.3.18/scripts/install.sh
+expected=f91c1b6ca54337d265fa6a9d3161d083081b75a9d910b28094fb76777671fe33
 if command -v sha256sum >/dev/null; then actual=$(sha256sum < install.sh); else actual=$(shasum -a 256 < install.sh); fi
 [[ ${actual%% *} == "$expected" ]] || exit 1
 bash install.sh
@@ -26,8 +26,8 @@ Windows (run in PowerShell 7 with `pwsh -NoProfile`)
 
 ```powershell
 $ErrorActionPreference = 'Stop'
-Invoke-WebRequest -Uri 'https://raw.githubusercontent.com/1337isnot1337/stratopass/v0.3.17/scripts/install.ps1' -OutFile install.ps1
-$expected = 'bf71ba2c3ba70b11255a09803019002c22ddf93378a88f8442afe5886f6d6eec'
+Invoke-WebRequest -Uri 'https://raw.githubusercontent.com/1337isnot1337/stratopass/v0.3.18/scripts/install.ps1' -OutFile install.ps1
+$expected = '5f1b019b1abff94cfcf0accf19bd0d2022324e248aae92474b115c02584bc979'
 if ((Get-FileHash -Algorithm SHA256 .\install.ps1).Hash -ne $expected) { throw 'Installer checksum mismatch' }
 & .\install.ps1
 ```
@@ -62,7 +62,7 @@ After a successful remote check, offer to add the [optional instructions under S
 
 ## Requested jobs
 
-Follow the project’s compute policy. If an account is `busy`, use `stratopass health --account NAME` to check how many jobs are queued and how long the oldest has waited. Check VM load separately. Run locally only when authorized.
+Follow the project’s compute policy. If an account is `busy`, use `stratopass health --account NAME` to check how long the current job has been active and how many jobs are queued. Check VM load separately. Run locally only when authorized.
 
 Add `--wait-slot SEC` to `--account NAME` to wait for a slot. Workers sharing the same local registry and alias take turns in queue order. The wait defaults to zero and is separate from `--timeout`. With a positive limit, `status ID --json` reports the actual wait in `slot_wait_ms`.
 
@@ -72,8 +72,10 @@ stratopass run --account NAME --python analyze.py --stdin records.csv -- summary
 
 Put options before `--` and script arguments after. Use `--python FILE` (Python 3) or `--script FILE` (shell). `--stdin FILE` sends up to 1 MiB (default EOF). Pipe via `--stdin -`, `--python -` or `--script -` only once per job. Use files for PowerShell binary data or when the shell reads stdin. Dry runs read both inputs. Jobs send both to the provider (`codex-agent` prompt). SSH needs remote Python 3 for `--stdin` or `--capture N` (last N bytes per stream).
 
-Check a batch offline with `stratopass batch FILE --check` (count only). For long jobs, keep the client online. Use `submit` then `stratopass wait ID [ID ...] --brief` once (up to 256 distinct jobs, rows in order). `--brief` with `status`, `wait` or `result` shows state, exit and any dropped byte counts. `wait ID --tail 512` replays tails. `result ID --require-complete` rejects partial logs.
+Check a batch offline with `stratopass batch FILE --check` (count only). For repeated account names, `stratopass batch FILE --one-per-account` runs each account’s rows in order while other accounts work in parallel.
+
+For long jobs, keep the client online. Use `submit` then `stratopass wait ID [ID ...] --brief` once (up to 256 distinct jobs, rows in order). `--brief` with `status`, `wait` or `result` shows state, exit and any dropped byte counts. `wait ID --tail 512` replays tails. `result ID --require-complete` rejects partial logs.
 
 Respect refusals. Never auto-retry. Lost output? Find the ID on stderr or via `stratopass list --limit 10 --json`. Check `stratopass status ID --json`. `blocked` means no dispatch. For unconfirmed jobs check the original account and session. Use `stratopass collect ID receipt.json` with the local ID and matching final JSON.
 
-https://github.com/1337isnot1337/stratopass/blob/v0.3.17/docs/reference.md
+https://github.com/1337isnot1337/stratopass/blob/v0.3.18/docs/reference.md
