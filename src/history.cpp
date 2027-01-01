@@ -1,6 +1,7 @@
 #include "sf.hpp"
 
 #include <algorithm>
+#include <ostream>
 #include <utility>
 
 namespace sf {
@@ -17,6 +18,48 @@ bool newer(const json &a, const json &b) {
     return left != right ? left > right : a.at("id") > b.at("id");
 }
 } // namespace
+
+std::string job_summary(const json &row) {
+    auto line = row.at("id").get<std::string>();
+    line += '\t';
+    line += row.at("provider").get_ref<const std::string &>();
+    line += '\t';
+    line += row.at("state").get_ref<const std::string &>();
+    line += '\t';
+    line += row.value("exit", json(nullptr)).dump();
+    if (const auto remote = row.find("remote_id"); remote != row.end()) {
+        line += '\t';
+        line += remote->get_ref<const std::string &>();
+    }
+    line += '\n';
+    return line;
+}
+
+void write_history(ScanJobs scan, bool as_json, std::ostream &out) {
+    struct Line {
+        std::uint64_t time;
+        std::string id, text;
+    };
+    // Format each inspected snapshot once. Sorting parsed JSON keeps every
+    // field allocation alive, and rereading by ID could pick up newer data.
+    std::vector<Line> lines;
+    scan([&](json row) {
+        auto text = as_json ? row.dump() : job_summary(row);
+        text.shrink_to_fit();
+        lines.push_back({created(row), std::move(row.at("id").get_ref<std::string &>()), std::move(text)});
+    });
+    std::sort(lines.begin(), lines.end(), [](const Line &a, const Line &b) {
+        return a.time != b.time ? a.time > b.time : a.id > b.id;
+    });
+    if (as_json) out.put('[');
+    bool first = true;
+    for (const auto &line : lines) {
+        if (as_json && !first) out.put(',');
+        out << line.text;
+        first = false;
+    }
+    if (as_json) out << "]\n";
+}
 
 json latest(ScanJobs scan, size_t limit, void (*project)(json &)) {
     json rows = json::array();

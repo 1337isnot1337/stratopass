@@ -43,6 +43,18 @@ with tempfile.TemporaryDirectory() as tmp:
         result = listing("--json", "--limit", str(limit))
         assert result.returncode == 0 and json.loads(result.stdout) == expected[:limit], result
 
+    # Ties and invalid timestamps must sort identically with and without
+    # a limit, including when the cutoff falls in the middle of a tie.
+    for mode in ((), ("--json",)):
+        full = listing(*mode)
+        bounded = listing(*mode, "--limit", str(len(expected)))
+        assert full.returncode == bounded.returncode == 0 and full.stdout == bounded.stdout
+        if mode:
+            assert json.loads(full.stdout) == expected
+        else:
+            assert [line.split()[0] for line in full.stdout.decode().splitlines()] == [
+                row["id"] for row in expected]
+
     text = listing("--limit", "2")
     assert text.returncode == 0, text
     ids = [line.split()[0] for line in text.stdout.decode().splitlines()]
