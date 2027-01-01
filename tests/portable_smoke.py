@@ -175,3 +175,15 @@ with tempfile.TemporaryDirectory(prefix="stratopass smoke ") as tmp:
         assert not err and line == f"{saved}\t{state}\t{code}\n".encode(), (line, err)
         assert line in invoke("list", "--brief")[0].splitlines(keepends=True)
         assert invoke("result", saved, "--require-complete", code=code) == streams
+
+    # A synchronous command must find its running record before doing any work.
+    inspect = """
+import json, os
+from pathlib import Path
+jobs = (Path(os.environ["STRATO_STATE"]) / "jobs").glob("*/meta.json")
+records = (json.loads(path.read_bytes()) for path in jobs)
+[running] = [m for m in records if m["state"] == "running"]
+assert running["provider"] == "local" and running["exit"] is None
+assert running["started_ms"] >= running["created_ms"] > 0
+"""
+    assert invoke("run", *command[:-1], inspect) == (b"", b"")

@@ -1128,7 +1128,12 @@ int start(Request r, bool submit, json *result = nullptr) {
     Lock owner(j.dir / "worker.lock");
     if (!owner.held) throw Error("new job already locked");
     m.update({{"id", j.id}, {"state", "queued"}, {"created_ms", now()}});
-    persist(j.dir, m);
+    // These synchronous paths have no account queue, worker handoff or on-disk input.
+    // run_local saves "running" and run_ssh saves "submitting" before launching.
+    const bool direct = !submit && j.account.empty() &&
+                        ((j.provider == "local" && j.script.empty()) ||
+                         j.provider == "ssh" || j.provider == "codex");
+    if (!direct) persist(j.dir, m);
     auto deliver = [&](bool detached = false) {
         if (result) {
             *result = std::move(m);

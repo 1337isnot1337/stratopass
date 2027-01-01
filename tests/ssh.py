@@ -472,6 +472,16 @@ $HOME $(touch injected)
 LITERAL
 printf '%s\\0' "$@"
 """, stdout=b"$HOME $(touch injected)\n" + expected)
+# The stand-in and the client share only this test's temporary job store.
+# A direct SSH dispatch must be on record before the command starts.
+check([sys.executable, "-I", "-S", "-c", """
+import json, os
+from pathlib import Path
+[record] = (Path(os.environ["STRATO_STATE"]) / "jobs").glob("*/meta.json")
+job = json.loads(record.read_bytes())
+assert job["state"] == "submitting" and job["exit"] is None
+assert job["started_ms"] >= job["created_ms"] > 0
+"""])
 check(["/bin/sh", "-c", "exit 17"], code=17)
 check(["/bin/sh", "-c", "printf abcdef; printf xyz >&2; exit 23"], code=23,
       capture=2, stdout=b"abcdef", stderr=b"xyz", brief=True)
