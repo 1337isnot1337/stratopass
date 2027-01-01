@@ -60,5 +60,5 @@ struct AccountSlot {
                (!shared_pin || shared_pin->held);
     }
 };
-std::unique_ptr<AccountSlot> claim_account(const Job &job);
+std::unique_ptr<AccountSlot> claim_account(const Job &job, std::uint64_t *wait_ms = nullptr);
 } // namespace sf

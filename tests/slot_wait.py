@@ -65,6 +65,7 @@ with tempfile.TemporaryDirectory(prefix="stratopass slot ") as tmp:
         assert edge["state"] == "busy" and edge["busy"] is True, edge
         immediate = blocked("edge")
         assert immediate.get("wait_slot", 0) == 0, immediate
+        assert "slot_wait_ms" not in immediate, immediate
 
         # Give both detached workers a full foreground timeout to reach the slot.
         waiter = submit("cancel", "--wait-slot", "30")
@@ -72,6 +73,7 @@ with tempfile.TemporaryDirectory(prefix="stratopass slot ") as tmp:
         start, before = time.monotonic(), os.times()
         expired = blocked("edge", "--wait-slot", "1")
         assert expired["wait_slot"] == 1 and time.monotonic() - start >= 0.9, expired
+        assert expired["slot_wait_ms"] >= 900, expired
         if os.name == "posix":
             after = os.times()
             cpu = (after.children_user - before.children_user +
@@ -83,8 +85,10 @@ with tempfile.TemporaryDirectory(prefix="stratopass slot ") as tmp:
         result = wait(waiter, 130)
         assert (result["state"], result["exit"]) == ("cancelled", 130), result
         assert "started_ms" not in result and calls.read_bytes() == b"H", result
+        assert result["slot_wait_ms"] > 0, result
         pending = invoke("status", successor, "--json")
         assert pending["state"] == "queued" and pending["wait_slot"] == 30, pending
+        assert "slot_wait_ms" not in pending, pending
 
         # The SSH transport started. Cancellation cannot confirm the remote exit.
         cancel(owner)
@@ -93,7 +97,12 @@ with tempfile.TemporaryDirectory(prefix="stratopass slot ") as tmp:
         assert "started_ms" in stopped and "cancel" in stopped["message"].lower(), stopped
         done = wait(successor, 0)
         assert (done["state"], done["exit"]) == ("done", 0), done
-        assert calls.read_bytes() == b"HN"
+        assert done["slot_wait_ms"] > 0, done
+        free = invoke("run", "--account", "edge", "--wait-slot", "30", "--json", "--", "next")
+        assert free["slot_wait_ms"] == 0 and calls.read_bytes() == b"HNN", free
+        waits = invoke("health", "--json", "--account", "edge")["account_slot_wait_ms"]["edge"]
+        assert waits["known"] == 4 and waits["unknown"] == 0, waits
+        assert waits["total"] == sum(job["slot_wait_ms"] for job in (expired, result, done, free)), waits
     finally:
         for job in reversed(active):
             invoke("cancel", job, code=None)

@@ -152,6 +152,7 @@ TokenReadings token_readings(const json &usage) {
 struct Summary {
     std::array<size_t, MetricCount> counts{};
     size_t slot_busy = 0; // Subset of blocked jobs for this account, separate from outcome totals.
+    metrics::Counter slot_wait_ms;
 
     void add(Metric kind, bool truncated) {
         ++counts[Jobs];
@@ -171,6 +172,7 @@ struct Summary {
         for (size_t i = 0; i < labels.size(); ++i)
             if (counts[i] || i == Jobs) std::cout << ' ' << labels[i] << '=' << counts[i];
         if (slot_busy) std::cout << " slot_busy=" << slot_busy;
+        if (slot_wait_ms.known) std::cout << " slot_wait_ms=" << slot_wait_ms.text();
         std::cout << '\n';
     }
 };
@@ -246,6 +248,10 @@ int health(ScanMatchingJobs scan, const Args &args) {
         if (!account.empty()) {
             auto &summary = accounts[account];
             summary.add(kind, truncated);
+            const auto budget = metrics::number(field(job, "wait_slot"));
+            if (budget && *budget > 0 && *budget <= 86400 && !state.empty() &&
+                state != "queued" && provider != "local" && provider != "unknown")
+                summary.slot_wait_ms.add(metrics::number(field(job, "slot_wait_ms")));
             if (machine && provider == "codex-agent" && field(job, "mode") == "agent" &&
                 (kind == Success || kind == ProgramFailed || kind == PossibleTimeout ||
                  state == "unknown")) {
@@ -353,6 +359,8 @@ int health(ScanMatchingJobs scan, const Args &args) {
         size_t busy = 0;
         for (const auto &[name, summary] : accounts) {
             report["accounts"][name] = summary.report();
+            if (summary.slot_wait_ms.known)
+                report["account_slot_wait_ms"][name] = summary.slot_wait_ms.report();
             if (summary.slot_busy) {
                 report["account_slot_busy_counts"][name] = summary.slot_busy;
                 busy += summary.slot_busy;

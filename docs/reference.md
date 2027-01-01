@@ -192,7 +192,7 @@ The experimental `-w new` option requires a client that supplies a remote UUID b
 
 Use `stratopass health --account build --since 3600 --brief` for one alias’s totals. Omit `--brief` for its recent failures and hints. The filter matches the exact recorded alias, even after removal or reuse. No matches yield zero jobs. The scan reads local metadata without consulting the registry or running quota checks. It only recovers abandoned jobs and cleans up staged inputs within the selected account and time window.
 
-When another job holds the local slot, a blocked attempt adds to `reason_counts.account_slot_busy` and `account_slot_busy_counts` by alias in health JSON. These optional counts exclude quota refusals and older records with ambiguous reasons.
+For jobs with a positive `--wait-slot`, `status ID --json` reports `slot_wait_ms` once the wait ends. Zero means the job didn’t have to wait. The timer excludes quota checks, provider startup and program execution. A busy account slot alone tells you nothing about CPU load on the VM.
 
 ```sh
 stratopass health --brief
@@ -204,6 +204,8 @@ stratopass prune --older-than 604800
 Health reads local job metadata for the last day by default. Use `--brief` for a single line of totals. The full report groups outcomes by provider and alias and lists up to ten recent problems. Exit 124 is a possible timeout. A program can also return that code itself. Inspect `status ID --json` before taking action on an unverified result. Health sends no telemetry and starts no jobs.
 
 When an account lock prevents dispatch, the job counts as `blocked`. For these jobs, `health --json` includes the total in `reason_counts.account_slot_busy` and counts by alias in `account_slot_busy_counts`. Both fields are omitted when there are no matches. The full text report shows `slot_busy` on affected account lines. Counts cover the entire reporting window and exclude older diagnostics that also indicated quota or configuration problems.
+
+`health --json` groups measured waits by account in `account_slot_wait_ms`. Each entry gives the total and mean in milliseconds, including zero waits, cancellations and expired waits. `known` counts the measurements. Jobs with a wait budget but no usable measurement count as `unknown` and don’t affect the mean. The text report shows the total with `+?` if any measurements are missing.
 
 Health reports inconsistent states and exits as `unknown` with `reason=invalid_metadata`. The optional `reason_counts.invalid_metadata` total covers the whole window. These records cannot trigger provider diagnostics or collection advice. Health accepts older records that omit a null exit. Program exits range from 0 to 255, except for local Windows jobs, which retain the signed process status.
 

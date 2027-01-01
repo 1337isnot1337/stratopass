@@ -603,3 +603,27 @@ with tempfile.TemporaryDirectory() as tmp:
     assert not (old / "script").exists() and not (pending / "script").exists()
     assert snapshots([future, invalid]) == {p: data for p, data in before.items()
                                              if p.parent in (future, invalid)}
+
+    # A wait budget alone tells us nothing about the time spent waiting.
+    store = Path(tmp) / "slot-times"
+    env["STRATO_STATE"] = str(store)
+    health("--json")
+    record(1, "done", 1, exit=0, wait_slot=60, slot_wait_ms=0)
+    record(2, "blocked", 2, message=busy, wait_slot=1, slot_wait_ms=1004)
+    record(3, "failed", 3, exit=23, wait_slot=30, slot_wait_ms=622)
+    record(4, "done", 4, exit=0, wait_slot=60)
+    record(5, "done", 5, exit=0, wait_slot=60, slot_wait_ms="canary")
+    record(6, "done", 6, exit=0, wait_slot=60, slot_wait_ms=-1)
+    record(7, "done", 7, exit=0, wait_slot=0, slot_wait_ms=400)
+    record(8, "done", 8, exit=0, wait_slot=True, slot_wait_ms=400)
+    record(9, "done", 9, exit=1, wait_slot=60, slot_wait_ms=500)
+    record(10, "done", 10, exit=0, provider="local", wait_slot=60, slot_wait_ms=500)
+    record(11, "done", 3600, exit=0, account="lab", wait_slot=60, slot_wait_ms=200)
+    slots = json.loads(health("--json", "--since", "600"))
+    assert slots["account_slot_wait_ms"] == {
+        "build-1": {"known": 3, "unknown": 3, "total": 1626, "mean": 542}}, slots
+    check_brief(slots, "--since", "600", "--brief")
+    assert "slot_wait_ms=1626+?" in health("--account", "build-1")
+    lab = json.loads(health("--json", "--account", "lab"))
+    assert lab["account_slot_wait_ms"] == {
+        "lab": {"known": 1, "unknown": 0, "total": 200, "mean": 200}}, lab

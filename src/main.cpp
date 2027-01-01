@@ -852,13 +852,15 @@ void work(Job &j, json &m) {
     bool busy = false;
     const auto cancel = j.dir / "cancel";
     if (!j.account.empty() && !fs::exists(cancel)) {
+        std::uint64_t waited = 0;
         try {
-            slot = claim_account(j);
+            slot = claim_account(j, &waited);
         } catch (const AccountBusy &) {
             busy = true;
         } catch (const std::exception &) {
             // An interrupted quota check cannot authorize dispatch.
         }
+        if (j.wait_slot) m["slot_wait_ms"] = waited;
     }
     try {
         if (fs::exists(cancel))

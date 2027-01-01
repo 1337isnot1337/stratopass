@@ -214,13 +214,14 @@ AccountSlot::AccountSlot(const json &config, const std::string &name, const fs::
     }
 }
 
-std::unique_ptr<AccountSlot> claim_account(const Job &job) {
+std::unique_ptr<AccountSlot> claim_account(const Job &job, std::uint64_t *wait_ms) {
     using namespace std::chrono;
     const auto path = accounts_path();
     const auto config = read_accounts(path);
     if (revision(config, job.account) != job.account_revision) throw Error("account changed");
     const auto slots = slot_directory(path);
     const auto until = steady_clock::now() + seconds(job.wait_slot);
+    std::optional<steady_clock::time_point> waiting_since;
     auto delay = 25ms;
     std::unique_ptr<AccountSlot> slot;
     for (;;) {
@@ -233,10 +234,14 @@ std::unique_ptr<AccountSlot> claim_account(const Job &job) {
         // Never hold one alias or identity lock while waiting for another.
         slot.reset();
         const auto now = steady_clock::now();
+        if (!waiting_since) waiting_since = now;
         // Leave time for another probe near expiry without spinning on tiny intervals.
         const auto half = duration_cast<milliseconds>((until - now) / 2);
         const auto pause = std::min(delay, std::max(10ms, half));
         std::this_thread::sleep_until(std::min(until, now + pause));
+        // Include contention even on cancellation or expiry, excluding quota and provider startup.
+        if (wait_ms)
+            *wait_ms = duration_cast<milliseconds>(steady_clock::now() - *waiting_since).count();
         if (fs::exists(job.dir / "cancel")) throw Error("cancelled");
         if (steady_clock::now() >= until) throw AccountBusy();
         delay = std::min(250ms, delay * 2);
