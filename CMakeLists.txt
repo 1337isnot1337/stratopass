@@ -97,8 +97,9 @@ if(BUILD_TESTING)
     endif()
     add_test(NAME cli_${name} COMMAND ${Python3_EXECUTABLE} -I ${src} $<TARGET_FILE:stratopass>)
     if(name STREQUAL "gemini")
-      # The fake terminal starts hundreds of isolated Python processes.
-      set_tests_properties(cli_${name} PROPERTIES TIMEOUT 180)
+      # Start this long suite early in parallel runs. Hundreds of short
+      # Python launches can exceed three minutes on Intel macOS runners.
+      set_tests_properties(cli_${name} PROPERTIES COST 120 TIMEOUT 300)
     else()
       set_tests_properties(cli_${name} PROPERTIES TIMEOUT 60)
     endif()

@@ -1,5 +1,6 @@
 """Offline Gemini CLI checks with a scripted terminal and a real packet round trip."""
 import base64
+from hashlib import shake_256
 import json
 from pathlib import Path
 import subprocess
@@ -299,6 +300,7 @@ def check(mode, screens, actions, code=None, workspace=conversation, *, redraw=F
             script_input = probe.encode()
         elif mode == "binary-stdin":
             payload = b"private-gemini-input\r\n\0\x1a" + bytes(range(256))
+            payload += shake_256(b"long terminal paste").digest(48 * 1024)
             command = ["--python", "argv probe", "--stdin", "-", "--", *args]
             script_input = payload
         elif mode == "empty-stdin":
@@ -340,6 +342,11 @@ def check(mode, screens, actions, code=None, workspace=conversation, *, redraw=F
             assert not calls, calls
         else:
             assert calls and calls[0][0] == "new-session", calls
+            columns = int(calls[0][calls[0].index("-x") + 1])
+            if mode == "binary-stdin":
+                assert columns * 80 >= (root / "buffer").stat().st_size
+            if scrollback:
+                assert columns == 4096
             launch = calls[0][calls[0].index("agy"):]
             assert launch[:2] == ["agy", "--settings"], launch
             if workspace == "new":

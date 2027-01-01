@@ -373,7 +373,13 @@ Outcome run_gemini(const Job &job, const Save &save) {
         // byte cap as well as limiting the number of captured history rows.
         p.limit = 4 * 1024 * 1024;
         Terminal terminal(p);
-        Args launch{"new-session", "-d", "-x", "4096", "-y", "80", agy, "--settings",
+        // Budget space for the command, JSON and two Base64 tails. Keep
+        // 20 of the 80 rows for the UI and 16 columns for line decorations.
+        // Very large replies still use the widest pane plus scrollback.
+        const auto chars = command.size() + 512 + 8 * ((static_cast<size_t>(job.tail) + 2) / 3);
+        size_t columns = 256;
+        while (columns < 4096 && 60 * (columns - 16) < chars) columns *= 2;
+        Args launch{"new-session", "-d", "-x", std::to_string(columns), "-y", "80", agy, "--settings",
                     title_settings(), "--remote-agent"};
         if (!fresh) launch.insert(launch.end(), {"--resume", id});
         terminal.call(launch);

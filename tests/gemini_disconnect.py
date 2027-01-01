@@ -22,6 +22,7 @@ if sys.argv[1:] == ["--version"]:
     sys.exit()
 assert sys.argv[-3:] == ["--remote-agent", "--resume", conversation]
 tty.setraw(0)
+(root / "columns").write_text(str(os.get_terminal_size(0).columns))
 with (root / "clients").open("a") as log:
     print(conversation, file=log)
 
@@ -75,15 +76,18 @@ def check(root, retained):
                STRATO_STATE=str(root / "state"), LANG="C.UTF-8")
     program = ("from pathlib import Path; import sys; "
                "Path.home().joinpath('runs').open('ab').write(b'x'); "
-               "sys.stdout.buffer.write(b'payload\\0'); "
-               "sys.stderr.write('diagnostic'); sys.exit(23)")
+               "sys.stdout.buffer.write(b'payload\\0' * 600); "
+               "sys.stderr.write('diagnostic' * 500); sys.exit(23)")
     result = subprocess.run([cli, "run", "--provider", "gemini", "-w", conversation,
-                             "--", sys.executable, "-I", "-c", program],
+                             "--tail", "4500", "--", sys.executable, "-I", "-c", program],
                             stdin=subprocess.DEVNULL, cwd=tmp, env=env, capture_output=True, timeout=30)
     job, = json.loads(subprocess.check_output([cli, "list", "--json"], cwd=tmp, env=env, timeout=5))
     assert (root / "runs").read_bytes() == b"x" and not (root / "unexpected_key").exists()
-    assert (result.returncode, result.stdout, result.stderr) == (23, b"payload\0", b"diagnostic"), (
-        result.returncode, result.stdout, result.stderr, job.get("message"))
+    expected = (23, (b"payload\0" * 600)[-4500:], (b"diagnostic" * 500)[-4500:])
+    assert (result.returncode, result.stdout, result.stderr) == expected, (
+        result.returncode, len(result.stdout), len(result.stderr), job.get("message"))
+    assert (job["stdout_dropped"], job["stderr_dropped"]) == (300, 500)
+    assert int((root / "columns").read_text()) <= 512, "oversized terminal for short tails"
     assert (root / "clients").read_text().splitlines() == [conversation] * (1 if retained else 2)
     assert job.get("terminal_reopened") is (None if retained else True)
     assert job["state"] == "failed" and job["exit"] == 23 and job["remote_id"] == conversation
