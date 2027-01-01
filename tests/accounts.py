@@ -55,6 +55,18 @@ with tempfile.TemporaryDirectory(prefix="stratopass accounts ") as tmp:
         assert plan == dict(legacy, account="ci", wait_slot=30), plan
         assert config.read_bytes() == original
 
+    # A simultaneous inventory is compatible with this reader. A dispatch
+    # must still claim the slot exclusively, even with no quota adapter.
+    with (root / ".slots" / "ci.lock").open("r+b") as reader:
+        if os.name != "nt":
+            import fcntl
+            fcntl.flock(reader, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        inventory(ci="ready")
+        env["STRATO_STATE"] = str(root / "reader test")
+        blocked = json.loads(invoke("run", "--account", "ci", "--json", "--", "echo", "check", code=125))
+        assert blocked["state"] == "blocked" and blocked["exit"] is None, blocked
+        env["STRATO_STATE"] = str(state)
+
     # Preserve a hand-written registry byte for byte, including existing policy.
     launcher = root / "launcher"
     launcher.mkdir(mode=0o700)

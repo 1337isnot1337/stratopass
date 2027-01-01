@@ -99,7 +99,8 @@ void inventory(const fs::path &path, bool machine, bool brief) {
         auto row = describe(job, config, quota, &path_tools);
         bool busy = row.at("state") == "busy";
         try {
-            AccountSlot slot(config, name, slots);
+            // Concurrent inventories must not report each other as running jobs.
+            AccountSlot slot(config, name, slots, LockMode::inventory);
             busy |= !slot.held();
         } catch (const std::exception &) {
             row["state"] = "unavailable";
@@ -197,23 +198,24 @@ AccountSlot::AccountSlot(const json &config, const std::string &name)
     : AccountSlot(config, name, slot_directory(accounts_path())) {}
 
 // Changing the external quota directory must not release an active alias.
-AccountSlot::AccountSlot(const json &config, const std::string &name, const fs::path &slots)
-    : local(slot_path(slots, name)) {
+AccountSlot::AccountSlot(const json &config, const std::string &name, const fs::path &slots,
+                         LockMode mode)
+    : local(slot_path(slots, name), mode) {
     const auto &record = config.at("accounts").at(name);
     if (!local.held || (!config.contains("quota_lock_dir") && !record.contains("identity"))) return;
     fs::path root;
     if (config.contains("quota_lock_dir")) {
         root = config.at("quota_lock_dir").get<std::string>();
         check_directory(root);
-        if (!fs::equivalent(root, slots)) shared.emplace(root / (name + ".lock"));
+        if (!fs::equivalent(root, slots)) shared.emplace(root / (name + ".lock"), mode);
     }
     if (held() && record.contains("identity")) {
         // Aliases for different workspaces can use one subscription. Keep the
         // adapter's identifier out of filenames and outside the alias namespace.
         const auto key = ".pin-" + sha256("stratopass-slot-v1:" +
                                           record.at("identity").get<std::string>()) + ".lock";
-        pinned.emplace(slots / key);
-        if (pinned->held && shared) shared_pin.emplace(root / key);
+        pinned.emplace(slots / key, mode);
+        if (pinned->held && shared) shared_pin.emplace(root / key, mode);
     }
 }
 

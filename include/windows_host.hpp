@@ -151,9 +151,10 @@ inline void private_dir(const fs::path &dir, bool create = false) {
 
 struct Lock : windows_host::Handle {
     bool held = false;
-    explicit Lock(const fs::path &path) {
+    explicit Lock(const fs::path &path, LockMode mode = LockMode::exclusive) {
         // launch_worker duplicates just this handle for its explicit inheritance list.
-        handle = ::CreateFileW(path.c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_ALWAYS,
+        const DWORD sharing = mode == LockMode::inventory ? FILE_SHARE_READ | FILE_SHARE_WRITE : 0;
+        handle = ::CreateFileW(path.c_str(), GENERIC_READ | GENERIC_WRITE, sharing, nullptr, OPEN_ALWAYS,
                                FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
         if (handle == INVALID_HANDLE_VALUE) {
             if (::GetLastError() == ERROR_SHARING_VIOLATION) return;

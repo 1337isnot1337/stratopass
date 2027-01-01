@@ -245,6 +245,7 @@ jobs:
           mkdir -p "$RUNNER_TEMP/v037"
           tar -xzf "$RUNNER_TEMP/v037.tar.gz" -C "$RUNNER_TEMP/v037" bin/stratopass
           python3 -I benchmarks/codex_noise.py "$RUNNER_TEMP/v037/bin/stratopass" "$PWD/stage/bin/stratopass"
+          python3 -I benchmarks/quota_cost.py "$RUNNER_TEMP/v037/bin/stratopass" "$PWD/stage/bin/stratopass"
           python3 -I benchmarks/codex_receipt.py "$RUNNER_TEMP/v037/bin/stratopass" "$PWD/stage/bin/stratopass"
           python3 -I benchmarks/failure_replay.py "$PWD/stage/bin/stratopass"
           bash scripts/install.sh --from "$PWD/dist" --prefix "$RUNNER_TEMP/v037"

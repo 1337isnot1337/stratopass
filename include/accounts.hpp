@@ -14,10 +14,11 @@ namespace sf {
 struct Lock {
     int fd = -1;
     bool held = false;
-    explicit Lock(const fs::path &path) {
+    explicit Lock(const fs::path &path, LockMode mode = LockMode::exclusive) {
         fd = ::open(path.c_str(), O_RDWR | O_CREAT | O_CLOEXEC | O_NOFOLLOW, 0600);
         if (fd < 0) throw std::runtime_error("cannot open job lock");
-        held = ::flock(fd, LOCK_EX | LOCK_NB) == 0;
+        const int access = mode == LockMode::inventory ? LOCK_SH : LOCK_EX;
+        held = ::flock(fd, access | LOCK_NB) == 0;
         if (!held && errno != EWOULDBLOCK) {
             ::close(fd);
             throw std::runtime_error("cannot acquire job lock");
@@ -46,7 +47,8 @@ struct AccountSlot {
     Lock local;
     std::optional<Lock> shared, pinned, shared_pin;
     AccountSlot(const json &config, const std::string &name);
-    AccountSlot(const json &config, const std::string &name, const fs::path &slots);
+    AccountSlot(const json &config, const std::string &name, const fs::path &slots,
+                LockMode mode = LockMode::exclusive);
     bool held() const {
         return local.held && (!shared || shared->held) && (!pinned || pinned->held) &&
                (!shared_pin || shared_pin->held);

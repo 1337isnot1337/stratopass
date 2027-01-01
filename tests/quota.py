@@ -169,6 +169,15 @@ printf dispatched
     check({"edge": unidentified}, "identity-changed")
     check({"edge": ready})
 
+    # A concurrent listing holds each alias and identity lock in shared mode.
+    with ExitStack() as held:
+        for directory in (root / ".slots", locks):
+            for path in [directory / "edge.lock", *directory.glob(".pin-*.lock")]:
+                reader = held.enter_context(path.open("r+b"))
+                fcntl.flock(reader, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        assert json.loads(invoke("accounts", "--json", calls="Q"))["edge"]["state"] == "ready"
+        assert json.loads(invoke(*run, *command, code=125))["state"] == "blocked"
+
     # Inventory still checks quota, but a contended slot blocks dispatch before the adapter.
     with (locks / "edge.lock").open("r+b") as slot:
         fcntl.flock(slot, fcntl.LOCK_EX | fcntl.LOCK_NB)

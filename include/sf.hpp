@@ -14,6 +14,7 @@ namespace sf {
 namespace fs = std::filesystem;
 using json = nlohmann::json;
 using Args = std::vector<std::string>;
+enum class LockMode { exclusive, inventory };
 using Save = std::function<void(const json &)>;
 using Script = std::shared_ptr<const std::string>;
 struct Job {
