@@ -98,6 +98,10 @@ elif args[:3] == ["capture-pane", "-p", "-J"]:
                 print("Loading conversation")
                 sys.exit()
             print("remote workspace")
+            if mode in ("reopen-late", "reopen-partial", "reopen-busy") and index == len(screens) + 1:
+                if mode == "reopen-partial":
+                    print(text.split(",", 1)[0])
+                sys.exit()
             if mode == "reopen-trust":
                 print("Do you trust this folder?")
             if mode == "reopen-conflict":
@@ -208,6 +212,8 @@ elif args == ["display-message", "-p", "#{pane_title}"]:
             title = title[:-1] + "2"
         if mode == "reopen-redraw" and (root / "checked").exists():
             title = title[:-1] + "2"
+        if mode == "reopen-busy" and calls[calls.index(enter) + 1:].count(args) == 3:
+            title = title.replace(" idle ", " busy ")
         if mode in ("precondition-wrong-id", "read-switched") or (
                 mode == "read-redraw" and sum(c[0] == "capture-pane" for c in calls) > 4):
             title = title[:-1] + "2"
@@ -360,6 +366,7 @@ def check(mode, screens, actions, code=None, workspace=conversation, *, redraw=F
                 # The recovery client is read-only. Even a second disconnect
                 # cannot submit the job again or start a third client.
                 assert (root / "reopened").exists()
+                assert job["terminal_loss"] == "server_missing", job
                 assert writes == [*actions, calls[0], ["kill-server"], ["kill-server"]], (mode, calls)
                 assert (root / "runs").read_bytes() == b"ran\n"
                 assert b"private-terminal-canary" not in result.stderr + listing.stdout
@@ -410,11 +417,11 @@ def check(mode, screens, actions, code=None, workspace=conversation, *, redraw=F
             if reopened or mode.startswith("read-") or mode in ("visible-conflict", "scrollback-switched"):
                 cause = "terminal_capture_failed"
                 if mode in ("read-switched", "read-busy", "read-redraw", "scrollback-switched",
-                            "reopen-switched", "reopen-redraw"):
+                            "reopen-switched", "reopen-redraw", "reopen-busy"):
                     cause = "session_unverified"
                 elif mode in ("visible-conflict", "reopen-conflict"):
                     cause = "receipt_conflict"
-                elif mode in ("reopen-missing", "reopen-trust"):
+                elif mode in ("reopen-missing", "reopen-trust", "reopen-partial"):
                     cause = "receipt_unconfirmed"
                 if mode.startswith("read-"):
                     assert captures == len(screens) + (2 if mode in ("read-lost", "read-redraw") else 1), calls
@@ -506,10 +513,11 @@ for lost in ("read-present", "read-ambiguous", "read-lost", "read-partial",
              "read-error", "read-switched", "read-busy", "read-redraw"):
     check(lost, [remote, bash, collapsed], submit)
 check("reopen-loading", [remote, bash, collapsed], submit, 0)
+check("reopen-late", [remote, bash, collapsed], submit, 0)
 check("reopen-starting", [remote, bash, collapsed], submit, 0)
 check("reopen-stale", [remote, bash, collapsed], submit, 0)
 check("reopen-exit", [remote, bash, collapsed], submit, 17)
-for lost in ("reopen-missing", "reopen-switched", "reopen-redraw", "reopen-trust",
+for lost in ("reopen-missing", "reopen-partial", "reopen-busy", "reopen-switched", "reopen-redraw", "reopen-trust",
              "reopen-twice", "reopen-conflict"):
     check(lost, [remote, bash, collapsed], submit)
 check("damaged", [remote, bash, collapsed], submit)

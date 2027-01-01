@@ -217,7 +217,11 @@ For Codex agent jobs, `cli_launch_failed` means the local client could not start
 
 StratoPass retains the last screen in its private tmux session for up to 30 seconds after the Gemini client exits. It checks that screen for the result before reconnecting. It can repeat one failed, empty read. If the terminal has closed and no part of the result appeared, StratoPass can reopen the original conversation once by its full UUID and wait up to 30 seconds for it to load. This recovery sends no input. It checks the idle conversation ID before and after reading the visible reply, then verifies the job ID, exit code and both streams. It never runs the command again.
 
-`stratopass status JOB_ID --json` includes `terminal_frame_recovered: true` for a result verified from the last screen, or `terminal_reopened: true` when the recovery terminal started. Check the job state for the outcome. In `health --json`, `terminal_capture_failed` identifies a lost terminal read, `session_unverified` means the original idle session could not be verified, and `receipt_conflict` means the terminal showed ambiguous results. These jobs remain `unknown`.
+If the idle prompt appears before the reply, StratoPass allows up to two seconds for the conversation to redraw within the same 30-second limit. It stops if the session changes or shows a partial result.
+
+`stratopass status JOB_ID --json` includes `terminal_frame_recovered: true` for a result verified from the last screen, or `terminal_reopened: true` when the recovery terminal started. For a reopened terminal, `terminal_loss` distinguishes a client exit (`client_exit`) from a missing tmux server (`server_missing`). Check the job state for the outcome.
+
+In `health --json`, `terminal_capture_failed` identifies a lost terminal read, `session_unverified` means the original idle session could not be verified, and `receipt_conflict` means the terminal showed ambiguous results. These jobs remain `unknown`.
 
 When a saved message gives no more detail, health uses `submission_unconfirmed` for Gemini and `completion_unconfirmed` for Codex. Both jobs stay `unknown`. Check the original session before retrying.
 

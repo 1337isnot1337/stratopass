@@ -304,16 +304,19 @@ std::string reply_frame(const Terminal &terminal, bool &closed) {
 // expand history or start a new conversation during this recovery.
 std::optional<std::string> reopen_receipt(const Terminal &terminal, const Args &launch,
                                           const Job &job, const Save &save, const std::string &id,
-                                          GeminiReceipts &receipts, Clock::time_point deadline) {
-    const auto until = std::min(deadline, Clock::now() + 30s);
+                                          GeminiReceipts &receipts, Clock::time_point deadline,
+                                          const char *loss) {
+    auto until = std::min(deadline, Clock::now() + 30s);
     auto stopped = [&] { return Clock::now() >= until || fs::exists(job.dir / "cancel"); };
     if (stopped() || launcher(job) != terminal.directory()) return std::nullopt;
     terminal.call(launch);
-    save({{"terminal_reopened", true}});
+    save({{"terminal_reopened", true}, {"terminal_loss", loss}});
     auto delay = 100ms;
+    bool awaiting_redraw = false;
     while (!stopped()) {
         const auto before = idle_conversation(terminal);
         // The terminal can render before agy installs its title callback.
+        if (awaiting_redraw && before.id.empty()) throw SessionChanged{};
         if (!before.id.empty()) {
             if (before.id != id) throw SessionChanged{};
             const auto screen = terminal.screen();
@@ -321,9 +324,16 @@ std::optional<std::string> reopen_receipt(const Terminal &terminal, const Args &
             if (ready(screen, terminal.directory(), false, {}, compact)) {
                 if (idle_conversation(terminal).id != id) throw SessionChanged{};
                 if (stopped()) return std::nullopt;
-                // Scan the whole pane, including earlier claims for this job.
-                return receipts.read(unwrap(screen));
-            }
+                const auto view = unwrap(screen);
+                auto packet = receipts.read(view);
+                // An idle prompt can precede the restored history. Only wait
+                // for a redraw if there is no hint of a partial claim to lose.
+                if (packet || view.find(job.id) != view.npos || view.find("\\u") != view.npos ||
+                    clipped_receipt(view))
+                    return packet;
+                awaiting_redraw = true;
+                until = std::min(until, Clock::now() + 2s);
+            } else if (awaiting_redraw) return std::nullopt;
         }
         std::this_thread::sleep_until(std::min(until, Clock::now() + delay));
         delay = std::min(2 * delay, 500ms);
@@ -537,7 +547,8 @@ Outcome run_gemini(const Job &job, const Save &save) {
                     !receipts.observed.empty() || cancelled())
                     break;
                 Terminal resumed(p);
-                auto packet = reopen_receipt(resumed, launch, job, save, id, receipts, until);
+                auto packet = reopen_receipt(resumed, launch, job, save, id, receipts, until,
+                                             screen ? "client_exit" : "server_missing");
                 if (!packet) break;
                 unconfirmed = "Could not verify or save Gemini receipt";
                 return import_receipt(job, *packet);

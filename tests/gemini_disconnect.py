@@ -40,6 +40,11 @@ if receipt.exists():
     if select.select([0], [], [], 10.5)[0]:
         (root / "unexpected_key").touch()
         sys.exit(1)
+    # An idle title and the prompt can arrive before the conversation redraw.
+    draw("Ready\r\nremote workspace")
+    if select.select([0], [], [], 0.8)[0]:
+        (root / "unexpected_key").touch()
+        sys.exit(1)
     draw(receipt.read_text().strip() + "\r\nremote workspace")
     if select.select([0], [], [], 8)[0] and os.read(0, 1):
         (root / "unexpected_key").touch()
@@ -90,6 +95,7 @@ def check(root, retained):
     assert int((root / "columns").read_text()) <= 512, "oversized terminal for short tails"
     assert (root / "clients").read_text().splitlines() == [conversation] * (1 if retained else 2)
     assert job.get("terminal_reopened") is (None if retained else True)
+    assert job.get("terminal_loss") == (None if retained else "client_exit"), job
     assert job["state"] == "failed" and job["exit"] == 23 and job["remote_id"] == conversation
 
 
