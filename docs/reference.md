@@ -111,7 +111,7 @@ If other agents share an account, add `--wait-slot 30` to `run`, `submit` or a b
 
 Starting with v0.3.14, workers using the same local account registry and alias get the slot in the order they join the queue. A new command with no wait budget returns `blocked` if someone is already waiting. Older clients and other aliases don’t participate in that order. A cancelled, expired or crashed worker loses its place.
 
-On Linux, the first waiter can recheck the lock as soon as the holder closes it. If the notification never arrives, the waiter still checks on a timer. StratoPass checks quota once it holds the lock. It never switches accounts or retries a dispatch.
+On Linux, the first job in line can recheck the lock as soon as the holder closes it. Jobs farther back can also wake when an earlier job leaves the queue. Each job checks its place again before it can run. A timer covers missed notifications. StratoPass checks quota once it holds the lock. It never switches accounts or retries a dispatch.
 
 You can cancel a queued job by ID. Each job waiting on an account lock occupies one batch worker. Use `stratopass batch FILE --one-per-account` to keep rows in the same batch from competing for that lock.
 

@@ -38,15 +38,16 @@ fs::path slot_path(const fs::path &root, const std::string &name) {
 }
 
 #ifdef __linux__
-// A close can wake the queue head early. It never grants the slot. A
-// missed event or a holder using LOCK_UN still gets the usual timer.
+// A close can wake a waiter early. It never grants the slot. A missed
+// event or a holder using LOCK_UN still gets the usual timer.
 class SlotRelease {
     int fd = ::inotify_init1(IN_CLOEXEC | IN_NONBLOCK);
     bool early = false;
 
   public:
     explicit SlotRelease(const fs::path &file) {
-        if (fd >= 0 && ::inotify_add_watch(fd, file.c_str(), IN_CLOSE_WRITE | IN_DONT_FOLLOW) < 0) {
+        constexpr auto mask = IN_CLOSE_WRITE | IN_DELETE_SELF | IN_DONT_FOLLOW;
+        if (fd >= 0 && ::inotify_add_watch(fd, file.c_str(), mask) < 0) {
             ::close(fd);
             fd = -1;
         }
@@ -56,7 +57,7 @@ class SlotRelease {
     ~SlotRelease() {
         if (fd >= 0) ::close(fd);
     }
-    bool notified(std::chrono::steady_clock::time_point until) {
+    bool notified(std::chrono::steady_clock::time_point until, bool writable_probe) {
         using namespace std::chrono;
         // Inventory also closes this file. Take one normal backoff after
         // a false wake, so even a stream of readers cannot cause a spin.
@@ -65,12 +66,14 @@ class SlotRelease {
             return false;
         }
         inotify_event event{};
-        // Discard our own failed probe's close before polling.
-        if (::read(fd, &event, sizeof(event)) < 0 && errno != EAGAIN) return false;
+        // Slot probes close a writable handle. Ticket probes are read-only,
+        // so an existing close on that watch can belong to the predecessor.
+        if (writable_probe && ::read(fd, &event, sizeof(event)) < 0 && errno != EAGAIN) return false;
         const auto ms = ceil<milliseconds>(until - steady_clock::now()).count();
         pollfd watch{fd, POLLIN, 0};
         if (ms <= 0 || ::poll(&watch, 1, static_cast<int>(ms)) != 1) return false;
-        early = ::read(fd, &event, sizeof(event)) == sizeof(event) && (event.mask & IN_CLOSE_WRITE);
+        early = ::read(fd, &event, sizeof(event)) == sizeof(event) &&
+                (event.mask & (IN_CLOSE_WRITE | IN_DELETE_SELF));
         return early;
     }
 };
@@ -83,9 +86,18 @@ class SlotQueue {
     fs::path dir;
     std::optional<SlotTicket> ticket;
     std::vector<fs::path> ahead;
+#ifdef __linux__
+    std::optional<SlotRelease> predecessor;
+#endif
 
   public:
     SlotQueue(const fs::path &slots, const std::string &name) : dir(slots / (".wait-" + name)) {}
+
+#ifdef __linux__
+    bool notified(std::chrono::steady_clock::time_point until) {
+        return predecessor && predecessor->notified(until, false);
+    }
+#endif
 
     // With no ID, just check for earlier waiters (inventory and immediate jobs).
     bool ready(const std::string &id = {}, size_t *waiters = nullptr) {
@@ -118,7 +130,18 @@ class SlotQueue {
             return *waiters == 0;
         }
         while (!ahead.empty()) {
-            if (SlotTicket::live(ahead.back())) return false;
+            if (SlotTicket::live(ahead.back())) {
+#ifdef __linux__
+                if (ticket && !predecessor) {
+                    predecessor.emplace(ahead.back());
+                    continue; // Recheck after registration in case the owner already left.
+                }
+#endif
+                return false;
+            }
+#ifdef __linux__
+            predecessor.reset();
+#endif
             ahead.pop_back();
         }
         return true;
@@ -351,7 +374,8 @@ std::unique_ptr<AccountSlot> claim_account(const Job &job, std::uint64_t *wait_m
         const auto pause = std::min(delay, std::max(10ms, half));
         const auto next = std::min(until, now + pause);
 #ifdef __linux__
-        if (!release || !release->notified(next))
+        const bool notified = release ? release->notified(next, true) : queue.notified(next);
+        if (!notified)
 #endif
             std::this_thread::sleep_until(next);
         // Include contention even on cancellation or expiry, excluding quota and provider startup.
