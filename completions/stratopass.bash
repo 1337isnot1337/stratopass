@@ -187,7 +187,7 @@ _stratopass() {
                 case $cmd in
                     health) words='--brief --json --since --account --provider' ;;
                     stats) words='--by-account --timings --json --since --account --provider' ;;
-                    list) words='--brief --json --limit --account --state --provider' ;;
+                    list) words='--brief --json --limit --account --state --provider --truncated' ;;
                     prune) words='--older-than --apply --json' ;;
                 esac
                 local opt
@@ -197,6 +197,7 @@ _stratopass() {
                         --json) words=${words/--brief/} ;;
                         --brief) words=${words/--json/} ;;
                         --apply) ;;
+                        --truncated) [[ $cmd == list ]] || return 0 ;;
                         --by-account|--timings) [[ $cmd == stats ]] || return 0 ;;
                         --provider)
                             [[ $cmd != prune ]] || return 0

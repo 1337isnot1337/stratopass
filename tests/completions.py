@@ -60,7 +60,8 @@ with tempfile.TemporaryDirectory() as tmp:
         check(shell, "completion ", {"bash", "fish"})
         check(shell, "completion fish ", (), {"bash", "fish"})
         check(shell, "accounts --", {"--ready", "--brief", "--json"})
-        check(shell, "list --", {"--account", "--limit", "--state", "--brief", "--json"})
+        check(shell, "list --", {"--account", "--limit", "--state", "--brief", "--json", "--truncated"})
+        check(shell, "list --truncated --", {"--limit", "--state", "--brief", "--json"}, {"--truncated"})
         check(shell, "list --state ", {"queued", "unknown", "awaiting_receipt", "failed"}, {"--json"})
         check(shell, "list --account lab --brief --", {"--state", "--limit"},
               {"--account", "--json", "--brief"})

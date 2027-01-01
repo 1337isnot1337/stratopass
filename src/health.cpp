@@ -211,11 +211,7 @@ int health(ScanMatchingJobs scan, const Args &args) {
         if (valid_outcome(job, /*allow_omitted_exit=*/true))
             state = job.at("state").get_ref<const std::string &>();
         const auto kind = classify(state, code);
-        auto dropped = [&](const char *key) {
-            const auto &value = field(job, key);
-            return value.is_number_unsigned() && value != 0;
-        };
-        const bool truncated = dropped("stdout_dropped") || dropped("stderr_dropped");
+        const bool truncated = output_truncated(job);
         overall.add(kind, truncated);
         if (brief) return;
 
