@@ -43,7 +43,7 @@ with tempfile.TemporaryDirectory(prefix="stratopass smoke ") as tmp:
     assert tools["claude"]["missing"] == ["claude", "git"], tools
     gemini = tools["gemini"]
     assert not gemini["installed"] and gemini["supported"] == (os.name != "nt"), gemini
-    assert gemini["missing"] == ([] if os.name == "nt" else ["agy", "tmux", "python3"]), gemini
+    assert gemini["missing"] == ([] if os.name == "nt" else ["agy", "tmux"]), gemini
     local = tools["local"]
     assert local["installed"] is True and local["workspace_required"] is False, local
     assert local["supported"] and local["missing"] == [], local
@@ -51,6 +51,10 @@ with tempfile.TemporaryDirectory(prefix="stratopass smoke ") as tmp:
         (root / "claude.exe").touch()
     else:
         (root / "claude").symlink_to(sys.executable)
+        for name in ("agy", "tmux"):
+            (root / name).symlink_to(sys.executable)
+        [gemini] = [row for row in metadata("doctor", "--json") if row["provider"] == "gemini"]
+        assert gemini["installed"] and not gemini["missing"], gemini
     [claude] = [row for row in metadata("doctor", "--json") if row["provider"] == "claude"]
     assert not claude["installed"] and claude["missing"] == ["git"], claude
     assert b"claude\tagent\tmissing\tgit" in invoke("doctor")[0].splitlines()

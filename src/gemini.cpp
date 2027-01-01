@@ -9,12 +9,14 @@
 #include <cstdlib>
 #include <iterator>
 #include <optional>
+#include <set>
 #include <string_view>
 #include <sys/stat.h>
 #include <thread>
 #include <unistd.h>
 #ifdef __APPLE__
 #include <crt_externs.h>
+#include <mach-o/dyld.h>
 #endif
 #include <utility>
 
@@ -131,11 +133,23 @@ IdleTitle idle_conversation(const Terminal &terminal) {
     return {{}, title == "stratopass idle"};
 }
 
-// Request state and the active UUID for this process only.
-// The command is fixed. Neither the job nor user input enters this script.
+// Resolve our own executable before agy changes directories. Its title command
+// runs through sh -c. Never look up another copy on the launcher's PATH.
+fs::path title_executable() {
+#ifdef __APPLE__
+    uint32_t size = 0;
+    ::_NSGetExecutablePath(nullptr, &size);
+    std::string path(size, '\0');
+    if (!size || ::_NSGetExecutablePath(path.data(), &size) != 0)
+        throw std::runtime_error("Cannot locate StratoPass for Gemini");
+    return fs::canonical(path.c_str());
+#else
+    return fs::canonical("/proc/self/exe");
+#endif
+}
+
 std::string client_settings(bool disable_animation) {
-    constexpr auto command =
-        R"(python3 -I -S -c 'import json,sys;d=json.load(sys.stdin);print("stratopass",d.get("agent_state") if not d.get("pending_input_count") else "busy",d.get("conversation_id") or "")')";
+    const auto command = "exec " + shell_quote(title_executable().string()) + " --gemini-title";
     json settings = {{"title", {{"type", "command"}, {"enabled", true}, {"command", command}}}};
     if (disable_animation) settings["runningLightSpeed"] = "off";
     return settings.dump();
@@ -389,6 +403,28 @@ std::optional<std::string> reopen_receipt(const Terminal &terminal, const Args &
 }
 } // namespace
 
+// agy supplies session JSON on stdin. Only a validated ID may reach the title.
+std::string gemini_title(std::string_view state) {
+    if (state.find('\0') != state.npos) return "busy";
+    std::set<std::string> keys;
+    auto validate = [&](int depth, json::parse_event_t event, json &value) {
+        if (depth > 32 || (depth == 1 && event == json::parse_event_t::key &&
+                           !keys.insert(value.get<std::string>()).second))
+            throw std::invalid_argument("Ambiguous Gemini state");
+        return true;
+    };
+    const auto data = json::parse(state, validate, false);
+    const auto status = data.find("agent_state");
+    if (status == data.end() || *status != "idle") return "busy";
+    const auto pending = data.find("pending_input_count");
+    if (pending != data.end() && (!pending->is_number_integer() || *pending != 0)) return "busy";
+    const auto id = data.find("conversation_id");
+    if (id == data.end() || id->is_null() || *id == "") return "idle";
+    if (!id->is_string()) return "busy";
+    auto canonical = conversation_id(id->get<std::string>());
+    return canonical.empty() ? "busy" : "idle " + canonical;
+}
+
 Outcome run_gemini(const Job &job, const Save &save) {
     // Once Enter is attempted, report only the stage. Exceptions may contain private data.
     const char *unconfirmed = nullptr;
@@ -493,9 +529,7 @@ Outcome run_gemini(const Job &job, const Save &save) {
             return false;
         };
         if (!wait_ready(false, 55s))
-            throw std::runtime_error(
-                "Check local python3, agy --remote-agent and workspace trust in " +
-                dir.string());
+            throw std::runtime_error("Check agy --remote-agent and workspace trust in " + dir.string());
         terminal.call({"send-keys", "-l", "!"});
         if (!wait_ready(true, 5s)) throw std::runtime_error("Gemini did not confirm remote Bash mode");
 

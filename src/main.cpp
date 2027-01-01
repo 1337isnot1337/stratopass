@@ -52,7 +52,7 @@ const std::map<std::string, Provider> providers{{"ssh", {"ssh", "direct", true, 
                                                 {"claude", {"claude", "agent", false, run_claude}},
                                                 {"local", {"", "local", false, run_local}}};
 
-constexpr auto usage = R"(StratoPass 0.3.14  |  Run programs on cloud workspaces in your subscription
+constexpr auto usage = R"(StratoPass 0.3.15  |  Run programs on cloud workspaces in your subscription
 
   stratopass run     [options] -- PROGRAM [ARG ...]
   stratopass submit  [options] -- PROGRAM [ARG ...]
@@ -173,10 +173,7 @@ ProviderTools provider_tools(const std::string &provider, const std::string &bin
     if (bin.empty()) require(providers.at(provider).executable);
     else if (!executable(bin, provider)) tools.missing.emplace_back("--bin");
     if (provider == "claude") require("git");
-    if (provider == "gemini") {
-        require("tmux");
-        require("python3");
-    }
+    if (provider == "gemini") require("tmux");
     return tools;
 }
 
@@ -1124,7 +1121,7 @@ int command(const std::string &action, Args args) {
         return 0;
     }
     if (action == "--version") {
-        std::cout << "stratopass 0.3.14\n";
+        std::cout << "stratopass 0.3.15\n";
         return 0;
     }
 #ifndef _WIN32
@@ -1303,6 +1300,16 @@ int main(int argc, char **argv) {
     for (int i = 0; i < 3; ++i) {
         const int mode = i == STDOUT_FILENO ? O_RDONLY : O_RDWR;
         if (::fcntl(i, F_GETFD) < 0 && ::open("/dev/null", mode) != i) return 125;
+    }
+    if (argc == 2 && std::string_view(argv[1]) == "--gemini-title") {
+        std::string title = "busy";
+        try {
+            title = sf::gemini_title(sf::read_stdin_body("-"));
+        } catch (const std::exception &) {
+            // Replace a stale idle title even on oversized or unreadable input.
+        }
+        std::cout << "stratopass " << title << '\n';
+        return 0;
     }
 #endif
     try {
