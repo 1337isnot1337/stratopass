@@ -204,21 +204,19 @@ struct LogStream {
         return true;
     }
 
-    void send() {
-        std::array<char, 65536> buffer{};
-        while (left) {
-            const DWORD count = static_cast<DWORD>(std::min<std::uint64_t>(left, buffer.size()));
-            DWORD n = 0;
-            if (!::ReadFile(file.handle, buffer.data(), count, &n, nullptr))
-                throw std::runtime_error("cannot read job log");
-            if (!n) throw std::runtime_error("job log shortened during replay");
-            left -= n;
-            for (DWORD offset = 0; offset < n;) {
-                DWORD sent = 0;
-                if (!::WriteFile(output, buffer.data() + offset, n - offset, &sent, nullptr) || !sent)
-                    throw std::runtime_error("cannot write job output");
-                offset += sent;
-            }
+    size_t read(char *data, size_t size) const {
+        DWORD n = 0;
+        if (!::ReadFile(file.handle, data, static_cast<DWORD>(size), &n, nullptr))
+            throw std::runtime_error("cannot read job log");
+        return n;
+    }
+
+    void write(std::string_view bytes) const {
+        while (!bytes.empty()) {
+            DWORD sent = 0;
+            if (!::WriteFile(output, bytes.data(), static_cast<DWORD>(bytes.size()), &sent, nullptr) || !sent)
+                throw std::runtime_error("cannot write job output");
+            bytes.remove_prefix(sent);
         }
     }
 };

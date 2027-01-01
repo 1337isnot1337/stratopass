@@ -37,8 +37,11 @@ struct Outcome {
     std::optional<int> code;
     std::string message;
     // A verified receipt reports both counts, even when both are zero.
-    struct Dropped { std::uint64_t out, err; };
-    std::optional<Dropped> dropped = std::nullopt;
+    struct Receipt {
+        std::uint64_t out_dropped, err_dropped;
+        std::string logs_sha256;
+    };
+    std::optional<Receipt> receipt = std::nullopt;
 };
 struct Capture {
     int code = -1;
@@ -122,6 +125,8 @@ struct CaptureInputs {
     Script script, input;
 };
 std::string python_source(const Job &j, CaptureInputs *frames = nullptr);
+std::string logs_digest(const std::string &id, int code, const std::string &out_hash,
+                        const std::string &err_hash);
 // Agent receipts use the compact or legacy two-digest schema.
 std::string make_prompt(const Job &j);
 Outcome

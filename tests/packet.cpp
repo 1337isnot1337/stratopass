@@ -214,7 +214,8 @@ exit 37
     if (outcome.state != "failed" || outcome.code != 37 ||
         sf::read_file(j.dir / "stdout", 4) != std::string("\0\xffok", 4) ||
         sf::read_file(j.dir / "stderr", 4) != "err\n" ||
-        !outcome.dropped || outcome.dropped->out != 4 || outcome.dropped->err != 6)
+        !outcome.receipt || !outcome.receipt->logs_sha256.empty() ||
+        outcome.receipt->out_dropped != 4 || outcome.receipt->err_dropped != 6)
         throw std::runtime_error("Claude compact receipt changed the result");
 
     // Only the wrapper gets input. Empty stdout must stay distinct from truncated stderr.

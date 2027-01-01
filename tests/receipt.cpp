@@ -167,8 +167,9 @@ void test_receipts() {
     check(success.state == "done" && success.code == 0, "wrong success outcome");
     auto read = [&](const char* name) { return sf::read_file(job.dir / name, 1024); };
     check(read("stdout") == out && read("stderr") == err, "binary output changed");
-    check(success.dropped && success.dropped->out == max_count && success.dropped->err == 0,
-          "wrong dropped counts");
+    check(success.receipt && success.receipt->logs_sha256.empty() &&
+          success.receipt->out_dropped == max_count && success.receipt->err_dropped == 0,
+          "wrong dropped counts or unexpected digest");
     check(!fs::exists(job.dir / "receipt.json"), "duplicate receipt metadata");
 
     // A bad second stream must leave even the first stream of a previous import intact.
@@ -189,7 +190,8 @@ void test_receipts() {
     const auto zero = sf::import_receipt(job, empty);
     check(zero.state == "done", "rejected dropped bytes with zero tail");
     check(read("stdout").empty() && read("stderr").empty(), "empty streams retained old bytes");
-    check(zero.dropped && zero.dropped->out == 3 && zero.dropped->err == 7,
+    check(zero.receipt && zero.receipt->logs_sha256.empty() &&
+          zero.receipt->out_dropped == 3 && zero.receipt->err_dropped == 7,
           "metadata retained old counts");
 
     // Discovery may discard parsed payloads, but must compare and return the original bytes.
@@ -241,7 +243,8 @@ void test_compressed_tails() {
     check(sf::find_receipt(response, job.id) == response, "compressed receipt not found");
     const auto result = sf::import_receipt(job, response);
     check(result.state == "failed" && result.code == 23, "compressed exit changed");
-    check(result.dropped && result.dropped->out == 11,
+    check(result.receipt && result.receipt->logs_sha256.empty() &&
+          result.receipt->out_dropped == 11,
           "compressed drop count changed");
     reject({{"stdout", "AA=="}}, "two representations of stdout");
     reject({{"stdout_sha256", sf::sha256(packed)}}, "digest over compressed bytes");
@@ -339,8 +342,9 @@ void test_compact_receipts() {
         check(result.state == "failed" && result.code == 17, "wrong compact exit");
         check(sf::read_file(job.dir / "stdout", 4) == "\0\xff\n\0"s &&
               sf::read_file(job.dir / "stderr", 4) == "\xfb\xff"s, "compact stream bytes changed");
-        check(result.dropped && result.dropped->out == dropped && result.dropped->err == 0,
-              "wrong compact counts");
+        check(result.receipt && result.receipt->logs_sha256.empty() &&
+              result.receipt->out_dropped == dropped && result.receipt->err_dropped == 0,
+              "wrong compact counts or unexpected digest");
     }
 }
 } // namespace

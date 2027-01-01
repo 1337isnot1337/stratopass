@@ -576,9 +576,10 @@ void finish(const fs::path &dir, json &m, const Outcome &o) {
         }
     }
     // Publish the counts and exit together, after both stream files are complete.
-    if (o.dropped) {
-        m["stdout_dropped"] = o.dropped->out;
-        m["stderr_dropped"] = o.dropped->err;
+    if (o.receipt) {
+        m["stdout_dropped"] = o.receipt->out_dropped;
+        m["stderr_dropped"] = o.receipt->err_dropped;
+        if (!o.receipt->logs_sha256.empty()) m["logs_sha256"] = o.receipt->logs_sha256;
     }
     persist(dir, m);
 }
@@ -702,25 +703,64 @@ struct LogStream {
         return true;
     }
 
-    void send() {
-        std::array<char, 65536> buf;
-        while (left > 0) {
-            auto n = ::read(fd, buf.data(), std::min<off_t>(buf.size(), left));
-            if (n < 0 && errno == EINTR) continue;
-            if (n < 0) throw Error("cannot read job log");
-            if (n == 0) throw Error("job log shortened during replay");
-            left -= n;
-            for (ssize_t i = 0; i < n;) {
-                auto sent = ::write(dest, buf.data() + i, n - i);
-                if (sent < 0 && errno == EINTR) continue;
-                if (sent <= 0) throw Error("cannot write job output");
-                i += sent;
-            }
+    size_t read(char *data, size_t size) const {
+        ssize_t n;
+        do {
+            n = ::read(fd, data, size);
+        } while (n < 0 && errno == EINTR);
+        if (n < 0) throw Error("cannot read job log");
+        return static_cast<size_t>(n);
+    }
+
+    void write(std::string_view bytes) const {
+        while (!bytes.empty()) {
+            const auto sent = ::write(dest, bytes.data(), bytes.size());
+            if (sent < 0 && errno == EINTR) continue;
+            if (sent <= 0) throw Error("cannot write job output");
+            bytes.remove_prefix(static_cast<size_t>(sent));
         }
     }
 };
 
 #endif
+
+void copy_log(LogStream &log, std::string *snapshot = nullptr) {
+    std::array<char, 65536> buffer;
+    while (log.left > 0) {
+        const auto count = std::min<std::uint64_t>(log.left, buffer.size());
+        const auto n = log.read(buffer.data(), static_cast<size_t>(count));
+        if (!n) throw Error("job log shortened during replay");
+        log.left -= n;
+        if (snapshot) snapshot->append(buffer.data(), n);
+        else log.write({buffer.data(), n});
+    }
+}
+
+void replay_logs(LogStream &out, LogStream &err, const json &job, bool strict) {
+    const auto checksum = job.find("logs_sha256");
+    if (!strict || checksum == job.end()) {
+        copy_log(out);
+        copy_log(err);
+        return;
+    }
+    // Only bounded receipt streams have a checksum. Verify both snapshots
+    // before exposing either one, then emit exactly the bytes we checked.
+    auto snapshot = [](LogStream &log) {
+        if (static_cast<std::uint64_t>(log.left) > 1048576) throw Error("invalid saved log length");
+        std::string bytes;
+        bytes.reserve(static_cast<size_t>(log.left));
+        copy_log(log, &bytes);
+        return bytes;
+    };
+    const auto output = snapshot(out);
+    const auto diagnostic = snapshot(err);
+    const auto expected = logs_digest(job.at("id").get_ref<const std::string &>(), job.at("exit").get<int>(),
+                                      sha256(output), sha256(diagnostic));
+    if (*checksum != expected) throw Error("saved job logs do not match the verified result");
+    out.write(output);
+    err.write(diagnostic);
+}
+
 int job_exit(const json &m) {
     if (m.at("exit").is_number()) return m.at("exit").get<int>();
     return m.at("state") == "cancelled" ? 130 : 125;
@@ -921,8 +961,7 @@ int report(const fs::path &dir, const json &m, bool machine, const std::string &
                 return 125;
             const bool recheck = previous && logs && !replay_lock;
             replay_lock.reset();
-            out.send();
-            err.send();
+            replay_logs(out, err, m, strict);
             if (recheck && metadata(dir).value("logs_pruned", false))
                 throw Error("job logs were pruned");
         }

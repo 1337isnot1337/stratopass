@@ -171,7 +171,9 @@ Redirect replay to a separate file. If stdout or stderr points to either saved l
 
 `stratopass result JOB_ID --require-complete` requires a job in `done` or `failed`, both saved logs and no recorded drops. It returns 125 if these checks fail, including after pruning. Use it without `--tail` or `--json`.
 
-When the check passes, `result` returns the recorded exit code. A timed-out job can pass and return 124 with only the output saved before the timeout. A program can also return 124 itself. The check cannot detect edits made outside StratoPass.
+When the check passes, `result` returns the recorded exit code. A timed-out job can pass and return 124 with only the output saved before the timeout. A program can also return 124 itself.
+
+Starting with v0.3.32, StratoPass saves a SHA-256 checksum when a receipt reports no dropped bytes. `--require-complete` checks both streams before printing either one and returns 125 if the bytes changed. It buffers up to 1 MiB per stream for this check. Older jobs and direct streams without receipts keep the checks above. Anyone who can edit both logs and metadata can replace the checksum.
 
 `run --json` prints metadata and still returns the program status. A nonzero program exit is `failed`. A deadline normally returns 124. The Codex agent adapter allows up to 120 extra seconds for VM startup and receipt delivery. Status 125 can also indicate a CLI problem. Check the JSON state to distinguish a program that exited 125 from an unconfirmed run. A `blocked` run stopped before dispatch. An `unknown` run may have executed. Check the original workspace before retrying. When Codex explicitly reports a decline, health shows `reason=provider_declined`. The `health --json` field `reason_counts.provider_declined` includes all such jobs in the reporting window, even those outside the ten most recent failures. The job stays `unknown` without a verified result. Honor refusals and do not retry automatically. For Gemini, `reason_counts.remote_precondition_failed` counts remote terminal precondition failures. These jobs also stay `unknown`. Check the original session before deciding what to do next.
 

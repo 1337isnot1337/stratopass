@@ -61,6 +61,8 @@ Run `python3 -I benchmarks/history.py V0328 CANDIDATE --provider` to find the te
 
 Run `python3 -I benchmarks/command_limit.py V0328 CANDIDATE --dock` to compare checks for an oversized Dock request while the account slot is locked. It uses a one-second wait budget and no provider connection.
 
+Run `python3 -I benchmarks/replay_check.py V0331 CANDIDATE` on Linux to check `result --require-complete` with a compact receipt containing 1 MiB per stream. It checks both versions on the original bytes, then shortens or extends stdout and replaces or empties stderr. The script reports median CPU, elapsed time and peak RSS for intact output after one warmup, plus file count and metadata size. CPU includes GNU time. Elapsed time includes both pipes.
+
 Run `python3 -I benchmarks/install_download.py scripts/install.sh dist` on Linux with a matching release directory. A local `curl` stand-in serves the verified release. It counts the payload bytes requested on the first install and two reinstalls, one with an archive-only manifest and one with executable digests. These counts exclude the installer script and HTTP headers.
 
 Run `python3 -I benchmarks/history.py V0330 CANDIDATE --accounts` on Linux to compare 13 individual account queries with a single `stats --by-account --json` report. Both versions read the same history of 5,000 jobs. The script checks all 13 summaries and the combined totals. It measures three runs after warmup.

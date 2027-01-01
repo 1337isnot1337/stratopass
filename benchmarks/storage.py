@@ -47,6 +47,9 @@ def sample(binary, reader, legacy):
                 raise ValueError("unexpected collection result")
             target = dict(initial, manual=True, state="failed" if code else "done", exit=code,
                           stdout_dropped=packet["od"], stderr_dropped=0, finished_ms=row["finished_ms"])
+            if not legacy and not packet["od"]:
+                fields = "\n".join((key, str(code), sha256(out).hexdigest(), sha256(err).hexdigest()))
+                target["logs_sha256"] = sha256(fields.encode("ascii")).hexdigest()
             if row != target or (job / "receipt.json").exists() != legacy:
                 raise ValueError("wrong metadata or unexpected duplicate file")
             if (job / "stdout").read_bytes() != out or (job / "stderr").read_bytes() != err:
