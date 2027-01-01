@@ -102,7 +102,7 @@ elif retained:
 '''
 
 
-def check(root, retained, resize=None):
+def check(root, retained, resize=None, *, tail=4500):
     tmp = str(root)
     agy = root / "agy"
     agy.write_text(f"#!{sys.executable} -IS\nconversation={conversation!r}\n"
@@ -110,7 +110,8 @@ def check(root, retained, resize=None):
     agy.chmod(0o700)
     env = dict(PATH=tmp + os.pathsep + os.environ["PATH"], HOME=tmp,
                STRATO_STATE=str(root / "state"), LANG="C.UTF-8")
-    tail = 44500 if resize else 4500
+    if resize:
+        tail = 44500
     # Use incompressible bytes so the resize test still has to redraw.
     out = shake_256(b"out").digest(tail + 300)
     err = shake_256(b"err").digest(tail + 500)
@@ -136,10 +137,17 @@ def check(root, retained, resize=None):
     assert (job["stdout_dropped"], job["stderr_dropped"]) == (300, 500)
     assert int((root / "columns").read_text()) <= 512, "oversized initial terminal"
     assert (root / "clients").read_text().splitlines() == [conversation] * (1 if retained else 2)
+    if retained and not resize and tail == 44500:
+        assert not job.get("terminal_resized")
     assert job.get("terminal_reopened") is (None if retained else True)
     assert job.get("terminal_loss") == (None if retained else "client_exit"), job
     assert job["state"] == "failed" and job["exit"] == 23 and job["remote_id"] == conversation
 
+
+# The client exits with a complete packet split between the pane and history.
+# The visible suffix alone is insufficient. Never start another conversation.
+with tempfile.TemporaryDirectory() as tmp:
+    check(Path(tmp), True, tail=44500)
 
 for retained in (True, False):
     with tempfile.TemporaryDirectory() as tmp:

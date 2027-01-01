@@ -514,6 +514,12 @@ Outcome run_gemini(const Job &job, const Save &save) {
         GeminiReceipts receipts{job.id, marker};
         std::optional<std::string> clipped;
         std::string resized_suffix;
+        const auto finish_receipt = [&](const std::string &packet, bool retained) {
+            unconfirmed = "Could not verify or save Gemini receipt";
+            auto outcome = import_receipt(job, packet);
+            if (retained) save({{"terminal_frame_recovered", true}});
+            return outcome;
+        };
         while (Clock::now() < until && !cancelled()) {
             std::this_thread::sleep_until(std::min(until, Clock::now() + delay));
             delay = std::min(delay * 2, 2000ms);
@@ -559,10 +565,7 @@ Outcome run_gemini(const Job &job, const Save &save) {
                             if (idle_conversation(terminal).id != id) throw SessionChanged{};
                             if (!receipt->ends_with(resized_suffix)) throw ReceiptConflict{};
                         }
-                        unconfirmed = "Could not verify or save Gemini receipt";
-                        auto outcome = import_receipt(job, *receipt);
-                        if (closed) save({{"terminal_frame_recovered", true}});
-                        return outcome;
+                        return finish_receipt(*receipt, closed);
                     }
                     if (!partial) delay = 125ms;
                     partial = true;
@@ -590,34 +593,14 @@ Outcome run_gemini(const Job &job, const Save &save) {
                 if (closed) break;
                 continue;
             }
-            if (closed) {
-                // Never reopen an unbound launch or replace partial evidence.
-                if (fresh || partial || rejected || can_expand || expanded || clipped ||
-                    !receipts.observed.empty() || cancelled())
-                    break;
-                Terminal resumed(p);
-                auto packet = reopen_receipt(resumed, launch(full), job, save, id, receipts, until,
-                                             terminal_loss(terminal, screen.has_value()));
-                if (!packet) break;
-                unconfirmed = "Could not verify or save Gemini receipt";
-                return import_receipt(job, *packet);
-            }
-            if (rejected && idle_conversation(terminal).id == id)
-                return {"unknown", {},
-                        "Gemini remote terminal failed a precondition. Check the original session "
-                        "and workspace before retrying"};
-            if (!expanded && can_expand && idle_conversation(terminal).id == id) {
-                terminal.call({"send-keys", "C-o"});
-                expanded = true;
-                delay = 125ms;
-            }
-            if (clipped && idle_conversation(terminal).id == id) {
+            // The final reply can cross the top of a retained pane. Read
+            // the same pane with its history before giving up on a dead client.
+            if (clipped && screen && (!closed || (!partial && !cancelled())) &&
+                idle_conversation(terminal).id == id) {
                 bool pane_only = false;
-                auto receipt = recover_receipt(terminal, id, receipts, *clipped, pane_only);
-                if (receipt) {
-                    unconfirmed = "Could not verify or save Gemini receipt";
-                    return import_receipt(job, *receipt);
-                }
+                if (auto receipt = recover_receipt(terminal, id, receipts, *clipped, pane_only))
+                    return finish_receipt(*receipt, closed);
+                if (closed) break;
                 if (pane_only && initial < full && !partial && receipts.observed.empty() &&
                     clipped->find(job.id) == clipped->npos && clipped->find("\\u") == clipped->npos &&
                     !cancelled() && Clock::now() < until) {
@@ -630,6 +613,26 @@ Outcome run_gemini(const Job &job, const Save &save) {
                     delay = 125ms;
                 }
                 clipped.reset();
+            }
+            if (closed) {
+                // Never reopen an unbound launch or replace partial evidence.
+                if (fresh || partial || rejected || can_expand || expanded || clipped ||
+                    !receipts.observed.empty() || cancelled())
+                    break;
+                Terminal resumed(p);
+                auto packet = reopen_receipt(resumed, launch(full), job, save, id, receipts, until,
+                                             terminal_loss(terminal, screen.has_value()));
+                if (!packet) break;
+                return finish_receipt(*packet, false);
+            }
+            if (rejected && idle_conversation(terminal).id == id)
+                return {"unknown", {},
+                        "Gemini remote terminal failed a precondition. Check the original session "
+                        "and workspace before retrying"};
+            if (!expanded && can_expand && idle_conversation(terminal).id == id) {
+                terminal.call({"send-keys", "C-o"});
+                expanded = true;
+                delay = 125ms;
             }
         }
         return {
