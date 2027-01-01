@@ -1,10 +1,10 @@
-# StratoPass 0.3.16 agent setup
+# StratoPass 0.3.17 agent setup
 
 Preserve files and settings. Never guess hosts, sign in automatically, copy credentials or accept trust prompts. Get explicit approval for charges or new Colab runtimes. Use `codex-agent` or `claude` only for requested model calls. Claude requires Git, sign-in and cloud uploads.
 
 ## Install if needed
 
-Check PATH and defaults. Reuse trusted `stratopass 0.3.16` binaries (`stratopass --version`).
+Check PATH and defaults. Reuse trusted `stratopass 0.3.17` binaries (`stratopass --version`).
 
 - Unix `"$HOME/.local/bin/stratopass"`
 - PowerShell `& "$env:LOCALAPPDATA\StratoPass\bin\stratopass.exe"`
@@ -15,8 +15,8 @@ Linux or macOS (Bash)
 
 ```bash
 set -euo pipefail
-curl -q -fsSL --proto '=https' --proto-redir '=https' -o install.sh https://raw.githubusercontent.com/1337isnot1337/stratopass/v0.3.16/scripts/install.sh
-expected=913db0155dd2853b913c62f2d491d0ac67f773c68d11f36be4e0f0594250b1a7
+curl -q -fsSL --proto '=https' --proto-redir '=https' -o install.sh https://raw.githubusercontent.com/1337isnot1337/stratopass/v0.3.17/scripts/install.sh
+expected=81bf39097d1aab326de9ad150bdc24c47c8c52c202f525e768800d2ec084d36c
 if command -v sha256sum >/dev/null; then actual=$(sha256sum < install.sh); else actual=$(shasum -a 256 < install.sh); fi
 [[ ${actual%% *} == "$expected" ]] || exit 1
 bash install.sh
@@ -26,8 +26,8 @@ Windows (run in PowerShell 7 with `pwsh -NoProfile`)
 
 ```powershell
 $ErrorActionPreference = 'Stop'
-Invoke-WebRequest -Uri 'https://raw.githubusercontent.com/1337isnot1337/stratopass/v0.3.16/scripts/install.ps1' -OutFile install.ps1
-$expected = 'ab19370a254071cd3c7ac5a3fd84afafcf43c6ed4180b61ce0ab4e71039b4d33'
+Invoke-WebRequest -Uri 'https://raw.githubusercontent.com/1337isnot1337/stratopass/v0.3.17/scripts/install.ps1' -OutFile install.ps1
+$expected = 'bf71ba2c3ba70b11255a09803019002c22ddf93378a88f8442afe5886f6d6eec'
 if ((Get-FileHash -Algorithm SHA256 .\install.ps1).Hash -ne $expected) { throw 'Installer checksum mismatch' }
 & .\install.ps1
 ```
@@ -76,4 +76,4 @@ Check a batch offline with `stratopass batch FILE --check` (count only). For lon
 
 Respect refusals. Never auto-retry. Lost output? Find the ID on stderr or via `stratopass list --limit 10 --json`. Check `stratopass status ID --json`. `blocked` means no dispatch. For unconfirmed jobs check the original account and session. Use `stratopass collect ID receipt.json` with the local ID and matching final JSON.
 
-https://github.com/1337isnot1337/stratopass/blob/v0.3.16/docs/reference.md
+https://github.com/1337isnot1337/stratopass/blob/v0.3.17/docs/reference.md

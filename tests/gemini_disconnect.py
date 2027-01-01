@@ -74,9 +74,9 @@ if resize:
     # This client retains only the visible tail. Redrawing the *same*
     # conversation at full width is the only way to see the whole packet.
     packet = receipt.read_text().strip()
-    initial = os.get_terminal_size(0).columns
-    assert initial <= 512 and len(packet) > initial * 80
-    end = packet[-18000:]
+    initial, rows = os.get_terminal_size(0)
+    assert initial <= 512 and len(packet) > initial * rows
+    end = packet[-min(18000, initial * (rows - 3)):]
     if resize == "conflict":
         end = end[:500] + ("B" if end[500] == "A" else "A") + end[501:]
     draw(end + "\r\nremote workspace")
@@ -110,8 +110,6 @@ def check(root, retained, resize=None, *, tail=4500):
     agy.chmod(0o700)
     env = dict(PATH=tmp + os.pathsep + os.environ["PATH"], HOME=tmp,
                STRATO_STATE=str(root / "state"), LANG="C.UTF-8")
-    if resize:
-        tail = 44500
     # Use incompressible bytes so the resize test still has to redraw.
     out = shake_256(b"out").digest(tail + 300)
     err = shake_256(b"err").digest(tail + 500)
@@ -155,4 +153,9 @@ for retained in (True, False):
 
 for mode in ("complete", "switched", "conflict"):
     with tempfile.TemporaryDirectory() as tmp:
-        check(Path(tmp), True, mode)
+        check(Path(tmp), True, mode, tail=44500)
+
+# Both conventional limits may need a redraw for two full binary streams.
+for limit in (4096, 4500):
+    with tempfile.TemporaryDirectory() as tmp:
+        check(Path(tmp), True, "complete", tail=limit)
