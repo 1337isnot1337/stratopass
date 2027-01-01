@@ -49,6 +49,9 @@ if args[0] == "new-session":
         assert starts == 1 and mode.startswith("reopen-") and args == calls[0]
         assert ["send-keys", "Enter"] in calls
         (root / "reopened").touch()
+        if mode == "reopen-client-failed":
+            print("private-terminal-canary", file=sys.stderr)
+            sys.exit(1)
     import shlex, subprocess
     settings = json.loads(args[args.index("--settings") + 1])
     assert settings["title"]["enabled"] and settings["title"]["type"] == "command"
@@ -141,7 +144,7 @@ elif args[:3] == ["capture-pane", "-p", "-J"]:
                 print("Do you trust this folder?")
             if mode == "reopen-conflict":
                 print(text)
-            if mode != "reopen-missing":
+            if mode not in ("reopen-missing", "reopen-client-missing"):
                 print(text)
             sys.exit()
         if mode.startswith("read-") and (index == len(screens) or mode == "read-lost"):
@@ -227,7 +230,7 @@ elif args[:3] == ["capture-pane", "-p", "-J"]:
         print(screen)
 elif args == ["display-message", "-p", "#{pane_dead_signal}"]:
     assert starts == 1 and mode.startswith("reopen-client")
-    print("9" if mode == "reopen-client" else "9private-terminal-canary")
+    print("9private-terminal-canary" if mode == "reopen-client-invalid" else "9")
 elif args == ["display-message", "-p", "#{pane_title}"]:
     title = (root / "title").read_text().strip()
     if mode == "fresh-suffix":
@@ -407,14 +410,16 @@ def check(mode, screens, actions, code=None, workspace=conversation, *, redraw=F
             else:
                 assert launch[3:] == ["--remote-agent", "--resume", conversation], launch
             writes = [c for c in calls[1:] if c[0] not in ("capture-pane", "display-message")]
-            assert job.get("terminal_reopened") is (True if reopened else None), job
+            started = reopened and mode != "reopen-client-failed"
+            assert job.get("terminal_reopened") is (True if started else None), job
             if reopened:
                 # The recovery client is read-only. Even a second disconnect
                 # cannot submit the job again or start a third client.
                 assert (root / "reopened").exists()
                 expected_loss = "client_exit" if mode.startswith("reopen-client") else "server_missing"
                 assert job["terminal_loss"] == expected_loss, job
-                assert job.get("terminal_signal") == (9 if mode == "reopen-client" else None), job
+                signalled = expected_loss == "client_exit" and mode != "reopen-client-invalid"
+                assert job.get("terminal_signal") == (9 if signalled else None), job
                 assert writes == [*actions, calls[0], ["kill-server"], ["kill-server"]], (mode, calls)
                 assert (root / "runs").read_bytes() == b"ran\n"
                 assert b"private-terminal-canary" not in result.stderr + listing.stdout
@@ -469,12 +474,26 @@ def check(mode, screens, actions, code=None, workspace=conversation, *, redraw=F
                     cause = "session_unverified"
                 elif mode in ("visible-conflict", "reopen-conflict"):
                     cause = "receipt_conflict"
-                elif mode in ("reopen-missing", "reopen-trust", "reopen-partial"):
+                elif mode in ("reopen-missing", "reopen-client-missing", "reopen-client-failed",
+                              "reopen-trust", "reopen-partial"):
                     cause = "receipt_unconfirmed"
                 if mode.startswith("read-"):
                     assert captures == len(screens) + (2 if mode in ("read-lost", "read-redraw") else 1), calls
                 report = subprocess.check_output([cli, "health", "--json"], cwd=root, env=env, timeout=5)
                 assert json.loads(report)["reason_counts"].get(cause) == 1, (mode, job, report)
+                if mode in ("reopen-client-missing", "reopen-client-failed"):
+                    assert job["exit"] is None and result.returncode == 125
+                    assert json.loads(report)["recent_failures"][0]["terminal_signal"] == 9
+                    notice = b"Local Gemini client stopped on signal 9."
+                    assert notice in result.stderr
+                    for action in ("status", "wait", "result"):
+                        saved = subprocess.run([cli, action, job["id"]], cwd=root, env=env,
+                                               capture_output=True, timeout=5)
+                        assert saved.returncode == (0 if action == "status" else 125)
+                        output = saved.stdout if action == "status" else saved.stderr
+                        assert output.count(notice) == 1 and b"before retrying" in output
+                        assert b"canary" not in output
+                    assert (root / "runs").read_bytes() == b"ran\n"
                 assert b"canary" not in report + result.stderr + listing.stdout
                 assert b"argv probe" not in report
             if mode == "disconnect":
@@ -583,6 +602,8 @@ for lost in ("read-present", "read-ambiguous", "read-lost", "read-partial",
 check("reopen-loading", [remote, bash, collapsed], submit, 0)
 check("reopen-client", [remote, bash, collapsed], submit, 0)
 check("reopen-client-invalid", [remote, bash, collapsed], submit, 0)
+check("reopen-client-missing", [remote, bash, collapsed], submit)
+check("reopen-client-failed", [remote, bash, collapsed], submit)
 check("reopen-late", [remote, bash, collapsed], submit, 0)
 check("reopen-starting", [remote, bash, collapsed], submit, 0)
 check("reopen-stale", [remote, bash, collapsed], submit, 0)

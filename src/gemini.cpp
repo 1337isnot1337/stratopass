@@ -434,14 +434,12 @@ json terminal_loss(const Terminal &original, bool has_frame) {
 // expand history or start a new conversation during this recovery.
 std::optional<std::string> reopen_receipt(const Terminal &terminal, const Args &launch,
                                           const Job &job, const Save &save, const std::string &id,
-                                          GeminiReceipts &receipts, Clock::time_point deadline,
-                                          json loss) {
+                                          GeminiReceipts &receipts, Clock::time_point deadline) {
     auto until = std::min(deadline, Clock::now() + 30s);
     auto stopped = [&] { return Clock::now() >= until || fs::exists(job.dir / "cancel"); };
     if (stopped() || launcher(job) != terminal.directory()) return std::nullopt;
     terminal.call(launch);
-    loss["terminal_reopened"] = true;
-    save(loss);
+    save({{"terminal_reopened", true}});
     auto delay = 100ms;
     bool awaiting_redraw = false;
     while (!stopped()) {
@@ -740,9 +738,10 @@ Outcome run_gemini(const Job &job, const Save &save) {
                 if (fresh || partial || rejected || can_expand || expanded || clipped ||
                     !receipts.observed.empty() || cancelled())
                     break;
+                // Preserve the original client's exit even if launching recovery fails.
+                save(terminal_loss(terminal, screen.has_value()));
                 Terminal resumed(p);
-                auto packet = reopen_receipt(resumed, launch(full), job, save, id, receipts, until,
-                                             terminal_loss(terminal, screen.has_value()));
+                auto packet = reopen_receipt(resumed, launch(full), job, save, id, receipts, until);
                 if (!packet) break;
                 return finish_receipt(*packet, false);
             }

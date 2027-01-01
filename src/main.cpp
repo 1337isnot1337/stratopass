@@ -757,6 +757,15 @@ int brief_many(const Args &ids, bool wait) {
     return code;
 }
 
+std::string job_message(const json &m) {
+    auto message = m.value("message", "");
+    if (m.at("state") == "unknown" && valid_outcome(m)) {
+        if (const auto signal = gemini_client_signal(m))
+            return "Local Gemini client stopped on signal " + std::to_string(signal) + ". " + message;
+    }
+    return message;
+}
+
 int report(const fs::path &dir, const json &m, bool machine, const std::string &action = {},
            int tail = -1, bool strict = false) {
     const bool previous = !action.empty();
@@ -825,7 +834,7 @@ int report(const fs::path &dir, const json &m, bool machine, const std::string &
         }
         if (!logs && !m.at("exit").is_number()) {
             std::cerr << m.at("id").get<std::string>() << " " << m.at("state").get<std::string>() << " "
-                      << m.value("message", "") << '\n';
+                      << job_message(m) << '\n';
             if (m.contains("url")) std::cerr << m.at("url").get<std::string>() << '\n';
         }
     }
@@ -1256,7 +1265,7 @@ int command(const std::string &action, Args args) {
             std::cout << m.dump() << '\n';
         else {
             summarize(m);
-            if (m.contains("message")) std::cout << m.at("message").get<std::string>() << '\n';
+            if (m.contains("message")) std::cout << job_message(m) << '\n';
             if (m.contains("url")) std::cout << m.at("url").get<std::string>() << '\n';
         }
         return delivered(0);

@@ -14,6 +14,20 @@ inline bool active_state(std::string_view state) {
     return state == "queued" || state == "submitting" || state == "running";
 }
 
+// A signal belongs to the local client. It cannot establish the remote exit
+// status. A failed recovery launch leaves terminal_reopened absent.
+inline unsigned gemini_client_signal(const json &m) {
+    const auto signal = m.find("terminal_signal");
+    if (signal == m.end() || !signal->is_number_integer() ||
+        !m.contains("provider") || m.at("provider") != "gemini" ||
+        !m.contains("terminal_loss") || m.at("terminal_loss") != "client_exit" ||
+        m.contains("terminal_frame_recovered") || m.contains("terminal_resized") ||
+        (m.contains("terminal_reopened") && m.at("terminal_reopened") != true))
+        return 0;
+    const auto n = signal->get<std::uint64_t>();
+    return n < 128 ? static_cast<unsigned>(n) : 0;
+}
+
 inline bool valid_program_exit(const json &m) {
     const auto it = m.find("exit");
     if (it == m.end() || !it->is_number_integer()) return false;

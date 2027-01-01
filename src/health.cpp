@@ -259,13 +259,12 @@ int health(ScanMatchingJobs scan, const Args &args) {
                 !job.contains("terminal_resized")) {
                 ++reopened;
                 if (verified) ++verified_after_reopen;
-                const auto signal = metrics::number(field(job, "terminal_signal"));
-                if (field(job, "terminal_loss") == "client_exit" && signal && *signal && *signal < 128)
-                    ++client_signals[std::to_string(*signal)];
             } else if (verified && !job.contains("terminal_reopened") &&
                        field(job, "terminal_frame_recovered") == true) {
                 ++last_screen;
             }
+            if (const auto signal = gemini_client_signal(job))
+                ++client_signals[std::to_string(signal)];
         }
         const char *reason = nullptr;
         if (state.empty()) {
@@ -340,6 +339,9 @@ int health(ScanMatchingJobs scan, const Args &args) {
                         {"exit", valid_program_exit(job) ? code : json(nullptr)}};
         if (!account.empty()) failure["account"] = account;
         if (reason) failure["reason"] = reason;
+        if (state == "unknown") {
+            if (const auto signal = gemini_client_signal(job)) failure["terminal_signal"] = signal;
+        }
         if (kind == Unknown || kind == AwaitingReceipt) {
             const auto &remote = field(job, "remote_id");
             failure["has_remote_id"] =
@@ -403,7 +405,7 @@ int health(ScanMatchingJobs scan, const Args &args) {
             }
         }
         if (busy) report["reason_counts"]["account_slot_busy"] = busy;
-        if (last_screen || reopened || resized)
+        if (last_screen || reopened || resized || !client_signals.empty())
             report["gemini_recovery"] = {{"last_screen_verified", last_screen},
                                          {"reopened", reopened},
                                          {"verified_after_reopen", verified_after_reopen},
@@ -433,6 +435,8 @@ int health(ScanMatchingJobs scan, const Args &args) {
             std::cout << ' ' << row.at("kind").get<std::string>() << " exit=" << row.at("exit");
             if (row.contains("has_remote_id")) std::cout << " has_remote_id=" << row.at("has_remote_id");
             if (row.contains("reason")) std::cout << " reason=" << row.at("reason").get<std::string>();
+            if (row.contains("terminal_signal"))
+                std::cout << " local_client_signal=" << row.at("terminal_signal");
             std::cout << '\n';
         }
         if (limited) std::cout << "Showing the 10 most recent failures.\n";
