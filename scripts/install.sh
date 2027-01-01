@@ -4,7 +4,7 @@ set -euo pipefail
 umask 077
 unset TAR_OPTIONS GZIP
 
-version=0.3.7
+version=0.3.8
 base=https://github.com/1337isnot1337/stratopass/releases/download/v$version
 prefix=
 from=
@@ -41,7 +41,7 @@ target=stratopass-$os-$arch
 archive=$target.tar.gz
 if command -v sha256sum >/dev/null; then sha=(sha256sum); else sha=(shasum -a 256); fi
 
-# Hashes of bin/stratopass from verified v0.1.0 through v0.3.1 and v0.3.3 through v0.3.6 archives.
+# Hashes of bin/stratopass from verified v0.1.0 through v0.3.1 and v0.3.3 through v0.3.7 archives.
 legacy_release() {
     case $1:$2 in
         linux-x86_64:1462c6238339d737ac3e50a1e89379e50156bbc9e1edfcc624a5cdde2635d308) return 0 ;;
@@ -73,6 +73,10 @@ legacy_release() {
         linux-x86_64:9fb879fb2feb9709432e69d58fdbdf3cef7033eb5cecee521da66c12967469ab) return 0 ;;
         macos-arm64:5481b648a65edc92db65d404e40169856d4919534ff103bfd7ff3d64ac4557a0) return 0 ;;
         macos-x86_64:ef5aebdcb6dbbe03bcd0d86a4cba7b4751d24f3dd7fd7c9cceacce55a271e778) return 0 ;;
+        linux-arm64:763160cdbb749d173a16808ce9d03f68292fe899c810fb541ef722593b2d348c) return 0 ;;
+        linux-x86_64:f720d1eb3f2b72509d82aa343826d91bbe01e97d3ceb3e5e7a4392ef31ef0645) return 0 ;;
+        macos-arm64:3803cbff7af39816a22197a35ac67943c7e37cb952f262321b24ae2723b1eff2) return 0 ;;
+        macos-x86_64:6d8458cb82b11651b9435086349fcca2653213bb3479e0ebb5cd809acb21409e) return 0 ;;
         *) return 1 ;;
     esac
 }
@@ -158,17 +162,36 @@ member=bin/stratopass
 exe=$stage/stratopass
 tar -xOzf "$stage/$archive" "$member" > "$exe"
 chmod 755 "$exe"
-reported=$("$exe" --version </dev/null) || fail "Cannot run the staged executable"
-[[ $reported == "stratopass $version" ]] || fail "Expected stratopass $version"
-
-# The local receipt identifies neither the version nor a trusted download.
-# Reuse it for replacement decisions only, never to bypass verification.
 fresh=$("${sha[@]}" < "$exe")
 fresh=${fresh%% *}
-if [[ -n $saved ]]; then
-    [[ ! -L $stamp && $stamp -ef $stage/old-stamp ]] || fail "Changed during install: $stamp"
-else
-    [[ ! -L $stamp && ! -e $stamp ]] || fail "Changed during install: $stamp"
+
+# Lock the stable bin directory after downloading. The staged CLI locks
+# a duplicate of fd 9 during its version check. Bash keeps the lock through
+# both renames, without a lock file or an external flock command.
+exec 9< "$bin"
+reported=$("$exe" _install-lock <&9) || fail "Cannot lock $bin with the staged executable"
+[[ $reported == "stratopass $version" ]] || fail "Expected stratopass $version"
+
+installed() {
+    exec 9<&-
+    local selected
+    printf 'Installed %s at %s\n' "$reported" "$dest"
+    if ! selected=$(type -P stratopass); then
+        printf 'Add %s to your PATH to run stratopass by name.\n' "$bin"
+    elif [[ ! $selected -ef $dest ]]; then
+        printf 'Another stratopass comes first on PATH. Run %s directly or put %s first on PATH.\n' "$dest" "$bin"
+    fi
+}
+
+if [[ -L $stamp || ( -n $saved && ! $stamp -ef $stage/old-stamp ) || ( -z $saved && -e $stamp ) ]]; then
+    # A peer may have finished during our download. Accept only an exact
+    # match. Never use a changed receipt to authorize a replacement.
+    printf '%s  %s\n' "$fresh" "$target" > "$stage/check"
+    [[ ! -L $stamp && -f $stamp && -O $stamp && $(file_mode "$stamp") == 600 &&
+       ! -L $dest && -f $dest && -x $dest ]] &&
+        cmp -s "$stage/check" "$stamp" && cmp -s "$exe" "$dest" || fail "Changed during install: $stamp"
+    installed
+    exit 0
 fi
 if [[ $fresh != "$saved" || $target != "$saved_target" ]]; then
     printf '%s  %s\n' "$fresh" "$target" > "$stage/.stratopass.sha256"
@@ -191,9 +214,17 @@ elif ! cmp -s "$exe" "$dest"; then
         legacy_release "$os-$arch" "$actual" || intel_migration "$actual" ||
             [[ -n $saved && $saved == "$actual" ]] || fail "Refusing to replace $dest"
     fi
+    # An older installer may not participate in the directory lock.
+    ln "$exe" "$stage/incoming"
     [[ ! -L $dest && $dest -ef $stage/previous ]] || fail "Changed during install: $dest"
     mv -f "$exe" "$bin/"
+    exe=$stage/incoming
 fi
+check_destination() {
+    [[ ! -L $dest && -f $dest && -x $dest ]] &&
+        { [[ $dest -ef $exe ]] || cmp -s "$exe" "$dest"; } || fail "Changed during install: $dest"
+}
+check_destination
 # Keep the verified executable if receipt publication fails. On retry, cmp
 # above recognizes the same release and only the receipt needs replacing.
 receipt_failed() {
@@ -205,7 +236,8 @@ elif [[ $saved != "$fresh" || $saved_target != "$target" ]]; then
     [[ ! -L $stamp && $stamp -ef $stage/old-stamp ]] || fail "Changed during install: $stamp"
     mv -f "$stage/.stratopass.sha256" "$bin/" || receipt_failed
 fi
-printf 'Installed %s at %s\n' "$reported" "$dest"
-if [[ :${PATH:-}: != *":$bin:"* ]]; then
-    printf 'Add %s to your PATH to run stratopass by name.\n' "$bin"
-fi
+check_destination
+printf '%s  %s\n' "$fresh" "$target" > "$stage/check"
+[[ ! -L $stamp && -f $stamp && -O $stamp && $(file_mode "$stamp") == 600 ]] &&
+    cmp -s "$stage/check" "$stamp" || receipt_failed
+installed

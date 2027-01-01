@@ -98,6 +98,10 @@ stratopass accounts enable build
 stratopass accounts remove build
 ```
 
+Repeating `accounts add` with the same name and settings succeeds without rewriting the registry. You can reorder options or use `--workspace` in place of `-w`. Changing or omitting a saved setting fails. The alias keeps its enabled or disabled state and any identity pin.
+
+Repeating `accounts add` with the same target leaves the registry, disabled state and identity pin unchanged. Different settings for an existing name fail.
+
 If other agents share an account, add `--wait-slot 30` to `run`, `submit` or a batch row. The job stays queued for up to 30 seconds for that account’s local lock. The default is zero. A waiting job occupies one batch worker. You can cancel it by job ID. StratoPass checks quota once it holds the lock. It never switches accounts or retries a dispatch. A busy slot at expiry returns `blocked` and exit 125. The program’s `--timeout` is separate.
 
 Use `--bin` with an absolute path to select a trusted provider executable. Native Windows requires an .exe or .com file. A Codex agent account can save `--env ID`. A Gemini account can save `--launcher-dir DIR` for an existing, trusted, private empty directory. Keep aliases short and non-sensitive. Job history records them. Do not put credentials in the registry.
@@ -155,7 +159,9 @@ Install Git and the Claude CLI. Sign in with a Claude account and enable cloud r
 
 On Linux and macOS, install tmux to enable automatic capture. When the Claude CLI advertises session attachment, StratoPass opens the existing session in a private terminal and reads its output. It sends no keystrokes or follow-up prompt. It checks the job ID, exit status, retained byte limits and digests before accepting a receipt. Account restrictions can still prevent attachment.
 
-If attachment is disabled, the CLI needs interaction, or a verified receipt is unavailable, the job can return `awaiting_receipt` with status 125. Native Windows uses this manual path.
+On native Windows, StratoPass checks the CLI’s advertised options and tries one attachment to the confirmed session with standard input closed. It waits up to ten seconds for a clean exit and a single verified JSON receipt on standard output. A CLI that requires an interactive terminal still needs manual collection.
+
+If attachment is disabled, the CLI needs interaction, or a verified receipt is unavailable, the job can return `awaiting_receipt` with status 125.
 
 For `awaiting_receipt` or `unknown`, check `stratopass status JOB_ID` for the session link. If the Claude CLI reports one unambiguous session ID and exits nonzero, StratoPass can save the link while keeping the job `unknown`. Open that session or search existing sessions for the matching job ID if no link appears. Save the final JSON and collect it using the **local** job ID. Do not resubmit the command.
 
@@ -180,6 +186,8 @@ The experimental `-w new` option requires a client that supplies a remote UUID b
 
 ## Job health and retention
 
+Use `stratopass health --account build --since 3600 --brief` for one alias’s totals. Omit `--brief` for its recent failures and hints. The filter matches the exact recorded alias, even after removal or reuse. No matches yield zero jobs. The scan reads local metadata without consulting the registry, running quota checks or repairing other accounts’ jobs.
+
 When another job holds the local slot, a blocked attempt adds to `reason_counts.account_slot_busy` and `account_slot_busy_counts` by alias in health JSON. These optional counts exclude quota refusals and older records with ambiguous reasons.
 
 ```sh
@@ -194,6 +202,8 @@ Health reads local job metadata for the last day by default. Use `--brief` for a
 When an account lock prevents dispatch, the job counts as `blocked`. For these jobs, `health --json` includes the total in `reason_counts.account_slot_busy` and counts by alias in `account_slot_busy_counts`. Both fields are omitted when there are no matches. The full text report shows `slot_busy` on affected account lines. Counts cover the entire reporting window and exclude older diagnostics that also indicated quota or configuration problems.
 
 Health reports inconsistent states and exits as `unknown` with `reason=invalid_metadata`. The optional `reason_counts.invalid_metadata` total covers the whole window. These records cannot trigger provider diagnostics or collection advice. Health accepts older records that omit a null exit. Program exits range from 0 to 255, except for local Windows jobs, which retain the signed process status.
+
+For Codex agent jobs, `health --json` groups reported token counts by alias under `account_codex_usage`. Each field shows the total and mean across measured jobs, plus counts of jobs with a reading (`known`) and without one (`unknown`). This includes program failures and unconfirmed executions. Missing, all-zero or inconsistent readings count as unknown. Fields without any measurements are omitted. Overflow sets both values to null and adds `overflow`. These are recorded turns only. Billing may include other activity.
 
 The limited list keeps only the newest requested records in memory. It still checks every local job. Pruning previews how many bytes old successful logs occupy. Add `--apply` to remove those output files. Metadata, failures and unconfirmed jobs remain. A pruned job keeps its original exit in JSON and reports unavailable output on text replay.
 

@@ -1,4 +1,4 @@
-#include "sf.hpp"
+#include "metrics.hpp"
 
 namespace sf {
 namespace {
@@ -14,59 +14,18 @@ std::string label(const json& value) {
     return value.get<std::string>();
 }
 
-using Reading = std::optional<std::uint64_t>;
-
-Reading number(const json& value) {
-    if (!value.is_number_integer()) return std::nullopt;
-    if (!value.is_number_unsigned() && value < 0) return std::nullopt;
-    return value.get<std::uint64_t>();
-}
+using metrics::number;
+using metrics::Reading;
 
 Reading elapsed(Reading start, Reading end) {
     if (!start || !end || *end < *start) return std::nullopt;
     return *end - *start;
 }
 
-struct Metric {
-    std::uint64_t total = 0;
-    size_t known = 0, unknown = 0;
-    bool overflow = false;
-
-    void add(Reading value) {
-        if (!value) {
-            ++unknown;
-            return;
-        }
-        ++known;
-        if (overflow) return;
-        if (*value > UINT64_MAX - total) {
-            overflow = true;
-            return;
-        }
-        total += *value;
-    }
-
-    json report() const {
-        if (overflow)
-            return {{"known", known}, {"unknown", unknown}, {"total", nullptr},
-                    {"mean", nullptr}, {"overflow", true}};
-        const auto mean = known ? json(static_cast<double>(total) / static_cast<double>(known))
-                                : json(nullptr);
-        return {{"known", known}, {"unknown", unknown},
-                {"total", known ? json(total) : json(nullptr)}, {"mean", mean}};
-    }
-
-    std::string text() const {
-        if (overflow) return unknown ? "overflow+?" : "overflow";
-        if (!known) return unknown ? "?" : "-";
-        return std::to_string(total) + (unknown ? "+?" : "");
-    }
-};
-
 struct Summary {
     size_t jobs = 0, unknown_exit = 0;
     std::map<std::string, size_t> states;
-    Metric delay, wall, success, error, input, output;
+    metrics::Counter delay, wall, success, error, input, output;
 
     void add(const json& job) {
         ++jobs;

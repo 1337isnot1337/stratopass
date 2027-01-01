@@ -63,7 +63,7 @@ if tool == "claude":
         elif mode == "echo":
             # A continuation is not a fresh label. Only the split URL is valid.
             noise = "x" * (4096 - 192) + "Session ID: session_FakeSession12345 "
-            print(noise.ljust(4090, "x") + "https://claude.ai/code/" + session + "?private")
+            print(noise.ljust(4089, "x") + " https://claude.ai/code/" + session + "?private")
         elif mode == "wrapped-help":
             # A complete, agreeing reply stays usable despite trailing progress.
             print("Session ID:", session)

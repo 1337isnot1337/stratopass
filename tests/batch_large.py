@@ -50,7 +50,8 @@ with tempfile.TemporaryDirectory(prefix="stratopass batch ") as tmp:
     # An absolute, nonexistent provider executable blocks before any connection.
     offline = {"provider": "codex", "workspace": "offline.invalid",
                "bin": str(root / "missing-ssh.exe")}
-    config.write_text(json.dumps({"profiles": {"offline": offline}}), encoding="utf-8")
+    profiles = {"offline": offline, "peer": offline}
+    config.write_text(json.dumps({"profiles": profiles}), encoding="utf-8")
     config.chmod(0o600)
     blocked = ["--profile", "offline", "--", *python, *touch]
     failed = [*local, "print('ran', end=''); raise SystemExit(125)"]
@@ -68,3 +69,17 @@ with tempfile.TemporaryDirectory(prefix="stratopass batch ") as tmp:
         logs = invoke("logs", jobs[1]["id"])
         assert logs.returncode == 0 and logs.stdout == output, logs
         assert not marker.exists()
+
+    # Only the profile whose cwd changed after preflight should be refused before job creation.
+    profiles["offline"] = dict(offline, cwd="different checkout")
+    rewrite = [*local, "import sys; from pathlib import Path; "
+               "Path(sys.argv[1]).write_text(sys.argv[2], encoding='utf-8')",
+               str(config), json.dumps({"profiles": profiles})]
+    peer = ["--profile", "peer", "--", *python, *touch]
+    result = batch([rewrite, blocked, peer], "--jobs", "1")
+    assert result.returncode == 125, result
+    writer, changed, unchanged = json.loads(result.stdout)
+    assert writer["exit"] == 0 and not marker.exists(), result
+    assert changed["state"] == "blocked" and "id" not in changed, changed
+    # The unchanged target reaches the existing missing-executable guard.
+    assert unchanged["state"] == "blocked" and "id" in unchanged, unchanged

@@ -165,10 +165,8 @@ printf dispatched
         assert watch >= 0
         return fd
 
-    def queued(calls, *, edit=None, row=ready, error=0):
+    def contended(args, update):
         trace.write_text("")
-        allowed = calls == "QS"
-        set_reply({"edge": dict(ready, age_s=901) if allowed else ready})
         shared = locks / "edge.lock"
         shared.unlink()
         identity_lock, = locks.glob(".pin-*.lock")
@@ -176,8 +174,7 @@ printf dispatched
             slot = held.enter_context(identity_lock.open("r+b"))
             fcntl.flock(slot, fcntl.LOCK_EX | fcntl.LOCK_NB)
             watch = watch_locks(held)
-            args = [cli, *run, "--wait-slot", "10", *command]
-            with subprocess.Popen(args, cwd=root, env=env, stdin=subprocess.DEVNULL,
+            with subprocess.Popen([cli, *args], cwd=root, env=env, stdin=subprocess.DEVNULL,
                                   stdout=subprocess.PIPE, stderr=subprocess.PIPE) as worker:
                 try:
                     # The worker creates the shared alias while holding its local
@@ -186,31 +183,81 @@ printf dispatched
                     assert events == [watch] and shared.exists(), "no contended slot attempt"
                     local = held.enter_context((root / ".slots" / "edge.lock").open("r+b"))
                     fcntl.flock(local, fcntl.LOCK_EX)
+                    # A legacy dispatcher using only NAME.lock must also be able to proceed.
+                    legacy = held.enter_context(shared.open("r+b"))
+                    fcntl.flock(legacy, fcntl.LOCK_EX | fcntl.LOCK_NB)
                     assert trace.read_bytes() == b""
-                    if edit:
-                        registry = json.loads(pinned)
-                        registry["accounts"]["edge"].update(edit)
-                        config.write_text(json.dumps(registry))
-                    set_reply({"edge": row}, error)
+                    update()
                     held.close()
                     out, err = worker.communicate(timeout=15)
                 finally:
                     if worker.returncode is None:
                         worker.kill()
         config.write_bytes(pinned)
-        job = json.loads(out)
-        assert trace.read_text() == calls and not err, job
-        assert worker.returncode == (0 if allowed else 125), job
+        assert not err, err
+        return worker.returncode, json.loads(out)
+
+    def queued(calls, *, edit=None, row=ready, error=0):
+        allowed = calls == "QS"
+        set_reply({"edge": dict(ready, age_s=901) if allowed else ready})
+
+        def update():
+            if edit:
+                registry = json.loads(pinned)
+                registry["accounts"]["edge"].update(edit)
+                config.write_text(json.dumps(registry))
+            set_reply({"edge": row}, error)
+
+        code, job = contended([*run, "--wait-slot", "10", *command], update)
+        assert trace.read_text() == calls and code == (0 if allowed else 125), job
         expected = ("done", 0) if allowed else ("blocked", None)
         assert (job["state"], job["exit"]) == expected and job["account"] == "edge", job
         assert ("started_ms" in job) == allowed and "slot busy" not in job.get("message", ""), job
 
     queued("", edit={"workspace": "new-host"})
     queued("", edit={"disabled": True})
+    queued("", edit={"identity": changed})
+    queued("Q", row=dict(ready, identity=changed))
     queued("Q", row=dict(ready, age_s=901))
     queued("Q", row=dict(ready, busy=True))
     queued("Q", error=17)
     queued("QS")
+
+    # The first row waits after all three have passed preflight. The profile
+    # and account share a name but their bindings must remain independent.
+    manifest = root / "batch.json"
+    account = ["--account", "edge", "--wait-slot", "10", *command]
+    manifest.write_text(json.dumps([account, account, ["--profile", "edge", *command]]))
+    batch = ["batch", manifest, "--jobs", "1", "--json"]
+    profiles = Path(env["STRATO_CONFIG"])
+
+    def set_profile(cwd):
+        profile = dict(provider="ssh", workspace="profile-host", bin=str(ssh), cwd=cwd)
+        profiles.write_text(json.dumps({"profiles": {"edge": profile}}))
+        profiles.chmod(0o600)
+
+    set_profile("before")
+    assert invoke("batch", manifest, "--check") == b"planned\t3\n"
+    code, jobs = contended(batch, lambda: set_profile("after"))
+    # Exactly one fresh quota check per account dispatch. No job for the changed profile.
+    assert code == 125 and trace.read_text() == "QSQS", jobs
+    assert [job["state"] for job in jobs] == ["done", "done", "blocked"], jobs
+    assert "id" not in jobs[2], jobs
+
+    # Either policy change must block both account rows before any adapter runs.
+    new_locks = root / "replacement locks"
+    new_locks.mkdir(mode=0o700)
+    new_adapter = root / "replacement adapter"
+    new_adapter.write_bytes(adapter.read_bytes())
+    new_adapter.chmod(0o700)
+    for field, replacement in (("quota_lock_dir", new_locks), ("quota_command", new_adapter)):
+        registry = json.loads(pinned)
+        registry[field] = str(replacement)
+        code, jobs = contended(batch, lambda: config.write_text(json.dumps(registry)))
+        assert code == 125 and trace.read_text() == "S", (field, jobs)
+        assert [job["state"] for job in jobs] == ["blocked", "blocked", "done"], jobs
+        assert jobs[0]["wait_slot"] == 10 and "started_ms" not in jobs[0] and "id" not in jobs[1], jobs
+        assert not any(new_locks.iterdir())
 
     invoke("list", "--json")
     for meta in state.rglob("meta.json"):

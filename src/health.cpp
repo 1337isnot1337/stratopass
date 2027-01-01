@@ -1,4 +1,4 @@
-#include "sf.hpp"
+#include "metrics.hpp"
 #include "outcome.hpp"
 
 #include <array>
@@ -93,6 +93,31 @@ Metric classify(std::string_view state, const json &code) {
     return Unknown;
 }
 
+using TokenReadings = std::array<metrics::Reading, metrics::codex_fields.size()>;
+using TokenCounters = std::array<metrics::Counter, metrics::codex_fields.size()>;
+
+// History can be incomplete or edited. A malformed sample or an all-zero
+// placeholder contributes only to the unknown counts.
+TokenReadings token_readings(const json &usage) {
+    if (!usage.is_object()) return {};
+    TokenReadings readings{};
+    bool measured = false;
+    for (size_t i = 0; i < readings.size(); ++i) {
+        const auto it = usage.find(metrics::codex_fields[i]);
+        if (it == usage.end()) continue;
+        readings[i] = metrics::number(*it);
+        if (!readings[i]) return {};
+        measured |= *readings[i] != 0;
+    }
+    auto exceeds = [&](const char *part, const char *whole) {
+        return usage.contains(part) && usage.contains(whole) && usage.at(part) > usage.at(whole);
+    };
+    if (!measured || exceeds("cached_input_tokens", "input_tokens") ||
+        exceeds("reasoning_output_tokens", "output_tokens"))
+        return {};
+    return readings;
+}
+
 struct Summary {
     std::array<size_t, MetricCount> counts{};
     size_t slot_busy = 0; // Subset of blocked jobs for this account, separate from outcome totals.
@@ -120,7 +145,8 @@ struct Summary {
 };
 } // namespace
 
-int health(ScanJobs scan, const Args &args) {
+int health(ScanAccountJobs scan, const Args &args) {
+    std::string_view filter;
     bool machine = false, brief = false, since = false;
     unsigned seconds = 86400;
     for (size_t i = 0; i < args.size(); ++i) {
@@ -128,6 +154,9 @@ int health(ScanJobs scan, const Args &args) {
             machine = true;
         } else if (args[i] == "--brief" && !machine && !brief) {
             brief = true;
+        } else if (args[i] == "--account" && filter.empty() && i + 1 < args.size()) {
+            check_account_name(args[++i]);
+            filter = args[i];
         } else if (args[i] == "--since" && !since && i + 1 < args.size()) {
             since = true;
             const auto &arg = args[++i];
@@ -135,7 +164,7 @@ int health(ScanJobs scan, const Args &args) {
             if (err != std::errc{} || end != arg.data() + arg.size() || !seconds)
                 throw std::invalid_argument("--since requires a positive number of seconds");
         } else {
-            throw std::invalid_argument("expected health [--since SECONDS] [--brief|--json]");
+            throw std::invalid_argument("expected health [--since SECONDS] [--account NAME] [--brief|--json]");
         }
     }
 
@@ -145,12 +174,13 @@ int health(ScanJobs scan, const Args &args) {
     Summary overall;
     size_t invalid_count = 0;
     std::map<std::string, Summary> providers, accounts;
+    std::map<std::string, TokenCounters> usage_by_account;
     using Key = std::pair<std::uint64_t, std::string>;
     std::map<Key, json, std::greater<>> recent;
     std::set<std::string> collectible;
     size_t declined_count = 0, precondition_count = 0, unconfirmed_count = 0;
     bool limited = false, possible_launch_error = false;
-    scan([&](const json &job) {
+    scan(filter, [&](const json &job) {
         const auto &created = field(job, "created_ms");
         if (!created.is_number_unsigned()) return;
         const auto time = created.get<std::uint64_t>();
@@ -181,6 +211,14 @@ int health(ScanJobs scan, const Args &args) {
         if (!account.empty()) {
             auto &summary = accounts[account];
             summary.add(kind, truncated);
+            if (machine && provider == "codex-agent" && field(job, "mode") == "agent" &&
+                (kind == Success || kind == ProgramFailed || kind == PossibleTimeout ||
+                 (state == "unknown" && job.contains("exit") && job.at("exit").is_null()))) {
+                const auto values = token_readings(field(job, "usage"));
+                auto &counters = usage_by_account[account];
+                for (size_t i = 0; i < counters.size(); ++i)
+                    counters[i].add(values[i]);
+            }
             if (kind == Blocked && provider != "local" && provider != "unknown" &&
                 field(job, "exit").is_null() && field(job, "message") == "account slot busy") {
                 ++summary.slot_busy;
@@ -282,6 +320,12 @@ int health(ScanJobs scan, const Args &args) {
             }
         }
         if (busy) report["reason_counts"]["account_slot_busy"] = busy;
+        for (const auto &[name, counters] : usage_by_account) {
+            for (size_t i = 0; i < counters.size(); ++i) {
+                if (!counters[i].known) continue;
+                report["account_codex_usage"][name][metrics::codex_fields[i]] = counters[i].report();
+            }
+        }
         for (auto &[key, row] : recent)
             report["recent_failures"].push_back(std::move(row));
         std::cout << report << '\n';

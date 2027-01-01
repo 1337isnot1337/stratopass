@@ -133,14 +133,26 @@ int transfer(const std::string& action, const Args& args) {
     // Let OpenSSH resolve the explicit alias. No file name reaches a shell.
     Proc p;
     p.timeout = 300;
-    p.limit = push ? 4096 : digest_size + limit;
+    // Give each sink one byte past the cap so an invalid reply can stop
+    // SSH immediately. Count diagnostics without retaining up to 16 MiB.
+    const auto failure = push ? "SSH push unconfirmed, check remote destination" : "SSH pull failed";
+    const size_t cap = push ? 4096 : digest_size + limit;
+    p.limit = cap + 1;
+    const auto bounded = [failure](size_t left, auto consume) {
+        return [failure, left, consume](std::string_view bytes) mutable {
+            if (bytes.size() > left) throw std::runtime_error(failure);
+            left -= bytes.size();
+            consume(bytes);
+        };
+    };
+    p.stderr_sink = bounded(cap, [](std::string_view) {});
     p.args = ssh_args(target);
     p.args.push_back("exec " + shell_join({"python3", "-I", "-S", "-c", helper, action, std::to_string(limit)}));
     p.input = args[push ? 3 : 2] + '\0';
     std::optional<Upload> upload;
     std::optional<Download> download;
     std::optional<StreamDigest> checksum;
-    std::string digest;
+    std::string digest, ack;
     bool input_complete = false;
     if (push) {
         upload.emplace(local, limit);
@@ -151,11 +163,13 @@ int transfer(const std::string& action, const Args& args) {
             input_complete = block.empty();
             return block;
         };
+        // Only "OK " and the digest are legal on stdout.
+        p.stdout_sink = bounded(3 + digest_size, [&](std::string_view bytes) { ack.append(bytes); });
     } else {
         download.emplace(local);
         checksum.emplace();
         digest.reserve(digest_size);
-        p.stdout_sink = [&](std::string_view bytes) {
+        p.stdout_sink = bounded(cap, [&](std::string_view bytes) {
             // Only the final 64 bytes can still belong to the checksum.
             const auto payload = [&](std::string_view part) {
                 if (part.empty()) return;
@@ -172,7 +186,7 @@ int transfer(const std::string& action, const Args& args) {
                 bytes.remove_prefix(confirmed - buffered);
             }
             digest.append(bytes);
-        };
+        });
     }
 
     // Claim after local validation, immediately before starting the transport.
@@ -183,9 +197,9 @@ int transfer(const std::string& action, const Args& args) {
         throw std::runtime_error("expected a regular remote file of at most 16 MiB");
     if (!push && result.code == 4) throw std::runtime_error("remote file changed during pull");
     if (result.code != 0 || result.timed_out || result.cancelled || result.truncated)
-        throw std::runtime_error(push ? "SSH push unconfirmed, check remote destination" : "SSH pull failed");
+        throw std::runtime_error(failure);
     if (push) {
-        if (!input_complete || result.out != "OK " + digest)
+        if (!input_complete || ack != "OK " + digest)
             throw std::runtime_error("SSH push checksum not confirmed");
     } else {
         if (digest.size() != digest_size || checksum->finish() != digest)

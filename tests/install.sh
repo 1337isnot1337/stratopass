@@ -53,7 +53,7 @@ for tool in curl wget gh git ssh; do
     chmod +x "tools/$tool"
 done
 install_local() {
-    env -i HOME="$tmp/home" TMPDIR="$tmp" PATH="$tmp/tools:/usr/bin:/bin" \
+    env -i HOME="$tmp/home" TMPDIR="$tmp" PATH="$tmp/tools:${install_path:-/usr/bin:/bin}" \
         KERNEL="${kernel:-Linux}" MACHINE="${machine:-x86_64}" \
         TRANSLATED="${translated:-0}" OLD_DIGEST="${old_digest:-}" \
         bash "$repo/scripts/install.sh" --from "$tmp/release" "$@"
@@ -166,7 +166,49 @@ printf 'extra\n' >> "$stamp"
 reject "$tmp/managed"
 cmp original managed/bin/stratopass
 install -m 600 valid-stamp "$stamp"
-install_local --prefix "$tmp/managed"
+
+# Both installers see the old receipt. Finish the inner install while the
+# outer one is still staging, then require the outer one to accept the result.
+mkdir "old bin"
+ln managed/bin/stratopass "old bin/stratopass"
+exec 7< managed/bin/stratopass
+ln -s "$repo/scripts/install.sh" tools/installer
+ln -s "$(command -v python3)" tools/python3
+cat > tools/chmod <<'EOF'
+#!/bin/sh
+set -e
+if [ "$1" = 755 ] && [ -z "${PEER:-}" ]; then
+    PEER=1 bash "$TMPDIR/tools/installer" --from "$TMPDIR/release" --prefix "$TMPDIR/managed"
+fi
+exec /bin/chmod "$@"
+EOF
+# A separate open must conflict at both renames even after the staged
+# process has exited. Close the inherited descriptor in the probe itself.
+cat > tools/mv <<'EOF'
+#!/bin/sh
+set -e
+python3 -I - "$3" 9<&- <<'PY'
+import fcntl, os, sys
+fd = os.open(sys.argv[1], os.O_RDONLY)
+try:
+    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+except BlockingIOError:
+    pass
+else:
+    raise SystemExit("installer published without a directory lock")
+PY
+printf '%s\n' "${2##*/}" >> "$TMPDIR/locked-renames"
+exec /bin/mv "$@"
+EOF
+chmod +x tools/chmod tools/mv
+install_path="$tmp/old bin:$tmp/managed/bin:/usr/bin:/bin" install_local --prefix "$tmp/managed" >diagnostic
+rm tools/chmod tools/mv tools/installer tools/python3
+printf '%s\n' stratopass .stratopass.sha256 | cmp - locked-renames
+[[ $(grep -c '^Installed stratopass ' diagnostic) == 2 ]]
+grep -Fq 'Another stratopass comes first on PATH' diagnostic
+cmp original - <&7
+exec 7<&-
+cmp original "old bin/stratopass"
 cmp "$binary" managed/bin/stratopass
 cmp expected "$stamp"
 install -m 755 original managed/bin/stratopass
@@ -266,6 +308,13 @@ intel=ef5aebdcb6dbbe03bcd0d86a4cba7b4751d24f3dd7fd7c9cceacce55a271e778
 upgrade Linux aarch64 linux-arm64 60bc80cd9b67fd940113878b21b753f0fcb4ffbbea63182b1295a97978ecc100
 upgrade Linux x86_64 linux-x86_64 9fb879fb2feb9709432e69d58fdbdf3cef7033eb5cecee521da66c12967469ab
 upgrade Darwin arm64 macos-arm64 5481b648a65edc92db65d404e40169856d4919534ff103bfd7ff3d64ac4557a0
+upgrade Darwin x86_64 macos-x86_64 "$intel"
+
+# v0.3.7 with no local receipt.
+intel=6d8458cb82b11651b9435086349fcca2653213bb3479e0ebb5cd809acb21409e
+upgrade Linux aarch64 linux-arm64 763160cdbb749d173a16808ce9d03f68292fe899c810fb541ef722593b2d348c
+upgrade Linux x86_64 linux-x86_64 f720d1eb3f2b72509d82aa343826d91bbe01e97d3ceb3e5e7a4392ef31ef0645
+upgrade Darwin arm64 macos-arm64 3803cbff7af39816a22197a35ac67943c7e37cb952f262321b24ae2723b1eff2
 upgrade Darwin x86_64 macos-x86_64 "$intel"
 
 # Under Rosetta, migrate the verified Intel binary to ARM with or without its receipt.

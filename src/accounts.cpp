@@ -264,7 +264,6 @@ int accounts(const Args &args) {
     else {
         check_account_name(name);
         if (action == "add") {
-            if (rows.contains(name)) throw Error("account already exists");
             json record = json::object();
             for (size_t i = 2; i < args.size(); i += 2) {
                 const auto &arg = args[i];
@@ -279,6 +278,14 @@ int accounts(const Args &args) {
                 record[key] = args[i + 1];
             }
             account_job(name, record);
+            if (auto it = rows.find(name); it != rows.end()) {
+                // Enablement and quota pins are managed separately from the target.
+                auto target = *it;
+                target.erase("disabled");
+                target.erase("identity");
+                if (target == record) return 0;
+                throw Error("account already exists with different settings");
+            }
             rows[name] = std::move(record);
         } else {
             if (args.size() != 2 || !rows.contains(name)) throw Error("expected one existing account");

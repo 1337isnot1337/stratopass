@@ -67,7 +67,8 @@ if mode in ("move-parent", "move-conflict"):
 out = proc.stdout
 # Check the helper independently before altering the response.
 body = data.index(b"\0") + 1
-if body < len(data):
+push = body < len(data)
+if push:
     assert out == b"OK " + data[body:body + 64]
 else:
     assert out[-64:] == hashlib.sha256(memoryview(out)[:-64]).hexdigest().encode()
@@ -107,10 +108,32 @@ if mode in ("overflow", "oversize-output"):
     out = hashlib.sha256(data).hexdigest().encode()
     if mode == "overflow":
         out += b"x"
-sys.stdout.buffer.write(out)
-if mode:
-    sys.stdout.buffer.flush()
+stream = sys.stdout.buffer
+if mode in ("diagnostics", "extra-diagnostics"):
+    stream.write(out)
+    stream.flush()
+    stream = sys.stderr.buffer
+    out = bytes(4096 + (mode == "extra-diagnostics"))
+
+# Record a possible overrun before the reader can stop SSH.
+overflow = mode in ("overflow", "oversize-output") or (push and mode in ("leading", "extra", "extra-diagnostics"))
+tail = b""
+if overflow:
+    if sys.platform == "linux" and mode in ("overflow", "extra", "extra-diagnostics"):
+        # Outgrow both the offending 64 KiB read and the pipe itself.
+        # The other two cases stay exactly one byte over the limit.
+        import fcntl
+        tail = bytes(fcntl.fcntl(stream, fcntl.F_GETPIPE_SZ) + 65537)
     (home / "called").write_text("sent")
+stream.write(out)
+if mode:
+    stream.flush()
+    if tail:
+        stream.write(tail)
+        stream.flush()
+        (home / "called").write_text("drained")
+    elif not overflow:
+        (home / "called").write_text("sent")
 '''
 
 
@@ -208,7 +231,10 @@ with tempfile.TemporaryDirectory() as tmp:
         else:
             assert not stdout and not list(parent.iterdir())
             assert (moved / "out").read_bytes() == b"other writer"
-    for mode in ("corrupt", "leading", "extra"):
+    # Exactly 4096 diagnostic bytes are allowed alongside a valid acknowledgement.
+    run("push", *host, "src", "noisy", mode="diagnostics", success=True)
+    assert (remote / "noisy").read_bytes() == b"local"
+    for mode in ("corrupt", "leading", "extra", "extra-diagnostics"):
         name = "unconfirmed-" + mode
         assert not run("push", *host, "src", name, mode=mode)
         assert (remote / name).read_bytes() == b"local"

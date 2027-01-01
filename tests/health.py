@@ -36,6 +36,8 @@ with tempfile.TemporaryDirectory() as tmp:
 
     for args in (("--since",), ("--since", "0"), ("--since", "-1"), ("--since", "3s"),
                  ("--since", "18446744073709551616"), ("--since", "1", "--since", "2"),
+                 ("--account",), ("--account", ""), ("--account", "--json"), ("--account", ".bad"),
+                 ("--account", "a/b"), ("--account", "x" * 65), ("--account", "a", "--account", "b"),
                  ("--brief", "--brief"), ("--brief", "--json"), ("--json", "--brief"),
                  ("--json", "--json"), ("--since", "--json", "1"), ("extra",)):
         health(*args, code=125)
@@ -120,6 +122,50 @@ with tempfile.TemporaryDirectory() as tmp:
     assert all(row["id"] != f"{20:016x}" for row in limited["recent_failures"])
     times = [row["created_ms"] for row in limited["recent_failures"]]
     assert times == sorted(times, reverse=True)
+
+    # A stored turn can be measured even when program execution is unknown.
+    store = Path(tmp) / "usage"
+    env["STRATO_STATE"] = str(store)
+    health("--json")
+    agent = dict(provider="codex-agent", mode="agent")
+    full = dict(input_tokens=40, cached_input_tokens=9, cache_write_input_tokens=0,
+                output_tokens=4, reasoning_output_tokens=2, total_tokens=44, extra="canary")
+    record(1, "done", 1, exit=0, usage=full, **agent)
+    record(2, "failed", 2, exit=124, usage=dict(input_tokens=10, output_tokens=1), **agent)
+    record(3, "unknown", 3600, exit=None, usage=dict(input_tokens=5, cached_input_tokens=0), **agent)
+    record(4, "done", 4, exit=0, **agent)
+    record(5, "done", 5, exit=0, usage=dict(input_tokens=0, output_tokens=0, extra=99), **agent)
+    record(6, "failed", 1, exit=256, usage=full, **agent)
+    record(7, "unknown", 1, exit=1, usage=full, **agent)
+    record(8, "blocked", 1, exit=None, usage=full, **agent)
+    record(9, "done", 1, exit=0, provider="codex", mode="direct", usage=full)
+    record(10, "done", 90000, exit=0, usage=full, **agent)
+    record(11, "done", 1, exit=0, usage=full, account="canary/path", **agent)
+    record(12, "done", 1, exit=0, usage=full, provider="codex-agent", mode="direct")
+    record(13, "done", 1, exit=0, account="large", usage=dict(input_tokens=2**64 - 1), **agent)
+    record(14, "done", 1, exit=0, account="large", usage=dict(input_tokens=1, output_tokens=7), **agent)
+    for i, value in enumerate((True, -1, 1.5, "canary", 2**64, None, ["canary"], dict(canary=1)), 20):
+        record(i, "done", 1, exit=0, account="bad", usage=dict(full, input_tokens=value), **agent)
+    record(30, "done", 1, exit=0, account="bad", usage=dict(full, cached_input_tokens=41), **agent)
+    record(31, "done", 1, exit=0, account="bad", usage=dict(full, reasoning_output_tokens=5), **agent)
+    record(32, "done", 1, exit=0, account="bad", usage=["canary"], **agent)
+    measured = json.loads(health("--json"))
+
+    def counter(known, total):
+        return dict(known=known, unknown=5 - known, total=total, mean=total / known)
+
+    assert measured["account_codex_usage"] == {
+        "build-1": dict(input_tokens=counter(3, 55), cached_input_tokens=counter(2, 9),
+                        cache_write_input_tokens=counter(1, 0), output_tokens=counter(2, 5),
+                        reasoning_output_tokens=counter(1, 2), total_tokens=counter(1, 44)),
+        "large": dict(input_tokens=dict(known=2, unknown=0, total=None, mean=None, overflow=True),
+                      output_tokens=dict(known=1, unknown=1, total=7, mean=7)),
+    }
+    short = json.loads(health("--since", "60", "--json"))["account_codex_usage"]["build-1"]
+    assert short["input_tokens"] == dict(known=2, unknown=2, total=50, mean=25)
+    assert all("usage" not in row for row in measured["recent_failures"])
+    assert "input_tokens" not in health()
+    check_brief(measured, "--brief")
 
     # Keep malformed terminal records visible as unverified, without exposing raw metadata.
     store = Path(tmp) / "malformed"
@@ -435,3 +481,27 @@ with tempfile.TemporaryDirectory() as tmp:
     short = json.loads(health("--json", "--since", "600"))
     assert short["account_slot_busy_counts"] == {"build-1": 1}
     assert short["reason_counts"]["account_slot_busy"] == 1
+
+    # The only lab failure is outside the global top ten. Filtering must precede
+    # recovery, aggregation and truncation, without consulting today's registry.
+    registry = Path(tmp) / "accounts.json"
+    registry.write_text("invalid", encoding="utf-8")
+    env["STRATO_ACCOUNTS"] = str(registry)
+    record(14, "unknown", 1, provider="codex-agent", account="Lab", message=declined)
+    foreign = record(15, "running", 1, account="canary")
+    (foreign / "script").write_bytes(b"canary")
+    scoped = json.loads(health("--json", "--account", "lab"))
+    assert scoped["overall"] == slots["accounts"]["lab"]
+    assert scoped["providers"] == {"codex": scoped["overall"]}
+    assert scoped["accounts"] == {"lab": scoped["overall"]}
+    assert scoped["account_slot_busy_counts"] == {"lab": 1}
+    assert scoped["reason_counts"] == dict(empty["reason_counts"], account_slot_busy=1)
+    assert not scoped["hint"] and not scoped["recent_failures_truncated"]
+    assert [row["id"] for row in scoped["recent_failures"]] == [f"{13:016x}"]
+    text = health("--account", "lab")
+    assert "account=lab" in text and "build-1" not in text and "codex-agent" not in text
+    check_brief(scoped, "--brief", "--account", "lab")
+    assert json.loads(health("--account", "LAB", "--json")) == empty
+    assert json.loads(health("--since", "600", "--account", "lab", "--json")) == dict(
+        empty, since_seconds=600)
+    assert (foreign / "script").read_bytes() == b"canary" and not (foreign / "worker.lock").exists()

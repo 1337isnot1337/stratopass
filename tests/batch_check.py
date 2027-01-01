@@ -80,6 +80,12 @@ with tempfile.TemporaryDirectory(prefix="stratopass check ") as tmp:
     profile = ["--profile", "edge"]
     for option in ("--cwd", "-w"):
         invoke(*profile, option, "--check", "--", "probe", action="run", code=125)
-    manifest.write_text(json.dumps([row, [*profile, "--python", "./--check", "--", "--check"]]),
-                        encoding="utf-8")
+    # Resolve inputs here, even when the target cwd is remote. Keep all args after -- literal.
+    args = ["", "--check", "--dry-run", "--json", "--stdin", "missing"]
+    request = [*profile, "--cwd", "remote dir", "--stdin", "./--check",
+               "--python", "./--check", "--", *args]
+    manifest.write_text(json.dumps([row, request]), encoding="utf-8")
     assert invoke(manifest, "--check").stdout == b"planned\t2\n"
+    plan = json.loads(invoke(manifest, "--dry-run", "--json").stdout)[1]
+    assert plan["argc"] == len(args) and plan["python_script"]
+    assert plan == json.loads(invoke("--dry-run", "--json", *request, action="submit").stdout)

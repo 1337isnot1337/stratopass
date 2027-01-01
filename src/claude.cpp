@@ -93,16 +93,20 @@ struct SessionIds {
     void scan(size_t end) {
         if ((continued || line.find("Session ID:") == line.npos) &&
             line.find("https://claude.ai/code/") == line.npos) return;
+        // Capture a non-space immediately before a URL. A nested link is
+        // ambiguous even if the next window starts exactly at "https://".
         static const std::regex ack(
-            R"((?:^[ \t]{0,32}Session ID:[ \t]{0,32}|https://claude\.ai/code/)((?:session|cse)_[a-zA-Z0-9_-]{8,96})(?=[?\s]|$))");
+            R"((?:^[ \t]{0,32}Session ID:[ \t]{0,32}|([^ \t])?https://claude\.ai/code/))"
+            R"(((?:session|cse)_[a-zA-Z0-9_-]{8,96})(?=[?\s]|$))");
         const auto flags = continued ? std::regex_constants::match_not_bol : std::regex_constants::match_default;
         for (std::sregex_iterator it(line.cbegin(), line.cend(), ack, flags), last; it != last; ++it) {
             if (static_cast<size_t>(it->position()) >= end) break;
-            if (id.empty()) id = (*it)[1].str();
-            else if ((*it)[1] != id) {
+            const auto& candidate = (*it)[2];
+            if ((*it)[1].matched || (!id.empty() && candidate != id)) {
                 conflict = true;
                 return;
             }
+            if (id.empty()) id = candidate.str();
         }
     }
 
@@ -150,7 +154,6 @@ Outcome manual_collection(const Job& j, const std::string& reason) {
                      "stratopass collect " + j.id + " -"};
 }
 
-#ifndef _WIN32
 // Preserve word boundaries when CLI help wraps descriptions to the terminal width.
 std::string normalized_text(std::string_view text) {
     std::string result;
@@ -167,6 +170,36 @@ std::string normalized_text(std::string_view text) {
 
 bool supports_attachment(const Capture& help) {
     if (help.code || help.cancelled || help.truncated || help.timed_out) return false;
+#ifdef _WIN32
+    // --cloud can also create a task. Require distinct option declarations
+    // and the complete, possibly wrapped description of session-ID attachment.
+    if (help.launch_failed || !help.err.empty() || help.out.find('\0') != help.out.npos ||
+        help.out.find('\x1b') != help.out.npos) return false;
+    bool safe = false, reader = false, in_cloud = false;
+    std::string cloud;
+    for (std::string_view lines(help.out); !lines.empty();) {
+        const auto end = lines.find('\n');
+        auto line = normalized_text(lines.substr(0, end));
+        lines.remove_prefix(end == lines.npos ? lines.size() : end + 1);
+        if (line.empty()) continue;
+        if (!line.ends_with(' ')) line += ' ';
+        if (line.starts_with("--") || (line.starts_with('-') && line.find(", --") == 2)) {
+            if (line.starts_with("--safe-mode ")) safe = true;
+            if (line.starts_with("--ax-screen-reader ")) reader = true;
+            in_cloud = line.starts_with("--cloud ");
+            if (in_cloud && !cloud.empty()) return false;
+        }
+        if (in_cloud) cloud += line;
+    }
+    constexpr std::string_view syntax = "--cloud [description|session_id|url] ";
+    if (!safe || !reader || !cloud.starts_with(syntax)) return false;
+    auto description = std::string_view(cloud).substr(syntax.size());
+    if (description.ends_with(' ')) description.remove_suffix(1);
+    if (description.ends_with('.')) description.remove_suffix(1);
+    return description == "Create a session or attach to an existing one by session ID or URL" ||
+           description == "Create a cloud session with the given description, or attach to an existing "
+                          "one by session ID or claude.ai/code URL";
+#else
     const auto text = normalized_text(help.out);
     const auto option = text.find("--cloud [description|session_id|url]");
     if (option == std::string::npos) return false;
@@ -174,6 +207,7 @@ bool supports_attachment(const Capture& help) {
     return cloud.find("or attach to an existing") != std::string_view::npos &&
            text.find("--ax-screen-reader ") != std::string::npos &&
            text.find("--safe-mode ") != std::string::npos;
+#endif
 }
 
 // An attached session is observed only. Never type, confirm a trust dialog,
@@ -185,16 +219,28 @@ Outcome watch_claude(const Job& j, Proc p, const std::string& cli, const std::st
     static const std::regex canonical(R"((session|cse)_[A-Za-z0-9]{16,96})");
     if (!std::regex_match(id, canonical))
         return manual_collection(j, "Cannot safely attach using this Claude session ID.");
+#ifndef _WIN32
     // tmux parses options and command separators even with separate argv entries.
     if (cli.empty() || cli.starts_with('-') || cli.find(';') != std::string::npos)
         return manual_collection(j, "Cannot safely pass this Claude executable path to tmux.");
+    p.unset.insert(p.unset.end(), {"TMUX", "TMUX_PANE", "BASH_ENV", "ENV", "CLAUDECODE"});
+#endif
     p.args = {cli, "--help"};
     p.timeout = 5;
     p.limit = 256 * 1024;
-    p.unset.insert(p.unset.end(), {"TMUX", "TMUX_PANE", "BASH_ENV", "ENV", "CLAUDECODE"});
     if (!supports_attachment(execute(p)))
         return manual_collection(j, "Could not confirm attachment support in the Claude CLI.");
     p.limit = 4 * 1024 * 1024;
+#ifdef _WIN32
+    // One read-only attempt in the same workspace. execute closes empty
+    // stdin and drains both pipes. Never interpret a live prefix as a reply.
+    p.args = {cli, "--safe-mode", "--ax-screen-reader", "--cloud", id};
+    p.timeout = std::min(j.timeout, 10);
+    const auto reply = observe_claude(execute(p), j.id, ClaudeFrame::final_reply);
+    if (reply.rejected || !reply.receipt || fs::exists(p.cancel_file))
+        return manual_collection(j, "Claude did not return a single complete receipt.");
+    return import_receipt(j, *reply.receipt);
+#else
     Terminal terminal(std::move(p));
     terminal.call({"new-session", "-d", "-x", "4096", "-y", "80", cli,
                    "--safe-mode", "--ax-screen-reader", "--cloud", id});
@@ -227,12 +273,19 @@ Outcome watch_claude(const Job& j, Proc p, const std::string& cli, const std::st
         delay = std::min(delay * 2, 2000ms);
     }
     return manual_collection(j, "Stopped waiting for a Claude receipt. The cloud job may still be running.");
-}
 #endif
+}
 } // namespace
 
+Outcome unconfirmed_claude(const std::string& id, const std::string& reason) {
+    return {"unknown", {},
+            reason + " Do not resubmit. Look for job " + id +
+                " in existing Claude cloud sessions and pipe its final JSON receipt to\n"
+                "stratopass collect " + id + " -"};
+}
+
 Outcome run_claude(const Job& j, const Save& save) {
-    const Outcome unknown{"unknown", {}, "Check Claude Code cloud sessions before retrying. Submission unconfirmed."};
+    const auto unknown = unconfirmed_claude(j.id, "Claude submission unconfirmed.");
     const Outcome cancelled{"cancelled", {}, "Cancelled before Claude submission."};
     bool submitting = false;
     try {
@@ -297,15 +350,15 @@ Outcome run_claude(const Job& j, const Save& save) {
             return unknown;
         }
         save({{"remote_id", id}, {"url", url}, {"state", "running"}});
-#ifndef _WIN32
         try {
             return watch_claude(j, std::move(p), cli.string(), id);
         } catch (const std::exception&) {
-            return manual_collection(j, "Could not collect a verified Claude receipt through tmux.");
-        }
+#ifdef _WIN32
+            return manual_collection(j, "Could not collect a verified Claude receipt on Windows.");
 #else
-        return manual_collection(j, "Automatic Claude collection is unavailable on native Windows.");
+            return manual_collection(j, "Could not collect a verified Claude receipt through tmux.");
 #endif
+        }
     } catch (const std::exception&) {
         if (submitting) return unknown;
         return {"blocked", {}, "Unable to prepare the isolated Claude submission."};

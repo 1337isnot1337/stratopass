@@ -1,4 +1,4 @@
-#include "sf.hpp"
+#include "metrics.hpp"
 
 #include <cstdlib>
 #include <optional>
@@ -254,8 +254,7 @@ Outcome run_codex(const Job& j, const Save& save) {
                 bool measured = false;
                 if (event.contains("usage")) {
                     const auto& usage = event.at("usage");
-                    for (auto key : {"input_tokens", "cached_input_tokens", "cache_write_input_tokens",
-                                     "output_tokens", "reasoning_output_tokens", "total_tokens"}) {
+                    for (auto key : metrics::codex_fields) {
                         auto value = usage.find(key);
                         if (value == usage.end() || !value->is_number_unsigned()) continue;
                         counts[key] = *value;

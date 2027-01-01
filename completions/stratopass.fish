@@ -195,6 +195,7 @@ complete -c stratopass -n "$add; and __stratopass_options workspace" -s w -l wor
 complete -c stratopass -n '__stratopass_command list health prune; and not contains -- --json (commandline -opc); and not contains -- --brief (commandline -opc)' -l json -d 'Print JSON'
 complete -c stratopass -n '__stratopass_command health; and not contains -- --json (commandline -opc); and not contains -- --brief (commandline -opc)' -l brief -d 'Print job totals on one line'
 complete -c stratopass -n '__stratopass_command list; and not contains -- --limit (commandline -opc)[3..-2]' -l limit -x -d 'Maximum number of jobs to list'
+complete -c stratopass -n '__stratopass_command health; and not contains -- --account (commandline -opc)[3..-2]' -l account -x -d 'Filter jobs by recorded account name'
 complete -c stratopass -n '__stratopass_command health; and not contains -- --since (commandline -opc)[3..-2]' -l since -x -d 'Look back this many seconds'
 complete -c stratopass -n '__stratopass_command prune; and not contains -- --older-than (commandline -opc)[3..-2]' -l older-than -x -d 'Minimum job age in seconds'
 complete -c stratopass -n '__stratopass_command prune; and not contains -- --apply (commandline -opc)' -l apply -d 'Delete the selected logs'

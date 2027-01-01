@@ -111,6 +111,7 @@ Outcome run_ssh(const Job &, const Save &);
 Outcome run_colab(const Job &, const Save &);
 Outcome run_codex(const Job &, const Save &);
 Outcome run_claude(const Job &, const Save &);
+Outcome unconfirmed_claude(const std::string &id, const std::string &reason);
 Outcome run_gemini(const Job &, const Save &);
 Outcome run_local(const Job &, const Save &);
 } // namespace sf
@@ -123,7 +124,8 @@ int batch(const Args &args, const BatchRun &run);
 using JobVisitor = std::function<void(json)>;
 using ScanJobs = void (*)(const JobVisitor &);
 int stats(ScanJobs scan, bool as_json);
-int health(ScanJobs scan, const Args &args);
+using ScanAccountJobs = void (*)(std::string_view, const JobVisitor &);
+int health(ScanAccountJobs scan, const Args &args);
 // A projection runs only on rows entering the heap and must preserve created_ms and id.
 json latest(ScanJobs scan, size_t limit, void (*project)(json &) = nullptr);
 using LockedJobVisitor = std::function<void(const fs::path &, const json &)>;

@@ -82,7 +82,7 @@ def receipt_digest(row):
     return b64encode(sha256(payload).digest()).decode("ascii")
 
 
-def check(ack, state, session=None, *, missing_git=False, method="claude.ai", logged_in=True,
+def check(ack, state, session=None, *, recover=False, missing_git=False, method="claude.ai", logged_in=True,
           large=False, python_stdin=False, ambiguous=False, submit_exit=0, pad_ack=False):
     with tempfile.TemporaryDirectory() as path:
         root = Path(path)
@@ -140,7 +140,7 @@ print(literal.splitlines()[0])
         env["SUBMIT_EXIT"] = str(submit_exit)
         if pad_ack:
             env["PAD_ACK"] = str(root / "ack-written")
-        if session:
+        if session or recover:
             env["VERIFY_GUARD"] = "1"
         result = cli("run", "--provider", "claude", *args, data=data)
         assert result.returncode == 125 and not result.stdout, result
@@ -148,6 +148,9 @@ print(literal.splitlines()[0])
         assert listing.returncode == 0, listing
         [job] = json.loads(listing.stdout)
         assert job["state"] == state and job["exit"] is None, (job, result)
+        if state == "unknown":
+            assert "Do not resubmit" in job["message"] and job["message"] in result.stderr
+            assert f"stratopass collect {job['id']} -" in job["message"]
         if state == "blocked":
             assert not calls.exists()
             if rejected:
@@ -167,6 +170,9 @@ print(literal.splitlines()[0])
             assert job["remote_id"] == session
             assert job["url"] == "https://claude.ai/code/" + session
             assert job["url"] in result.stderr and job["id"] in result.stderr
+        else:
+            assert "remote_id" not in job and "url" not in job
+        if session or recover:
             receipt = (root / "receipt").read_text()
             row = json.loads(receipt)
             assert set(row) == {"job", "exit", "o", "od", "e", "ed", "h"}
@@ -184,23 +190,29 @@ print(literal.splitlines()[0])
             collected = cli("collect", job["id"], "-", data=receipt)
             assert (collected.returncode, collected.stdout, collected.stderr) == (0, "a $b\n", "")
             final = json.loads(cli("status", job["id"], "--json").stdout)
-            assert final["state"] == "done" and final["manual"] and final["remote_id"] == session
+            assert final["state"] == "done" and final["manual"] and final.get("remote_id") == session
             assert calls.read_text().splitlines() == [workspace]
-        else:
-            assert "remote_id" not in job and "url" not in job
         if pad_ack:
             assert (root / "ack-written").exists()
             assert ack.rsplit("/", 1)[-1] not in listing.stdout + result.stderr
         assert "untrusted-query" not in listing.stdout + result.stderr
 
 
+# The wrapper ran, but the CLI returned no session ID. Recover without another cloud call.
+check("", "unknown", recover=True, ambiguous=True)
 check("", "blocked", missing_git=True)
 check("", "blocked", logged_in=False)
 check("", "blocked", method="api_key")
 check("sent without a usable identifier", "unknown")
 # The window ends at a plausible ID, but the following slash invalidates it.
-link = "https://claude.ai/code/cse_abcdefgh"
-check(link.rjust(4096, "x") + "/../../other", "unknown")
+link = "https://claude.ai/code/cse_0123456789abcdef"
+check((" " + link).rjust(4096, "x") + "/../../other", "unknown")
+# The overlap starts at the URL. A redirect target is not an acknowledgement.
+prefix = "https://example.invalid/?next".rjust(4096 - 192 - 1)
+check((prefix + "=" + link).ljust(4096), "unknown")
+# Neither a nested link nor a conflicting standalone link permits picking the later label.
+for separator in ("=", " "):
+    check((prefix + separator + link).ljust(4096) + "\rSession ID: session_ABCDEFGH", "unknown")
 check("Session ID: session_ABCDEFGH\nhttps://claude.ai/code/cse_abcdefgh", "unknown")
 check("Session ID: session_ABCDEFGH", "awaiting_receipt", "session_ABCDEFGH", ambiguous=True)
 check("Session ID: session_PYTHON01", "awaiting_receipt", "session_PYTHON01", python_stdin=True)

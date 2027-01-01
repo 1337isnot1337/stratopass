@@ -11,7 +11,7 @@ cli = Path(sys.argv[1]).resolve(strict=True)
 
 with tempfile.TemporaryDirectory(prefix="stratopass accounts ") as tmp:
     root = Path(tmp).resolve()
-    accounts = root / "accounts.json"
+    accounts = root / "custom.json"
     state = root / "job state"
     config = root / "config.json"
     runtime = ("SYSTEMROOT", "WINDIR", "COMSPEC", "PATHEXT", "LD_LIBRARY_PATH", "DYLD_LIBRARY_PATH")
@@ -36,7 +36,50 @@ with tempfile.TemporaryDirectory(prefix="stratopass accounts ") as tmp:
     config.write_text(json.dumps({"profiles": {"ci": profile}}), encoding="utf-8")
     config.chmod(0o600)
     dry = ["--dry-run", "--json", "--", "echo", "offline"]
-    assert json.loads(invoke("run", "--profile", "ci", *dry))["workspace"] == "profile-host"
+
+    # Register an existing profile's target twice using the default sibling registry.
+    del env["STRATO_ACCOUNTS"]
+    registry = config.with_name("accounts.json")
+    original = config.read_bytes()
+    preview = ["--timeout", "30", "--dry-run", "--json", "--", "printf", "stratopass-ok"]
+    legacy = json.loads(invoke("run", "--profile", "ci", *preview))
+    assert legacy["workspace"] == "profile-host"
+    add = ["accounts", "add", "ci"]
+    target = ["--provider", "ssh", "-w", "profile-host"]
+    binary = ["--bin", sys.executable]
+    for options in ([*target, *binary], [*binary, "--workspace", "profile-host", "--provider", "ssh"]):
+        invoke(*add, *options)
+        assert json.loads(registry.read_bytes()) == {"accounts": {"ci": profile}}
+        assert invoke("accounts", "--brief").splitlines() == [b"ci\tssh\tready\tquota unchecked"]
+        plan = json.loads(invoke("run", "--account", "ci", "--wait-slot", "30", *preview))
+        assert plan == dict(legacy, account="ci", wait_slot=30), plan
+        assert config.read_bytes() == original
+
+    # Preserve a hand-written registry byte for byte, including existing policy.
+    launcher = root / "launcher"
+    launcher.mkdir(mode=0o700)
+    records = {"ci": dict(profile, disabled=True, identity="a" * 64),
+               "agent": {"provider": "codex-agent", "env": "shared"},
+               "vm": {"provider": "gemini", "workspace": "new", "launcher_dir": str(launcher)}}
+    saved = json.dumps(dict(accounts=records, quota_command=str(root / "offline"),
+                            quota_lock_dir=str(root))).encode() + b"\r\n"
+    registry.write_bytes(saved)
+    invoke(*add, *target, *binary)
+    invoke("run", "--account", "ci", *preview, code=125)
+    invoke(*add, "--provider", "codex", "-w", "profile-host", *binary, code=125)
+    invoke(*add, "--provider", "ssh", "-w", "other", *binary, code=125)
+    invoke(*add, *target, code=125)
+    invoke(*add, *target, "--bin", cli, code=125)
+    invoke(*add, *target, *binary, "--workspace", "profile-host", code=125)
+    agent = ["accounts", "add", "agent", "--provider", "codex-agent", "--env"]
+    invoke(*agent, "shared")
+    invoke(*agent, "other", code=125)
+    vm = ["accounts", "add", "vm", "--provider", "gemini", "-w", "new", "--launcher-dir"]
+    invoke(*vm, launcher)
+    invoke(*vm, root, code=125)
+    assert registry.read_bytes() == saved and config.read_bytes() == original
+    assert not list(state.rglob("meta.json"))
+    env["STRATO_ACCOUNTS"] = str(accounts)
 
     # Only the explicit executable exists. No system SSH client is on the test PATH.
     invoke("accounts", "add", "builder", "--provider", "ssh", "-w", "target-host",

@@ -51,7 +51,7 @@ const std::map<std::string, Provider> providers{{"ssh", {"ssh", "direct", true, 
                                                 {"claude", {"claude", "agent", false, run_claude}},
                                                 {"local", {"", "local", false, run_local}}};
 
-constexpr auto usage = R"(StratoPass 0.3.7  |  Run programs on cloud workspaces in your subscription
+constexpr auto usage = R"(StratoPass 0.3.8  |  Run programs on cloud workspaces in your subscription
 
   stratopass run     [options] -- PROGRAM [ARG ...]
   stratopass submit  [options] -- PROGRAM [ARG ...]
@@ -73,7 +73,7 @@ constexpr auto usage = R"(StratoPass 0.3.7  |  Run programs on cloud workspaces 
   stratopass accounts enable|disable|remove NAME
   stratopass accounts quota ABSOLUTE_PATH [--pin] [--lock-dir DIR]
   stratopass accounts quota off
-  stratopass health [--since SECONDS] [--brief|--json]
+  stratopass health [--since SECONDS] [--account NAME] [--brief|--json]
   stratopass prune --older-than SECONDS [--apply] [--json]
 
   --provider NAME     codex (default), ssh, dock, raft, gemini, colab, colab-ssh
@@ -228,7 +228,23 @@ struct BatchCache {
     // Weak ownership avoids retaining scripts that exceeded the snapshot cache.
     std::set<std::weak_ptr<const std::string>, std::owner_less<>> validated;
     std::map<std::string, Script> inputs;
+    std::map<std::string, Job> profiles;
     size_t remaining = 4 * stdin_limit;
+
+    // Resolve each named profile once during serial planning. Workers must not
+    // switch targets if an earlier row rewrites the profile before dispatch.
+    Job profile(const std::string &name, bool preflight) {
+        if (preflight) {
+            if (auto it = profiles.find(name); it != profiles.end()) return it->second;
+            return profiles.emplace(name, load_profile(name)).first->second;
+        }
+        auto job = load_profile(name);
+        const auto &saved = profiles.at(name);
+        if (job.provider != saved.provider || job.workspace != saved.workspace || job.bin != saved.bin ||
+            job.cwd != saved.cwd || job.timeout != saved.timeout || job.tail != saved.tail)
+            throw Error("profile changed after batch preflight");
+        return job;
+    }
 
     // Only serial preflight reads files. Workers share those exact bytes even
     // if another job rewrites a file. Never spill binary input to batch storage.
@@ -278,7 +294,8 @@ Request parse(const Args &args, json *preflight = nullptr, Script body = {},
         j = load_account(options.at("--account"), preflight);
     } else if (options.contains("--profile")) {
         if (options.contains("--provider")) throw Error("choose a profile or a provider");
-        j = load_profile(options.at("--profile"));
+        const auto &name = options.at("--profile");
+        j = cache ? cache->profile(name, preflight != nullptr) : load_profile(name);
     } else {
         j.provider = options.contains("--provider") ? options.at("--provider") : "codex";
         if (j.provider == "codex-agent" || j.provider == "claude") j.tail = 512;
@@ -485,9 +502,16 @@ enum class HistoryView { full, summary, health };
 // A lock covers the entire lifetime of a worker, including the fork handoff.
 // Death between submission and acknowledgement must never trigger a replay.
 json inspect(const fs::path &dir, [[maybe_unused]] bool wait = false,
-             HistoryView view = HistoryView::full) {
+             HistoryView view = HistoryView::full, std::string_view account = {}) {
     private_dir(dir);
     auto m = metadata(dir);
+    // Skip other accounts before taking locks or repairing abandoned jobs.
+    const auto excluded = [&] {
+        if (account.empty()) return false;
+        const auto it = m.find("account");
+        return it == m.end() || !it->is_string() || it->get_ref<const std::string &>() != account;
+    };
+    if (excluded()) return nullptr;
     // Health counts an otherwise readable record with no state as unknown.
     // Do not repair the record or treat it as an abandoned worker.
     if (view == HistoryView::health && !m.contains("state")) return m;
@@ -500,8 +524,12 @@ json inspect(const fs::path &dir, [[maybe_unused]] bool wait = false,
 #endif
         if (lock.held) {
             m = metadata(dir);
+            if (excluded()) return nullptr;
             if (active(m)) {
-                finish(dir, m, {"unknown", {}, "worker stopped; verify before retrying"});
+                if (m.at("provider") == "claude" && m.at("state") != "queued")
+                    finish(dir, m, unconfirmed_claude(dir.filename().string(), "Claude worker stopped."));
+                else
+                    finish(dir, m, {"unknown", {}, "worker stopped; verify before retrying"});
             } else if (m.value("input_cleanup_pending", false) && remove_staged_inputs(dir)) {
                 m.erase("input_cleanup_pending");
                 persist(dir, m);
@@ -524,18 +552,24 @@ void keep_summary_fields(json &row) {
 }
 
 template<HistoryView view>
-void scan_history(const JobVisitor &visit) {
+void scan_account_history(std::string_view account, const JobVisitor &visit) {
     for (const auto &item : fs::directory_iterator(job_root())) {
         if (!valid_id(item.path().filename().string())) continue;
         json row;
         try {
-            row = inspect(item.path(), false, view);
+            row = inspect(item.path(), false, view, account);
+            if (row.is_null()) continue;
         } catch (const std::exception &) {
             continue;
         } // incomplete or unsafe entry
         if constexpr (view == HistoryView::summary) keep_summary_fields(row);
         visit(std::move(row));
     }
+}
+
+template<HistoryView view>
+void scan_history(const JobVisitor &visit) {
+    scan_account_history<view>({}, visit);
 }
 
 void scan_locked(const LockedJobVisitor &visit) {
@@ -1028,9 +1062,22 @@ int command(const std::string &action, Args args) {
         return 0;
     }
     if (action == "--version") {
-        std::cout << "stratopass 0.3.7\n";
+        std::cout << "stratopass 0.3.8\n";
         return 0;
     }
+#ifndef _WIN32
+    // The installer retains a duplicate of this open directory description.
+    // The kernel drops the lock when its last descriptor closes, even on a crash.
+    if (action == "_install-lock" && args.empty()) {
+        struct stat dir{};
+        if (::fstat(STDIN_FILENO, &dir) || !S_ISDIR(dir.st_mode) || dir.st_uid != ::geteuid() ||
+            (dir.st_mode & 0022))
+            throw Error("unsafe installation directory");
+        while (::flock(STDIN_FILENO, LOCK_EX) < 0)
+            if (errno != EINTR) throw Error("cannot lock installation directory");
+        return command("--version", {});
+    }
+#endif
     if (action == "run" || action == "submit") return start(parse(args), action == "submit");
 #ifdef _WIN32
     if (action == "_worker") return worker(args);
@@ -1048,8 +1095,8 @@ int command(const std::string &action, Args args) {
                 req = parse(row, dry ? &registry : nullptr, std::move(body), &cache);
             } catch (const std::exception &) {
                 if (dry) throw;
-                // A removed or disabled alias can fail before the revision
-                // comparison. No worker has started for this row.
+                // Profile changes and removed or disabled aliases can fail
+                // before the account revision check. No job has started.
                 output = {{"state", "blocked"}, {"exit", nullptr},
                           {"message", "batch entry no longer passes preflight"}};
                 return 125;
@@ -1072,7 +1119,7 @@ int command(const std::string &action, Args args) {
     }
     if (action == "push" || action == "pull") return transfer(action, args);
     if (action == "accounts") return accounts(args);
-    if (action == "health") return health(scan_history<HistoryView::health>, args);
+    if (action == "health") return health(scan_account_history<HistoryView::health>, args);
     bool machine = std::erase(args, "--json") > 0;
     if (action == "prune") return prune(args, scan_locked, machine);
     if (action == "list") {

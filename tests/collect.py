@@ -45,6 +45,14 @@ def check(provider, state, code, *, stdin, compact=False):
             assert result.returncode == expected, result
             return result
 
+        if state == "submitting":
+            # A worker died after dispatch, before saving a session ID.
+            (job / "worker.lock").touch()
+            initial = json.loads(cli("status", "--json").stdout)
+            assert initial["state"] == "unknown" and initial["exit"] is None
+            assert "Do not resubmit" in initial["message"]
+            assert f"stratopass collect {job_id} -" in initial["message"]
+
         def collect(payload, expected, *, size=0):
             data = (json.dumps(payload) + "\r\n").encode().ljust(size, b" ")
             if stdin:
@@ -105,6 +113,7 @@ check("claude", "awaiting_receipt", 0, stdin=False)
 check("codex-agent", "unknown", 17, stdin=True)
 check("codex-agent", "unknown", 0, stdin=False, compact=True)
 check("codex-agent", "unknown", 17, stdin=True, compact=True)
+check("claude", "submitting", 0, stdin=False, compact=True)
 check("claude", "unknown", 0, stdin=False, compact=True)
 check("claude", "awaiting_receipt", 23, stdin=True, compact=True)
 check("gemini", "unknown", 0, stdin=False, compact=True)

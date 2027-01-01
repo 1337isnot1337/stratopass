@@ -232,6 +232,18 @@ def check(mode, args, state, code, *, script=None, stdin_script=None, stdout=b""
         [job] = json.loads(listing.stdout)
         expected_thread = None if mode in ("no-ack", "no-thread") else thread
         assert job["state"] == state and job.get("remote_id") == expected_thread, (mode, job, result)
+        if mode in ("account", "no-ack", "malformed"):
+            assert json.loads(run("status", job["id"], "--json").stdout) == job
+            assert json.loads(run("list", "--limit", "1", "--json").stdout) == [job]
+            health = json.loads(run("health", "--json").stdout)
+            if mode == "account":
+                readings = health["account_codex_usage"]["builder"]
+                stats = json.loads(run("stats", "--json").stdout)["overall"]
+                for key in ("input_tokens", "output_tokens"):
+                    assert readings[key] == stats[key]
+                assert readings["cached_input_tokens"]["total"] == 11
+            else:
+                assert "usage" not in job and "account_codex_usage" not in health
         expected = compact_receipt(job["id"], code, stdout, stderr, od, ed)
         assert json.loads((root / "packet.json").read_text()) == expected, mode
         if mode == "no-receipt":
