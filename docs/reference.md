@@ -223,6 +223,8 @@ If the idle prompt appears before the reply, StratoPass allows up to two seconds
 
 In `health --json`, `terminal_capture_failed` identifies a lost terminal read, `session_unverified` means the original idle session could not be verified, and `receipt_conflict` means the terminal showed ambiguous results. These jobs remain `unknown`.
 
+When recovery occurs, `health --json` includes `gemini_recovery`. It counts results verified from the last screen, jobs that reopened a terminal and how many of those recovered a verified result automatically. A nonzero program exit still counts as a verified result. Manual collection never counts as automatic recovery.
+
 When a saved message gives no more detail, health uses `submission_unconfirmed` for Gemini and `completion_unconfirmed` for Codex. Both jobs stay `unknown`. Check the original session before retrying.
 
 For Codex agent jobs, `health --json` groups reported token counts by alias under `account_codex_usage`. Each field shows the total and mean across measured jobs, plus counts of jobs with a reading (`known`) and without one (`unknown`). This includes program failures and unconfirmed executions. Missing, all-zero or inconsistent readings count as unknown. Fields without any measurements are omitted. Overflow sets both values to null and adds `overflow`. These are recorded turns only. Billing may include other activity.

@@ -627,3 +627,25 @@ with tempfile.TemporaryDirectory() as tmp:
     lab = json.loads(health("--json", "--account", "lab"))
     assert lab["account_slot_wait_ms"] == {
         "lab": {"known": 1, "unknown": 0, "total": 200, "mean": 200}}, lab
+
+    # Count only automatic collection as a verified recovery. A nonzero
+    # program exit can be a verified result, including exit 124.
+    assert "gemini_recovery" not in slots
+    record(12, "failed", 10, provider="gemini", terminal_frame_recovered=True, exit=23)
+    record(13, "done", 11, provider="gemini", terminal_reopened=True, exit=0)
+    record(14, "failed", 12, provider="gemini", terminal_reopened=True, exit=124)
+    record(15, "unknown", 13, provider="gemini", terminal_reopened=True)
+    record(16, "done", 14, provider="gemini", terminal_reopened=True, manual=True, exit=0)
+    record(17, "done", 15, provider="gemini", terminal_reopened=True, exit=17)
+    record(18, "done", 16, provider="gemini", terminal_reopened="canary", exit=0)
+    record(19, "done", 17, provider="ssh", terminal_frame_recovered=True, exit=0)
+    record(20, "done", 18, provider="gemini", terminal_frame_recovered=True,
+           terminal_reopened=True, exit=0)
+    record(21, "done", 95, provider="gemini", terminal_frame_recovered=True, account="lab", exit=0)
+    recent = json.loads(health("--json", "--since", "60"))
+    assert recent["gemini_recovery"] == {
+        "last_screen_verified": 1, "reopened": 4, "verified_after_reopen": 2}, recent
+    check_brief(recent, "--since", "60", "--brief")
+    lab = json.loads(health("--json", "--account", "lab"))
+    assert lab["gemini_recovery"] == {
+        "last_screen_verified": 1, "reopened": 0, "verified_after_reopen": 0}, lab
