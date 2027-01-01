@@ -66,29 +66,35 @@ def windows_binary(path, machine):
                     and pe[24:26] == b"\x0b\x02")  # PE32+
 
 
-def unix_binary(path, machine, linux):
+def unix_digest(path, machine, linux):
     header = None
+    digest = hashlib.sha256()
     with gzip.open(path, "rb") as stream:
         with tarfile.open(fileobj=stream, mode="r:") as package:
             for entry in package:
                 if entry.name != "bin/stratopass":
                     continue  # Includes macOS AppleDouble metadata.
                 if header is not None or not entry.isfile():
-                    return False
+                    return None
                 with package.extractfile(entry) as exe:
                     header = exe.read(64)
+                    digest.update(header)
+                    for block in iter(lambda: exe.read(1024 * 1024), b""):
+                        digest.update(block)
         # Tar stops at the first zero block. Read to gzip EOF to verify the CRC and length.
         while stream.read(1024 * 1024):
             pass
     if header is None:
-        return False
+        return None
     if linux:
-        return (len(header) == 64 and header[:7] == b"\x7fELF\x02\x01\x01"
-                and int.from_bytes(header[16:18], "little") in (2, 3)  # executable or PIE
-                and int.from_bytes(header[18:20], "little") == machine)
-    return (len(header) >= 32 and header[:4] == b"\xcf\xfa\xed\xfe"
-            and int.from_bytes(header[4:8], "little") == machine
-            and int.from_bytes(header[12:16], "little") == 2)  # MH_EXECUTE
+        valid = (len(header) == 64 and header[:7] == b"\x7fELF\x02\x01\x01"
+                 and int.from_bytes(header[16:18], "little") in (2, 3)  # executable or PIE
+                 and int.from_bytes(header[18:20], "little") == machine)
+    else:
+        valid = (len(header) >= 32 and header[:4] == b"\xcf\xfa\xed\xfe"
+                 and int.from_bytes(header[4:8], "little") == machine
+                 and int.from_bytes(header[12:16], "little") == 2)  # MH_EXECUTE
+    return digest.hexdigest() if valid else None
 
 
 def stage_archive(artifacts, stage, target, machine):
@@ -112,13 +118,17 @@ def stage_archive(artifacts, stage, target, machine):
             dst.write(block)
     if digest.hexdigest() != record[1].lower():
         raise ValueError(f"{name}: SHA-256 mismatch")
+    executable = ""
     if windows:
         valid = windows_binary(dest, machine)
     else:
-        valid = unix_binary(dest, machine, target.startswith("linux-"))
+        member = unix_digest(dest, machine, target.startswith("linux-"))
+        valid = member is not None
+        # A comment keeps the six archive records usable by sha256sum -c.
+        executable = f"# {member}  {name}/bin/stratopass\n"
     if not valid:
         raise ValueError(f"{name}: expected exactly one StratoPass executable for {target}")
-    return f"{digest.hexdigest()}  {name}\n"
+    return f"{digest.hexdigest()}  {name}\n" + executable
 
 
 def assemble(artifacts, dist, tag):

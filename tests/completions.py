@@ -66,7 +66,10 @@ with tempfile.TemporaryDirectory() as tmp:
               {"--account", "--json", "--brief"})
         check(shell, "list --state unknown --json --", {"--limit", "--account"}, {"--state", "--brief"})
         check(shell, "health --", {"--account", "--provider", "--since", "--brief", "--json"})
-        check(shell, "stats --", {"--account", "--provider", "--since", "--json"}, {"--brief"})
+        check(shell, "stats --", {"--account", "--provider", "--since", "--by-account", "--json"}, {"--brief"})
+        check(shell, "stats --by-account --", {"--account", "--json", "--provider"}, {"--by-account"})
+        check(shell, "health --", {"--since"}, {"--by-account"})
+        check(shell, "list --", {"--account"}, {"--by-account"})
         check(shell, "stats --since 3600 --account lab --", {"--provider", "--json"},
               {"--account", "--since", "--brief"})
         for command in ("list", "health", "stats"):

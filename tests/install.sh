@@ -75,6 +75,23 @@ for _ in 1 2; do
     cmp "$binary" home/.local/bin/stratopass
     cmp expected home/.local/bin/.stratopass.sha256
 done
+# Online reinstalls may use a matching executable. Offline installs must
+# always read the named archive, including when the destination is current.
+printf '# %s  %s/bin/stratopass\n' "${binary_sum%% *}" "$archive" >> release/SHA256SUMS
+install_local
+mv "release/$archive" pending
+reject "$tmp/home/.local"
+mv pending "release/$archive"
+# Reject duplicate and mismatched executable records before running a binary.
+printf '# %s  %s/bin/stratopass\n' "${binary_sum%% *}" "$archive" >> release/SHA256SUMS
+reject "$tmp/home/.local"
+manifest "$archive"
+printf '# %064d  %s/bin/stratopass\n' 0 "$archive" >> release/SHA256SUMS
+reject "$tmp/home/.local"
+cmp "$binary" home/.local/bin/stratopass
+cmp expected home/.local/bin/.stratopass.sha256
+manifest "$archive"
+
 install_local --prefix "$tmp/custom prefix"
 test -x "custom prefix/bin/stratopass"
 cmp "$binary" "custom prefix/bin/stratopass"
@@ -462,6 +479,13 @@ intel=32c0a37372be94642c8ddb3e3f5c35f8e7a0af12bb03ef64dc9618d874079ccf
 upgrade Linux aarch64 linux-arm64 acbd5a84bd1006f039116ac471f707bd5501e5469a77ca652518b507bede120a
 upgrade Linux x86_64 linux-x86_64 4f28dccd9bcb2602484c134e3becd5f2f68afb2dba08548f7a257155a66173e4
 upgrade Darwin arm64 macos-arm64 bb5a42dcdc5930fcedcb8c3ac28bee062395cb26b36477111fd434746a80572d
+upgrade Darwin x86_64 macos-x86_64 "$intel"
+
+# v0.3.30 with no local receipt.
+intel=de403adf5fef131b7012b9021a9d7906585d374634323c59ba4e660a01e12760
+upgrade Linux aarch64 linux-arm64 f222e88123a64a9778fd8ff848a87149077684308709fa3fec02110301b46c36
+upgrade Linux x86_64 linux-x86_64 94e63ea1fd1b3012d50e2039334539848e80e41e49751f877b67f23d169b1d74
+upgrade Darwin arm64 macos-arm64 fc27f797c0a813ea0a3255ca2597faa9f264033e004325780f84862b949dc842
 upgrade Darwin x86_64 macos-x86_64 "$intel"
 
 # Under Rosetta, migrate the verified Intel binary to ARM with or without its receipt.

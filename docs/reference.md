@@ -12,6 +12,8 @@ Follow [agent setup](https://github.com/1337isnot1337/stratopass/blob/main/llms.
 | macOS Intel and Apple silicon | `bash scripts/install.sh` | `$HOME/.local/bin/stratopass` |
 | Windows x64 and ARM64 | `pwsh -NoProfile -File scripts/install.ps1` | `$env:LOCALAPPDATA\StratoPass\bin\stratopass.exe` |
 
+On Linux and macOS, rerunning the installer fetches a fresh `SHA256SUMS`. If your installation receipt matches the executable digest in the manifest, the installer verifies a private copy of the installed binary and skips the archive download. A changed copy fails verification. Older manifests without executable digests still require the archive.
+
 To install offline, download the matching [archive](https://github.com/1337isnot1337/stratopass/releases) and `SHA256SUMS` to one directory. Pass `--from DIR` on Unix or `-From DIR` on Windows. To change the destination prefix use `--prefix DIR` or `-Prefix DIR`.
 
 Linux releases are built on Ubuntu 22.04. They require the glibc loader and compatible `libc.so.6`, `libgcc_s.so.1`, `libstdc++.so.6`, `libz.so.1` and `libcrypto.so.3` (OpenSSL 3). The installer selects by kernel and CPU architecture. These binaries cannot run on musl alone. There is no static Linux archive.
@@ -148,6 +150,7 @@ job=$(stratopass submit -w my-codex --timeout 600 -- make test)
 stratopass status "$job" --json
 stratopass wait "$job"
 stratopass stats --json
+stratopass stats --by-account --since 3600 --json
 ```
 
 To keep build logs out of your agent’s context, use `stratopass run --account build --brief -- make test`. It waits for the job and prints the job ID, state and exit code on one line. The exit code and log capture work as usual. To inspect a failure, use `stratopass result JOB_ID --tail 4096`.
@@ -210,6 +213,8 @@ When agy reports an idle session, its title command sends a single byte to Strat
 Use `stratopass health --account build --since 3600 --brief` for one alias’s totals. Omit `--brief` for its recent failures and hints. The filter matches the exact recorded alias, even after removal or reuse. No matches yield zero jobs. The scan reads local metadata without consulting the registry or running quota checks. It only recovers abandoned jobs and cleans up staged inputs within the selected account and time window.
 
 Use `--provider` with `health`, `stats` or `list` to check one provider across accounts. For Codex Cloud, `codex-agent` selects agent jobs and `codex` selects direct SSH jobs. Combine `--provider` and `--account` to match both names as recorded when each job ran.
+
+To compare accounts in one pass, use `stratopass stats --by-account --since 3600 --json`. Add `--provider codex-agent` for Codex agent jobs. The report groups jobs by the account name saved at submission. `accounts` replaces `providers`. Jobs without a valid account name appear under `unassigned`. The `overall` totals include both groups.
 
 To see how long jobs on one account took over the past hour, run `stratopass stats --account build --since 3600 --json`. Compare `start_delay_ms` (from job creation to the start of the provider call) with `wall_ms` (from that point to completion). The first includes queue time and the second includes provider startup. Without `--since`, `stats` covers all saved jobs. Both reports select jobs by creation time.
 

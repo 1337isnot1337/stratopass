@@ -53,7 +53,7 @@ const std::map<std::string, Provider> providers{{"ssh", {"ssh", "direct", true, 
                                                 {"claude", {"claude", "agent", false, run_claude}},
                                                 {"local", {"", "local", false, run_local}}};
 
-constexpr auto usage = R"(StratoPass 0.3.30  |  Run programs on cloud workspaces in your subscription
+constexpr auto usage = R"(StratoPass 0.3.31  |  Run programs on cloud workspaces in your subscription
 
   stratopass run     [options] -- PROGRAM [ARG ...]
   stratopass submit  [options] -- PROGRAM [ARG ...]
@@ -68,7 +68,7 @@ constexpr auto usage = R"(StratoPass 0.3.30  |  Run programs on cloud workspaces
   stratopass collect ID FILE [--json]     use - for standard input
   stratopass push|pull (-w SSH_ALIAS | --account NAME) SOURCE DEST
   stratopass doctor [--json]
-  stratopass stats [--since SECONDS] [--provider NAME] [--account NAME] [--json]
+  stratopass stats [--by-account] [--since SECONDS] [--provider NAME] [--account NAME] [--json]
   stratopass completion bash|fish        print the shell completion script
   stratopass list [--provider NAME] [--account NAME] [--state STATE] [--limit N] [--brief|--json]
   stratopass accounts [--brief|--ready|--json]
@@ -1249,7 +1249,7 @@ int command(const std::string &action, Args args) {
         return 0;
     }
     if (action == "--version") {
-        std::cout << "stratopass 0.3.30\n";
+        std::cout << "stratopass 0.3.31\n";
         return 0;
     }
     if (action == "completion") {

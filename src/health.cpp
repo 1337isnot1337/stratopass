@@ -92,16 +92,6 @@ bool unconfirmed_receipt(const std::string &provider, const json &message) {
     return provider == "raft" && *text == "No verified Raft receipt. Check the box before retrying";
 }
 
-std::string account_name(const json &value) {
-    if (!value.is_string()) return {};
-    const auto &name = value.get_ref<const std::string &>();
-    constexpr auto allowed = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_.-";
-    if (name.empty() || name.size() > 64 || name.find_first_of("_.-") == 0 ||
-        name.find_first_not_of(allowed) != name.npos)
-        return {};
-    return name;
-}
-
 // Store just the counters per alias. Text omits zero counts, JSON always includes every key.
 enum Metric {
     Jobs,
