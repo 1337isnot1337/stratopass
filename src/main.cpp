@@ -510,16 +510,11 @@ enum class HistoryView { full, summary, health };
 // A lock covers the entire lifetime of a worker, including the fork handoff.
 // Death between submission and acknowledgement must never trigger a replay.
 json inspect(const fs::path &dir, std::string &input, [[maybe_unused]] bool wait = false,
-             HistoryView view = HistoryView::full, std::string_view account = {}) {
+             HistoryView view = HistoryView::full, const JobFilter &include = {}) {
     private_dir(dir);
     auto m = metadata(dir, input);
-    // Skip other accounts before taking locks or repairing abandoned jobs.
-    const auto excluded = [&] {
-        if (account.empty()) return false;
-        const auto it = m.find("account");
-        return it == m.end() || !it->is_string() || it->get_ref<const std::string &>() != account;
-    };
-    if (excluded()) return nullptr;
+    // Exclude unrelated jobs before locking, recovering a worker or removing input.
+    if (include && !include(m)) return nullptr;
     // Health counts an otherwise readable record with no state as unknown.
     // Do not repair the record or treat it as an abandoned worker.
     if (view == HistoryView::health && !m.contains("state")) return m;
@@ -532,7 +527,8 @@ json inspect(const fs::path &dir, std::string &input, [[maybe_unused]] bool wait
 #endif
         if (lock.held) {
             m = metadata(dir, input);
-            if (excluded()) return nullptr;
+            if (include && !include(m)) return nullptr;
+            if (view == HistoryView::health && !m.contains("state")) return m;
             if (active(m)) {
                 if (m.at("provider") == "claude" && m.at("state") != "queued")
                     finish(dir, m, unconfirmed_claude(dir.filename().string(), "Claude worker stopped."));
@@ -560,13 +556,13 @@ void keep_summary_fields(json &row) {
 }
 
 template<HistoryView view>
-void scan_account_history(std::string_view account, const JobVisitor &visit) {
+void scan_matching(const JobFilter &include, const JobVisitor &visit) {
     std::string input;
     for (const auto &item : fs::directory_iterator(job_root())) {
         if (!valid_id(item.path().filename().string())) continue;
         json row;
         try {
-            row = inspect(item.path(), input, false, view, account);
+            row = inspect(item.path(), input, false, view, include);
             if (row.is_null()) continue;
         } catch (const std::exception &) {
             continue;
@@ -578,7 +574,7 @@ void scan_account_history(std::string_view account, const JobVisitor &visit) {
 
 template<HistoryView view>
 void scan_history(const JobVisitor &visit) {
-    scan_account_history<view>({}, visit);
+    scan_matching<view>({}, visit);
 }
 
 void scan_locked(const LockedJobVisitor &visit) {
@@ -1156,7 +1152,7 @@ int command(const std::string &action, Args args) {
     }
     if (action == "push" || action == "pull") return transfer(action, args);
     if (action == "accounts") return accounts(args);
-    if (action == "health") return health(scan_account_history<HistoryView::health>, args);
+    if (action == "health") return health(scan_matching<HistoryView::health>, args);
     bool machine = std::erase(args, "--json") > 0;
     if (action == "prune") return prune(args, scan_locked, machine);
     if (action == "list") {

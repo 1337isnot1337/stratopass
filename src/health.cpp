@@ -176,7 +176,7 @@ struct Summary {
 };
 } // namespace
 
-int health(ScanAccountJobs scan, const Args &args) {
+int health(ScanMatchingJobs scan, const Args &args) {
     std::string_view filter;
     bool machine = false, brief = false, since = false;
     unsigned seconds = 86400;
@@ -212,12 +212,15 @@ int health(ScanAccountJobs scan, const Args &args) {
     size_t declined_count = 0, precondition_count = 0, unconfirmed_count = 0;
     std::map<std::string, size_t> cli_counts;
     bool limited = false, possible_launch_error = false;
-    scan(filter, [&](const json &job) {
-        const auto &created = field(job, "created_ms");
-        if (!created.is_number_unsigned()) return;
-        const auto time = created.get<std::uint64_t>();
-        if (time > now || now - time > seconds * 1000ULL) return;
-
+    const auto include = [&](const json &job) {
+        const auto *created = field(job, "created_ms").get_ptr<const json::number_unsigned_t *>();
+        if (!created || *created > now || now - *created > seconds * 1000ULL) return false;
+        if (filter.empty()) return true;
+        const auto *account = field(job, "account").get_ptr<const std::string *>();
+        return account && *account == filter;
+    };
+    scan(include, [&](const json &job) {
+        const auto time = job.at("created_ms").get<std::uint64_t>();
         // Only validated states may contribute a diagnostic or suggest collection.
         const auto &code = field(job, "exit");
         std::string_view state;
@@ -282,7 +285,7 @@ int health(ScanAccountJobs scan, const Args &args) {
             }
         }
 
-        // scan_history verifies the job ID. Never copy arbitrary fields or free-form provider messages.
+        // The scan verifies the job ID. Never copy arbitrary fields or free-form provider messages.
         const auto &id = job.at("id").get_ref<const std::string &>();
         Key key{time, id};
         if (recent.size() == 10) {

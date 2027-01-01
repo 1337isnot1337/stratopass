@@ -572,3 +572,34 @@ with tempfile.TemporaryDirectory() as tmp:
     assert json.loads(health("--since", "600", "--account", "lab", "--json")) == dict(
         empty, since_seconds=600)
     assert (foreign / "script").read_bytes() == b"canary" and not (foreign / "worker.lock").exists()
+
+    # A time window must exclude jobs before recovering an abandoned worker
+    # or cleaning its input. File dates are not the recorded start time.
+    store = Path(tmp) / "time-window"
+    env["STRATO_STATE"] = str(store)
+    health("--json")
+    now = time.time_ns() // 1_000_000
+    old = record(1, "running", 7200, exit=None)
+    pending = record(2, "done", 7200, exit=0, input_cleanup_pending=True)
+    future = record(3, "running", -7200)
+    invalid = record(4, "running", 0, created_ms=None)
+    fresh = record(5, "done", 2, exit=0)
+    os.utime(fresh / "meta.json", (1600000000, 1600000000))
+    excluded = [old, pending, future, invalid]
+    for job in excluded:
+        (job / "script").write_bytes(b"canary")
+
+    def snapshots(jobs):
+        return {p: p.read_bytes() for job in jobs for p in job.iterdir()}
+
+    before = snapshots(excluded)
+    narrow = json.loads(health("--since", "60", "--account", "build-1", "--json"))
+    assert narrow["overall"]["jobs"] == narrow["overall"]["success"] == 1
+    check_brief(narrow, "--since", "60", "--brief")
+    assert snapshots(excluded) == before
+
+    broad = json.loads(health("--json"))
+    assert broad["overall"]["jobs"] == 3 and broad["overall"]["unknown"] == 1
+    assert not (old / "script").exists() and not (pending / "script").exists()
+    assert snapshots([future, invalid]) == {p: data for p, data in before.items()
+                                             if p.parent in (future, invalid)}

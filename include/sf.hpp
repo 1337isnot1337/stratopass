@@ -127,8 +127,9 @@ int batch(const Args &args, const BatchRun &run);
 using JobVisitor = std::function<void(json)>;
 using ScanJobs = void (*)(const JobVisitor &);
 int stats(ScanJobs scan, bool as_json);
-using ScanAccountJobs = void (*)(std::string_view, const JobVisitor &);
-int health(ScanAccountJobs scan, const Args &args);
+using JobFilter = std::function<bool(const json &)>;
+using ScanMatchingJobs = void (*)(const JobFilter &, const JobVisitor &);
+int health(ScanMatchingJobs scan, const Args &args);
 // A projection runs only on rows entering the heap and must preserve created_ms and id.
 json latest(ScanJobs scan, size_t limit, void (*project)(json &) = nullptr);
 using LockedJobVisitor = std::function<void(const fs::path &, json)>;

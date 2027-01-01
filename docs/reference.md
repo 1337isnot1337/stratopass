@@ -188,7 +188,7 @@ The experimental `-w new` option requires a client that supplies a remote UUID b
 
 ## Job health and retention
 
-Use `stratopass health --account build --since 3600 --brief` for one alias’s totals. Omit `--brief` for its recent failures and hints. The filter matches the exact recorded alias, even after removal or reuse. No matches yield zero jobs. The scan reads local metadata without consulting the registry, running quota checks or repairing other accounts’ jobs.
+Use `stratopass health --account build --since 3600 --brief` for one alias’s totals. Omit `--brief` for its recent failures and hints. The filter matches the exact recorded alias, even after removal or reuse. No matches yield zero jobs. The scan reads local metadata without consulting the registry or running quota checks. It only recovers abandoned jobs and cleans up staged inputs within the selected account and time window.
 
 When another job holds the local slot, a blocked attempt adds to `reason_counts.account_slot_busy` and `account_slot_busy_counts` by alias in health JSON. These optional counts exclude quota refusals and older records with ambiguous reasons.
 
