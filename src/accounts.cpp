@@ -88,7 +88,7 @@ class SlotQueue {
     SlotQueue(const fs::path &slots, const std::string &name) : dir(slots / (".wait-" + name)) {}
 
     // With no ID, just check for earlier waiters (inventory and immediate jobs).
-    bool ready(const std::string &id = {}) {
+    bool ready(const std::string &id = {}, size_t *waiters = nullptr) {
         if (!ticket) {
             if (!id.empty())
                 create_private_directory(dir);
@@ -110,6 +110,12 @@ class SlotQueue {
                 if (fs::exists(fs::symlink_status(marker))) throw Error("duplicate account waiter");
                 ticket.emplace(marker);
             }
+        }
+        // Only inventory needs a count. Dispatch still stops at the first
+        // live predecessor and retains its place for the next check.
+        if (waiters) {
+            *waiters = std::count_if(ahead.begin(), ahead.end(), SlotTicket::live);
+            return *waiters == 0;
         }
         while (!ahead.empty()) {
             if (SlotTicket::live(ahead.back())) return false;
@@ -179,16 +185,20 @@ void inventory(const fs::path &path, std::string_view format) {
         // A free slot cannot make a disabled, unverified or depleted row ready.
         if (ready_only && row.at("state") != "ready") continue;
         bool busy = row.at("state") == "busy";
+        size_t waiters = 0;
         try {
             // Concurrent inventories must not report each other as running jobs.
             AccountSlot slot(config, name, slots, LockMode::inventory);
-            busy |= !slot.held() || !SlotQueue(slots, name).ready();
+            busy |= !slot.held();
+            if (!ready_only || !busy)
+                busy |= !SlotQueue(slots, name).ready({}, ready_only ? nullptr : &waiters);
         } catch (const std::exception &) {
             row["state"] = "unavailable";
         }
         if (busy && row.at("state") == "ready") row["state"] = "busy";
         if (ready_only && row.at("state") != "ready") continue;
         row["busy"] = busy;
+        if (waiters) row["slot_waiters"] = waiters;
         if (machine)
             rows[name] = std::move(row);
         else {
@@ -197,6 +207,7 @@ void inventory(const fs::path &path, std::string_view format) {
                 for (const auto &[window, value] : row.at("remaining_pct").items())
                     std::cout << '\t' << window << '=' << value.get<double>() << '%';
             if (!row.at("quota_checked").get<bool>()) std::cout << "\tquota unchecked";
+            if (waiters) std::cout << "\twaiting=" << waiters;
             std::cout << '\n';
         }
     }
