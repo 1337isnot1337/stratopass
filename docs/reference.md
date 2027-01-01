@@ -275,6 +275,8 @@ If the launcher has a finite CPU time limit, `status JOB_ID --json` records its 
 
 If the job stays `unknown`, `run`, `status`, `wait` and `result` show the local signal when available. `health` prints `local_client_signal` on the affected row, and `health --json` includes `terminal_signal` in that entry in `recent_failures`. The remote program may still have finished. Check the original session before retrying.
 
+Cancelling a Gemini job before submission returns `cancelled` with exit 130. Once StratoPass tries to send the command, `cancel` stops the local wait. The remote command may still be running. Without a verified receipt, the state stays `unknown` and `health --json` reports `wait_cancelled`. Check the original session before retrying. You can still import a matching receipt with `stratopass collect JOB_ID FILE`.
+
 In `health --json`, `terminal_capture_failed` identifies a lost terminal read, `session_unverified` means the original idle session could not be verified, and `receipt_conflict` means the terminal showed ambiguous results. These jobs remain `unknown`.
 
 When recovery occurs, `health --json` includes `gemini_recovery`. It counts results verified from the last screen and reports how often reopening or widening the terminal recovered a verified result. A nonzero program exit still counts as a verified result. Manual collection never counts as automatic recovery. `client_signals` counts local client exits by signal number, including those followed by successful recovery.

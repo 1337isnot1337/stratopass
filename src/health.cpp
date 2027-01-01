@@ -37,6 +37,7 @@ const char *cli_reason(const std::string &provider, std::string_view state, cons
             return "command_too_large";
     }
     if (provider == "gemini" && state == "unknown") {
+        if (*text == gemini_wait_cancelled) return "wait_cancelled";
         if (*text == "Gemini terminal input was not confirmed. Check the remote session before retrying")
             return "terminal_input_unconfirmed";
         if (*text == "Gemini terminal capture failed. Check the remote session before retrying")

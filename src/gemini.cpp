@@ -13,6 +13,9 @@
 #include <poll.h>
 #include <set>
 #include <string_view>
+#ifdef __linux__
+#include <sys/inotify.h>
+#endif
 #include <sys/resource.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
@@ -214,7 +217,8 @@ void notify_title(std::string_view dir) {
 
 class TitleUpdates {
     sockaddr_un address{};
-    int fd = -1;
+    int fd = -1, cancel_fd = -1;
+    fs::path cancel_file;
 
   public:
     explicit TitleUpdates(const fs::path &dir) {
@@ -229,21 +233,45 @@ class TitleUpdates {
     TitleUpdates(const TitleUpdates &) = delete;
     TitleUpdates &operator=(const TitleUpdates &) = delete;
     ~TitleUpdates() {
+        if (cancel_fd >= 0) ::close(cancel_fd);
         if (fd >= 0) {
             ::close(fd);
             ::unlink(address.sun_path);
         }
     }
 
+    // The CLI publishes the cancel flag by renaming it into the job directory.
+    // A notification only shortens the wait. The flag itself remains authoritative.
+    void watch_cancel([[maybe_unused]] const fs::path &flag) {
+#ifdef __linux__
+        cancel_file = flag;
+        cancel_fd = ::inotify_init1(IN_NONBLOCK | IN_CLOEXEC);
+        constexpr auto mask = IN_ONLYDIR | IN_DONT_FOLLOW | IN_MOVED_TO;
+        if (cancel_fd >= 0 && (cancel_fd <= STDERR_FILENO ||
+                               ::inotify_add_watch(cancel_fd, flag.parent_path().c_str(), mask) < 0)) {
+            ::close(cancel_fd);
+            cancel_fd = -1;
+        }
+#endif
+    }
+
     void wait_until(Clock::time_point until) const {
         using namespace std::chrono;
         const auto now = Clock::now();
-        auto ms = ceil<milliseconds>(until - now).count();
-        pollfd watch{fd, POLLIN, 0};
-        if (fd >= 0 && ms > 250 && ::poll(&watch, 1, static_cast<int>(ms)) == 1 &&
-            (watch.revents & POLLIN)) {
-            // Allow a frame to paint. A stream of updates cannot force fast polling.
-            until = std::min(until, std::max(now + 250ms, Clock::now() + 40ms));
+        pollfd watch[] = {{until > now + 250ms ? fd : -1, POLLIN, 0}, {cancel_fd, POLLIN, 0}};
+        while (watch[0].fd >= 0 || cancel_fd >= 0) {
+            const auto ms = ceil<milliseconds>(until - Clock::now()).count();
+            if (ms <= 0 || ::poll(watch, 2, static_cast<int>(ms)) <= 0) break;
+            if (watch[0].revents & POLLIN) {
+                // Allow a frame to paint. A stream of updates cannot force fast polling.
+                until = std::min(until, std::max(now + 250ms, Clock::now() + 40ms));
+                break;
+            }
+            if (!(watch[1].revents & POLLIN)) break;
+            char events[4096];
+            if (::read(cancel_fd, events, sizeof(events)) <= 0) break;
+            if (fs::exists(cancel_file)) return;
+            // An unrelated rename (for example, updated metadata) is not a reply.
         }
         std::this_thread::sleep_until(until);
         if (fd < 0) return;
@@ -566,6 +594,7 @@ Outcome run_gemini(const Job &job, const Save &save) {
     const char *unconfirmed = nullptr;
     auto cancelled = [&] { return fs::exists(job.dir / "cancel"); };
     const Outcome stopped{"cancelled", 130, "Cancelled before Gemini submission"};
+    const Outcome interrupted{"unknown", {}, gemini_wait_cancelled};
     try {
         if (cancelled()) return stopped;
         const auto agy = job.bin.empty() ? "agy" : job.bin;
@@ -725,8 +754,10 @@ Outcome run_gemini(const Job &job, const Save &save) {
             if (retained) save({{"terminal_frame_recovered", true}});
             return outcome;
         };
+        updates.watch_cancel(p.cancel_file);
         while (Clock::now() < until && !cancelled()) {
             updates.wait_until(std::min(until, Clock::now() + delay));
+            if (cancelled()) return interrupted;
             delay = std::min(delay * 2, 2000ms);
             bool closed = false;
             std::optional<std::string> screen;
@@ -849,10 +880,14 @@ Outcome run_gemini(const Job &job, const Save &save) {
                 delay = 125ms;
             }
         }
+        if (cancelled()) return interrupted;
         return {
             "unknown",
             {},
             "Gemini disconnected without a verified receipt. Check the remote session before retrying"};
+    } catch (const Terminal::Cancelled &) {
+        // Once Enter was attempted, stopping tmux cannot confirm the remote exit.
+        return unconfirmed ? interrupted : stopped;
     } catch (const ReceiptConflict &) {
         return {"unknown", {}, "Conflicting Gemini receipts. Check the remote session before retrying"};
     } catch (const SessionChanged &) {
