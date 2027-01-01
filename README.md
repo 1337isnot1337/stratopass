@@ -2,7 +2,7 @@
   <img src="https://raw.githubusercontent.com/1337isnot1337/stratopass/main/docs/assets/stratopass-wordmark.svg" width="364" alt="StratoPass">
 </p>
 
-<p align="center"><strong>Give your coding agent the cloud compute included in your AI subscriptions.</strong></p>
+<p align="center"><strong>Use the cloud compute in your ChatGPT plan for builds, tests and scripts.</strong></p>
 
 <p align="center">
   <a href="https://github.com/1337isnot1337/stratopass/releases/latest"><img src="https://img.shields.io/github/v/release/1337isnot1337/stratopass?style=flat-square&amp;color=187ddc" alt="Latest release"></a>
@@ -13,14 +13,14 @@
 <p align="center">
   <a href="https://itsdavis.com/stratopass/">
     <picture>
-      <source media="(prefers-reduced-motion: reduce)" srcset="https://itsdavis.com/stratopass/poster.webp?v=2">
-      <img src="https://itsdavis.com/stratopass/StratoPass.webp?v=2" width="900" alt="A laptop sends check.sh to the Gemini VM in an AI subscription. The VM runs 4,096 C++ checks and returns exit code 0.">
+      <source media="(prefers-reduced-motion: reduce)" srcset="https://itsdavis.com/stratopass/poster.webp?v=3">
+      <img src="https://itsdavis.com/stratopass/StratoPass.webp?v=3" width="900" alt="StratoPass sends commands from your coding agent to Codex Cloud and returns the results to your laptop.">
     </picture>
   </a><br>
-  <a href="https://itsdavis.com/stratopass/">Watch the demo with sound · 32 seconds</a>
+  <a href="https://itsdavis.com/stratopass/">Watch the 20-second demo</a>
 </p>
 
-StratoPass is a CLI for running your programs in a Codex, Claude Code or Gemini workspace. Your agent sends a script from your laptop and gets the output and exit code back.
+StratoPass is a CLI that lets your coding agent run programs on a [Codex cloud machine](https://learn.chatgpt.com/docs/environments/cloud-environments#vm-specifications). Your agent gets the output and exit code back while your laptop stays free.
 
 ## Set up
 
@@ -30,9 +30,15 @@ Paste this into your coding agent.
 Set up https://github.com/1337isnot1337/stratopass using llms.txt
 ```
 
-Your agent installs the CLI and runs a small test when an authorized workspace is available. You may need to sign in or enable access once.
+Your agent installs StratoPass and checks the connection. You may need to sign in or enable access once.
 
-Gemini runs commands through Antigravity. Claude can return results automatically when session attachment is available. Both integrations are experimental.
+With a [Codex SSH profile](https://learn.chatgpt.com/docs/environments/cloud-environments#preview-an-app-or-connect-over-ssh) named `codex`, run a command in your cloud checkout.
+
+```sh
+stratopass run -w codex -- npm run build
+```
+
+StratoPass also works with Colab and other SSH hosts. Support for Claude Code and Gemini is experimental.
 
 <p align="center">
   <a href="https://github.com/1337isnot1337/stratopass/blob/main/llms.txt">Agent setup</a> ·
