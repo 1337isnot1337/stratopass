@@ -105,6 +105,8 @@ stratopass accounts remove build
 
 Repeating `accounts add` with the same name and settings succeeds without rewriting the registry. You can reorder options or use `--workspace` in place of `-w`. Changing or omitting a saved setting fails. The alias keeps its enabled or disabled state and any identity pin.
 
+When `stratopass accounts --brief` shows `waiting=2`, two jobs are waiting for that alias’s local slot. The count excludes the job holding it. `accounts --json` calls this field `slot_waiters`. Both commands omit the count when they see no waiters. A busy account can still have no queue.
+
 If other agents share an account, add `--wait-slot 30` to `run`, `submit` or a batch row. The job waits up to 30 seconds for that account’s local lock. The default is zero. A busy slot at expiry returns `blocked` and exit 125. The program’s `--timeout` is separate.
 
 Starting with v0.3.14, workers using the same local account registry and alias get the slot in the order they join the queue. A new command with no wait budget returns `blocked` if someone is already waiting. Older clients and other aliases don’t participate in that order. A cancelled, expired or crashed worker loses its place.
@@ -236,7 +238,7 @@ StratoPass retains the last screen in its private tmux session for up to 30 seco
 
 If the idle prompt appears before the reply, StratoPass allows up to two seconds for the conversation to redraw within the same 30-second limit. It stops if the session changes or shows a partial result.
 
-With agy 1.6.7 or later, StratoPass starts with a smaller terminal for typical commands. The initial size does not change your `--tail` limit. If only the end of the reply fits and there is no scrollback, it widens the same terminal once. `terminal_resized: true` records the attempt. The complete reply must match the visible bytes, the original session and job IDs, and both output digests. StratoPass never joins fragments from different screens.
+With agy 1.6.7 or later, StratoPass starts with a smaller terminal for typical commands. The initial size does not change your `--tail` limit. If only the end of the reply fits and there is no scrollback, it widens the same terminal once. If all of stderr is visible, StratoPass can reserve less space for that stream. `terminal_resized: true` records the attempt. The complete reply must match the visible bytes, the original session and job IDs, and both output digests. StratoPass never joins fragments from different screens.
 
 `stratopass status JOB_ID --json` includes `terminal_frame_recovered: true` for a result verified from the retained terminal, or `terminal_reopened: true` when the recovery terminal started. Before trying to reconnect, StratoPass records whether the local client exited (`terminal_loss: client_exit`) or the tmux server disappeared (`terminal_loss: server_missing`). If tmux reports a signal, `terminal_signal` records its number even when the recovery terminal fails to start.
 
