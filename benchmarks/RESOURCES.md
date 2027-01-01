@@ -81,6 +81,8 @@ Run `python3 -I benchmarks/codex_noise.py V038 CANDIDATE --tools` on Linux to co
 
 With `--framed`, `input_transfer_cost.py` compares captured uploads against v0.3.24. The cases include the project’s C++ sources, a generated Python script, that script with separate stdin and four binary inputs. CI requires at least 10% fewer bytes in six cases and no increase for 1 MiB of random data. The test checks the digest and size of what the program read, both output streams and exit 23.
 
+Run `python3 -I benchmarks/terminal_cost.py V0326 CANDIDATE --pastes` to measure the number of terminal cells a large Gemini command uses. The stand-in displays a paste length and runs the actual command. The benchmark checks all arguments, both output streams, the exit code and how much space remains for a large reply. It leaves the widest scrollback case unchanged. Cell counts describe terminal dimensions. Measure CPU and memory separately.
+
 Run `python3 -I benchmarks/command_limit.py V0325 CANDIDATE` on Linux to check the 128 KiB command limit. The test passes a generated Python test matrix as a script and as stdin. It verifies that v0.3.25 stops before opening a terminal and the candidate sends each command once. Local Gemini and Raft stand-ins run the command. The test checks the SHA-256 digest against the original input and verifies that a short script keeps the same encoded size. `tests/command_limit.py` checks that a command that still exceeds the limit stops before dispatch.
 
 `wait_slot.py` runs once per Linux package. It checks seven lock and cancellation paths, counting quota checks and dispatches. In the lost-reply case the provider must receive exactly one request. A cancelled or expired wait must send none.
