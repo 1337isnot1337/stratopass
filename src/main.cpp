@@ -1,4 +1,5 @@
 #include "sf.hpp"
+#include "directories.hpp"
 #include "accounts.hpp"
 #include "outcome.hpp"
 #include <algorithm>
@@ -392,7 +393,7 @@ void private_dir(const fs::path &dir, bool create = false) {
     struct stat s{};
     int rc = ::lstat(dir.c_str(), &s);
     if (rc < 0 && create && errno == ENOENT) {
-        fs::create_directories(dir);
+        create_private_directory(dir, true);
         rc = ::lstat(dir.c_str(), &s);
     }
     if (rc || !S_ISDIR(s.st_mode) || s.st_uid != ::geteuid() || (s.st_mode & 0077))
@@ -987,7 +988,7 @@ int start(Request r, bool submit, json *result = nullptr) {
         m.erase("workspace");
     j.id = random_id();
     j.dir = job_root() / j.id;
-    if (!fs::create_directory(j.dir)) throw Error("cannot create job");
+    if (!create_private_directory(j.dir)) throw Error("cannot create job");
 #ifdef _WIN32
     private_dir(j.dir);
 #endif

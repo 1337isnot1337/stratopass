@@ -1,4 +1,5 @@
 #include "sf.hpp"
+#include "directories.hpp"
 
 #include <algorithm>
 #include <limits>
@@ -289,7 +290,7 @@ Outcome run_claude(const Job& j, const Save& save) {
         // --cloud may upload every branch, tracked edit and commit. Never run
         // it from the caller's repository or inherit that repository's Git env.
         const auto path = fs::absolute(j.dir / "claude-work");
-        if (!fs::create_directory(path))
+        if (!create_private_directory(path))
             return {"blocked", {}, "Claude requires a fresh Git workspace."};
         Workspace workspace{path};
         atomic_write(j.dir / "claude.owner", j.id);

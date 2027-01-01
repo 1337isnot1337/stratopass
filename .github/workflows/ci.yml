@@ -40,7 +40,7 @@ jobs:
           apt=(sudo apt-get -o Dir::Etc::sourcelist="$sources" -o Dir::Etc::sourceparts=-
                -o Acquire::Retries=2 -o Acquire::Languages=none
                -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15)
-          packages=(time libssl-dev zlib1g-dev nlohmann-json3-dev git openssh-client tmux python3)
+          packages=(time acl libssl-dev zlib1g-dev nlohmann-json3-dev git openssh-client tmux python3)
           command -v cmake >/dev/null || packages+=(cmake)
           if [[ "${{ matrix.target }}" == sanitizers ]]; then
             packages+=(clang libclang-rt-dev fish)

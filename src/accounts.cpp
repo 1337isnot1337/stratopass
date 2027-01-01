@@ -1,4 +1,5 @@
 #include "accounts.hpp"
+#include "directories.hpp"
 #include <algorithm>
 #include <chrono>
 #include <iostream>
@@ -26,7 +27,7 @@ fs::path slot_directory(const fs::path &registry) {
 }
 
 fs::path slot_path(const fs::path &root, const std::string &name) {
-    fs::create_directory(root);
+    create_private_directory(root);
     check_directory(root);
     return root / (name + ".lock");
 }
@@ -272,7 +273,7 @@ int accounts(const Args &args) {
     }
     if (args.size() < 2) throw Error("expected accounts add, enable, disable, remove or quota");
     const auto &action = args[0], &name = args[1];
-    fs::create_directories(path.parent_path());
+    create_private_directory(path.parent_path(), true);
     check_directory(path.parent_path());
     auto guard_path = path;
     guard_path += ".lock";
