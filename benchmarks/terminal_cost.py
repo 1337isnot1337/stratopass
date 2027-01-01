@@ -14,6 +14,7 @@ Use --wake with v0.3.15 first to measure collection after an idle update.
 Use --startup with v0.3.18 first to measure activation after an idle update.
 Use --redraw with v0.3.19 first to size a redraw with short or full stderr.
 Use --pastes with v0.3.26 first to check the initial view of a large folded paste.
+Use --cpu-limit with v0.3.32 first to compare clients with a finite CPU budget.
 """
 from base64 import b64encode
 from hashlib import shake_256
@@ -349,14 +350,50 @@ def pastes(builds):
     return report
 
 
+def constrained(builds):
+    # Match a parent that caps the CPU time of each local process. Do not
+    # change either hard limits or the remote program's timeout.
+    import resource
+
+    soft, hard = resource.getrlimit(resource.RLIMIT_CPU)
+    budget = 5 if soft == resource.RLIM_INFINITY else min(5, soft)
+    resource.setrlimit(resource.RLIMIT_CPU, (budget, hard))
+    arg = b64encode(shake_256(b"large input").digest(72 * 1024)).decode("ascii")
+    cases = (("short", 44000, 512, False), ("both", 44000, 44000, False),
+             ("folded", 4096, 4096, True), ("folded_large", 44000, 44000, True),
+             ("scrollback", 1048576, 512, False))
+    report = {}
+    for name, tail, size, folded in cases:
+        args = [*ARGS, arg] if folded else ARGS
+        streams = (shake_256(b"out").digest(size), shake_256(b"err").digest(size))
+        old, new = (sample(cli, "gemini", SESSION, args, tail, viewport=True,
+                           streams=streams, folded=folded) for cli in builds)
+        if new["paste_bytes"] != old["paste_bytes"]:
+            raise ValueError("different command bytes")
+        if name == "scrollback":
+            if new != old:
+                raise ValueError("lost scrollback capacity")
+        elif new["cells"] * 2 >= old["cells"]:
+            raise ValueError("expected a smaller initial terminal for " + name)
+        if (new["cells"] != new["final_cells"]) != (size > 1024):
+            raise ValueError("unexpected redraw for " + name)
+        if name in ("both", "folded_large") and new["final_cells"] != old["final_cells"]:
+            raise ValueError("lost redraw capacity")
+        report[name] = dict(baseline=old, candidate=new, tail=tail, stream_bytes=size)
+    return report
+
+
 def main():
     modes = ("--viewport", "--receipts", "--compact", "--ordinary", "--reuse", "--wake",
-             "--startup", "--redraw", "--pastes")
+             "--startup", "--redraw", "--pastes", "--cpu-limit")
     if len(sys.argv) not in (3, 4) or (len(sys.argv) == 4 and sys.argv[3] not in modes):
         raise SystemExit("usage: terminal_cost.py BASELINE CANDIDATE [" + " | ".join(modes) + "]")
     builds = [Path(arg).resolve(strict=True) for arg in sys.argv[1:3]]
     if builds[0].samefile(builds[1]):
         raise SystemExit("terminal benchmark requires distinct builds")
+    if sys.argv[3:] == ["--cpu-limit"]:
+        print(json.dumps(constrained(builds), separators=(",", ":")))
+        return
     if sys.argv[3:] == ["--pastes"]:
         print(json.dumps(pastes(builds), separators=(",", ":")))
         return

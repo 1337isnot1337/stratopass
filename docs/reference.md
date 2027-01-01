@@ -261,6 +261,8 @@ With agy 1.6.7 or later, StratoPass starts with a smaller terminal for typical c
 
 `stratopass status JOB_ID --json` includes `terminal_frame_recovered: true` for a result verified from the retained terminal, or `terminal_reopened: true` when the recovery terminal started. Before trying to reconnect, StratoPass records whether the local client exited (`terminal_loss: client_exit`) or the tmux server disappeared (`terminal_loss: server_missing`). If tmux reports a signal, `terminal_signal` records its number even when the recovery terminal fails to start.
 
+If the launcher has a finite CPU time limit, `status JOB_ID --json` records its soft limit in seconds as `terminal_cpu_limit_s` at submission. A signal alone cannot tell you whether the client reached that limit. With Antigravity CLI 1.6.7 or later, StratoPass starts eligible large jobs in a smaller terminal and widens it if needed to read the reply. This leaves `--tail` and the VM timeout unchanged.
+
 If the job stays `unknown`, `run`, `status`, `wait` and `result` show the local signal when available. `health` prints `local_client_signal` on the affected row, and `health --json` includes `terminal_signal` in that entry in `recent_failures`. The remote program may still have finished. Check the original session before retrying.
 
 In `health --json`, `terminal_capture_failed` identifies a lost terminal read, `session_unverified` means the original idle session could not be verified, and `receipt_conflict` means the terminal showed ambiguous results. These jobs remain `unknown`.
