@@ -112,7 +112,7 @@ def check(root, retained, resize=None, *, tail=4500):
                STRATO_STATE=str(root / "state"), LANG="C.UTF-8")
     # Use incompressible bytes so the resize test still has to redraw.
     out = shake_256(b"out").digest(tail + 300)
-    err = shake_256(b"err").digest(tail + 500)
+    err = b"" if resize == "stdout-only" else shake_256(b"err").digest(tail + 500)
     program = ("from pathlib import Path; import hashlib, sys; "
                "Path.home().joinpath('runs').open('ab').write(b'x'); "
                f"sys.stdout.buffer.write(hashlib.shake_256(b'out').digest({len(out)})); "
@@ -125,6 +125,11 @@ def check(root, retained, resize=None, *, tail=4500):
     if resize:
         assert (root / "resized").exists() and job.get("terminal_resized") is True, job
         assert (root / "clients").read_text().splitlines() == [conversation]
+        width = int((root / "resized").read_text())
+        if resize == "stdout-only":
+            assert width <= 1152, width
+        elif tail == 44500:
+            assert width >= 2048, width
         if resize in ("switched", "conflict"):
             assert job["state"] == "unknown" and result.returncode == 125 and not result.stdout, job
             assert ("Conflicting" if resize == "conflict" else "session changed") in job["message"]
@@ -132,7 +137,7 @@ def check(root, retained, resize=None, *, tail=4500):
     expected = (23, out[-tail:], err[-tail:])
     assert (result.returncode, result.stdout, result.stderr) == expected, (
         result.returncode, len(result.stdout), len(result.stderr), job.get("message"))
-    assert (job["stdout_dropped"], job["stderr_dropped"]) == (300, 500)
+    assert (job["stdout_dropped"], job["stderr_dropped"]) == (300, max(0, len(err) - tail))
     assert int((root / "columns").read_text()) <= 512, "oversized initial terminal"
     assert (root / "clients").read_text().splitlines() == [conversation] * (1 if retained else 2)
     if retained and not resize and tail == 44500:
@@ -151,7 +156,7 @@ for retained in (True, False):
     with tempfile.TemporaryDirectory() as tmp:
         check(Path(tmp), retained)
 
-for mode in ("complete", "switched", "conflict"):
+for mode in ("complete", "stdout-only", "switched", "conflict"):
     with tempfile.TemporaryDirectory() as tmp:
         check(Path(tmp), True, mode, tail=44500)
 

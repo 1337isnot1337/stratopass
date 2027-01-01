@@ -12,6 +12,7 @@ Use --ordinary with v0.3.16 first to check short and full replies at typical lim
 Use --reuse with v0.3.18 first to check replies that scroll the paste off the screen.
 Use --wake with v0.3.15 first to measure collection after an idle update.
 Use --startup with v0.3.18 first to measure activation after an idle update.
+Use --redraw with v0.3.19 first to size a redraw with short or full stderr.
 """
 from base64 import b64encode
 from hashlib import shake_256
@@ -196,14 +197,16 @@ def sample(binary, provider, workspace, args, tail, *, viewport=False, streams=N
                 if width <= columns or report.get("terminal_resized") is not True:
                     raise ValueError("unexpected terminal resize")
             # The reply may scroll the verified command off the screen.
-            # A full redraw still has room for the paste and both full tails.
+            # A redraw fits the paste, a full stdout tail and all encoded stderr.
             pane = (root / "pane").read_bytes()
             if not pane.startswith(wire + b"\n"):
                 raise ValueError("missing command echo")
             capture = tail if resized.exists() else min(tail, max(len(direct.stdout), len(direct.stderr)))
             required = 512 + 8 * ((capture + 2) // 3)
             if resized.exists():
-                required += len(wire)
+                reply = json.loads(pane[len(wire) + 1:])
+                err = reply["stderr_zlib"] if "stderr_zlib" in reply else reply["stderr"]
+                required = len(wire) + 512 + 4 * ((tail + 2) // 3) + len(err)
             if ((columns - 16) * (rows - 20) < len(wire) or
                     (width - 16) * (height - 20) < max(required, len(pane) - len(wire) - 1)):
                 raise ValueError("undersized terminal")
@@ -289,13 +292,39 @@ def compact(builds, mode):
     return report
 
 
+def redraw(builds):
+    tail = 44000
+    out = shake_256(b"redraw stdout").digest(tail + 300)
+    report = {}
+    for name, size in (("empty", 0), ("diagnostic", 375), ("both", tail + 500)):
+        streams = out, shake_256(b"redraw stderr").digest(size)
+        old, new = (sample(path, "gemini", SESSION, ARGS, tail, viewport=True, streams=streams)
+                    for path in builds)
+        for key in ("columns", "rows", "paste_bytes"):
+            if old[key] != new[key]:
+                raise ValueError("initial view changed for " + name)
+        if new["final_cells"] <= new["cells"]:
+            raise ValueError("missing redraw for " + name)
+        if name == "both":
+            if new != old:
+                raise ValueError("full streams lost redraw capacity")
+        elif new["final_cells"] * 4 > old["final_cells"] * 3:
+            raise ValueError("expected a smaller redraw for " + name)
+        report[name] = dict(baseline=old, candidate=new, tail=tail, stderr_bytes=size)
+    return report
+
+
 def main():
-    modes = ("--viewport", "--receipts", "--compact", "--ordinary", "--reuse", "--wake", "--startup")
+    modes = ("--viewport", "--receipts", "--compact", "--ordinary", "--reuse", "--wake",
+             "--startup", "--redraw")
     if len(sys.argv) not in (3, 4) or (len(sys.argv) == 4 and sys.argv[3] not in modes):
         raise SystemExit("usage: terminal_cost.py BASELINE CANDIDATE [" + " | ".join(modes) + "]")
     builds = [Path(arg).resolve(strict=True) for arg in sys.argv[1:3]]
     if builds[0].samefile(builds[1]):
         raise SystemExit("terminal benchmark requires distinct builds")
+    if sys.argv[3:] == ["--redraw"]:
+        print(json.dumps(redraw(builds), separators=(",", ":")))
+        return
     if sys.argv[3:] == ["--startup"]:
         old, new = (sample(path, "gemini", SESSION, ARGS, 7, startup=True) for path in builds)
         print(json.dumps(dict(v0318=old, candidate=new), separators=(",", ":")))
