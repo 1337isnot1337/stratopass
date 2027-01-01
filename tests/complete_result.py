@@ -39,8 +39,9 @@ with tempfile.TemporaryDirectory(prefix="stratopass complete ") as tmp:
         assert (result.stdout, result.stderr) == streams, result
 
     def reject(*options):
-        result = cli("result", job["id"], "--require-complete", *options, expected=125)
-        assert not result.stdout and result.stderr and err not in result.stderr, result
+        for action in ("result", "wait"):
+            result = cli(action, job["id"], "--require-complete", *options, expected=125)
+            assert not result.stdout and result.stderr and err not in result.stderr, result
 
     # Local jobs omit both counts. A receipt can record explicit zeros instead.
     replay("--require-complete")

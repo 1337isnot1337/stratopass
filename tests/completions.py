@@ -82,12 +82,14 @@ with tempfile.TemporaryDirectory() as tmp:
                   {"codex", "codex-agent", "claude", "gemini", "colab", "colab-ssh",
                    "local", "ssh", "raft", "dock"}, {"--account", "--json"})
         check(shell, "health --account lab --", {"--since", "--brief", "--json"}, {"--account"})
-        check(shell, "run --", {"--brief", "--json", "--dry-run"})
-        check(shell, "submit --", {"--json", "--dry-run"}, {"--brief"})
+        check(shell, "run --", {"--brief", "--json", "--dry-run", "--require-complete"})
+        check(shell, "submit --", {"--json", "--dry-run"}, {"--brief", "--require-complete"})
+        check(shell, "run --require-complete --provider codex --", {"--capture", "--file"},
+              {"--require-complete", "--brief", "--json", "--dry-run", "--provider"})
         check(shell, "run --brief --account edge --", {"--file", "--wait-slot"},
-              {"--brief", "--json", "--dry-run", "--account"})
-        check(shell, "run --json --", {"--dry-run"}, {"--brief"})
-        check(shell, "run --dry-run --", {"--json"}, {"--brief"})
+              {"--brief", "--json", "--dry-run", "--account", "--require-complete"})
+        check(shell, "run --json --", {"--dry-run"}, {"--brief", "--require-complete"})
+        check(shell, "run --dry-run --", {"--json"}, {"--brief", "--require-complete"})
         for action in ("run", "submit"):
             check(shell, action + " --account edge --", {"--file", "--files0-from", "--stdin", "--python", "--script", "--wait-slot"})
             check(shell, action + " --python - --wait-slot 1 --", {"--stdin", "--account"},
@@ -124,7 +126,8 @@ with tempfile.TemporaryDirectory() as tmp:
         check(shell, f"result {first} --", {"--tail", "--require-complete", "--save-stdout"})
         check(shell, f"result {first} --save-stdout ", (), {"--brief", "--tail", "--json", "--require-complete"})
         check(shell, f"result {first} --save-stdout out --", (), {"--save-stdout", "--tail", "--json"})
-        check(shell, f"wait {first} --", {"--tail"})
+        check(shell, f"wait {first} --", {"--tail", "--require-complete"}, {"--save-stdout"})
+        check(shell, f"wait {first} --require-complete --", (), {"--tail", "--brief", "--json"})
         check(shell, f"status {first} --", {"--brief", "--json"}, {"--tail", "--require-complete"})
         check(shell, f"cancel {first} --", {"--json"}, {"--brief", "--tail"})
         for action in ("status", "wait"):
