@@ -4,7 +4,7 @@ set -euo pipefail
 umask 077
 unset TAR_OPTIONS GZIP
 
-version=0.3.29
+version=0.3.30
 base=https://github.com/1337isnot1337/stratopass/releases/download/v$version
 prefix=
 from=
@@ -41,7 +41,7 @@ target=stratopass-$os-$arch
 archive=$target.tar.gz
 if command -v sha256sum >/dev/null; then sha=(sha256sum); else sha=(shasum -a 256); fi
 
-# Hashes of bin/stratopass from verified v0.1.0 through v0.3.1 and v0.3.3 through v0.3.12 plus v0.3.14 through v0.3.28 archives.
+# Hashes of bin/stratopass from verified v0.1.0 through v0.3.1 and v0.3.3 through v0.3.12 plus v0.3.14 through v0.3.29 archives.
 legacy_release() {
     case $1:$2 in
         linux-x86_64:1462c6238339d737ac3e50a1e89379e50156bbc9e1edfcc624a5cdde2635d308) return 0 ;;
@@ -157,6 +157,10 @@ legacy_release() {
         linux-x86_64:e5e1dd02665652c7ecac3d1333d86637a80d87780bc970fac87d7dc227848ac8) return 0 ;;
         macos-arm64:ac2566e346040834dca835fbd6bfa4d57548e73765bac74cc5d08cbff5f0c57e) return 0 ;;
         macos-x86_64:fd98c6a49170cbfc5c8c35607127448fc18bc0a73c0853d98c611695d198e1e7) return 0 ;;
+        linux-arm64:acbd5a84bd1006f039116ac471f707bd5501e5469a77ca652518b507bede120a) return 0 ;;
+        linux-x86_64:4f28dccd9bcb2602484c134e3becd5f2f68afb2dba08548f7a257155a66173e4) return 0 ;;
+        macos-arm64:bb5a42dcdc5930fcedcb8c3ac28bee062395cb26b36477111fd434746a80572d) return 0 ;;
+        macos-x86_64:32c0a37372be94642c8ddb3e3f5c35f8e7a0af12bb03ef64dc9618d874079ccf) return 0 ;;
         *) return 1 ;;
     esac
 }

@@ -457,6 +457,13 @@ upgrade Linux x86_64 linux-x86_64 e5e1dd02665652c7ecac3d1333d86637a80d87780bc970
 upgrade Darwin arm64 macos-arm64 ac2566e346040834dca835fbd6bfa4d57548e73765bac74cc5d08cbff5f0c57e
 upgrade Darwin x86_64 macos-x86_64 "$intel"
 
+# v0.3.29 with no local receipt.
+intel=32c0a37372be94642c8ddb3e3f5c35f8e7a0af12bb03ef64dc9618d874079ccf
+upgrade Linux aarch64 linux-arm64 acbd5a84bd1006f039116ac471f707bd5501e5469a77ca652518b507bede120a
+upgrade Linux x86_64 linux-x86_64 4f28dccd9bcb2602484c134e3becd5f2f68afb2dba08548f7a257155a66173e4
+upgrade Darwin arm64 macos-arm64 bb5a42dcdc5930fcedcb8c3ac28bee062395cb26b36477111fd434746a80572d
+upgrade Darwin x86_64 macos-x86_64 "$intel"
+
 # Under Rosetta, migrate the verified Intel binary to ARM with or without its receipt.
 translated=1 upgrade Darwin x86_64 macos-arm64 "$intel"
 install -m 755 original existing/bin/stratopass
