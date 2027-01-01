@@ -62,7 +62,7 @@ After a successful remote check, offer to add the [optional instructions under S
 
 ## Requested jobs
 
-Follow the project’s compute policy. On a `busy` account, `waiting=N` counts jobs waiting for the local slot. For job ages, run `stratopass health --account NAME`. Compare recent start delays and runtimes across accounts with `stratopass stats --by-account --since 3600 --json`. Check VM load separately. Run locally only when authorized.
+Follow the project’s compute policy. On a `busy` account, `waiting=N` counts jobs waiting for the local slot. For job ages, run `stratopass health --account NAME`. Compare p50 and p95 start delays, runtimes and slot waits with `stratopass stats --by-account --timings --since 3600`. A dash means no samples. Check VM load separately. Run locally only when authorized.
 
 Add `--wait-slot SEC` to `--account NAME` to wait for a slot. Workers sharing the same local registry and alias take turns in queue order. The wait defaults to zero and is separate from `--timeout`. With a positive limit, `status ID --json` reports the actual wait in `slot_wait_ms`.
 

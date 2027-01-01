@@ -17,6 +17,7 @@ Add --provider instead with v0.3.28 for ten unconfirmed Codex agent jobs
 across four accounts. Both baselines have the exact cutoff in advance.
 External filtering is untimed. Use --accounts with v0.3.29 or v0.3.30
 to compare per-account stats with one grouped query over the same jobs.
+Use --timings with v0.3.32 for per-account percentiles versus listing the underlying jobs.
 """
 
 import argparse
@@ -40,7 +41,7 @@ class HistoryError(Exception):
     """Benchmark checks whose messages are safe to display."""
 
 
-def seed(root, large=False, remote=False, filtered=False, by_provider=False):
+def seed(root, large=False, remote=False, filtered=False, by_provider=False, timings=False):
     jobs = root / "jobs"
     jobs.mkdir(mode=0o700)
     records = []
@@ -65,6 +66,13 @@ def seed(root, large=False, remote=False, filtered=False, by_provider=False):
             if i % 41 == 0:
                 row.update(state="unknown", exit=None)
                 del row["stdout_dropped"], row["stderr_dropped"]
+        if timings:
+            # Most jobs start promptly. A few wait two minutes for a slot.
+            wait = 120000 if i % 11 == 0 else 0
+            start = created + wait + i % 211
+            row.update(wait_slot=300, slot_wait_ms=wait, started_ms=start, finished_ms=start + i * 83 % 53000)
+            if i % 41 == 0:
+                del row["finished_ms"]
         (directory / "meta.json").write_text(json.dumps(row), encoding="utf-8")
         records.append(row)
     return sorted(records, key=lambda row: row["created_ms"], reverse=True)
@@ -169,6 +177,47 @@ def compare_accounts(baseline, candidate):
     return report
 
 
+def measure_cases(cases, env):
+    samples = {name: [] for name, _, _ in cases}
+    for trial in range(SAMPLES + 1):
+        first = trial % len(cases)
+        for name, args, expected in cases[first:] + cases[:first]:
+            result = measure(args, env, expected)
+            if trial:
+                samples[name].append(result)
+    return {name: summarize(runs, True) for name, runs in samples.items()}
+
+
+def compare_timings(baseline, candidate):
+    # The previous CLI exposes these timestamps through list. Exclude the
+    # consumer's work to parse that listing and calculate the percentiles.
+    def ranks(values):
+        ordered = sorted(values)
+        n = len(ordered)
+        return dict(known=n, p50=ordered[(n + 1) // 2 - 1], p95=ordered[(95 * n + 99) // 100 - 1])
+
+    def summary(rows):
+        return dict(jobs=len(rows),
+                    start_delay_ms=ranks(r["started_ms"] - r["created_ms"] for r in rows),
+                    wall_ms=ranks(r["finished_ms"] - r["started_ms"] for r in rows if "finished_ms" in r),
+                    slot_wait_ms=ranks(r["slot_wait_ms"] for r in rows))
+
+    with tempfile.TemporaryDirectory() as tmp:
+        env = {"HOME": tmp, "STRATO_STATE": tmp, "PATH": os.defpath}
+        history = seed(Path(tmp), remote=True, filtered=True, by_provider=True, timings=True)
+        grouped = {}
+        for row in history:
+            grouped.setdefault(row["account"], []).append(row)
+        expected = dict(overall=summary(history), accounts={k: summary(v) for k, v in grouped.items()})
+        report = measure_cases([
+            ("listing", [baseline, "list", "--json"], listing(history)),
+            ("timings", [candidate, "stats", "--by-account", "--timings", "--json"], listing(expected)),
+        ], env)
+    report.update(jobs=JOBS, accounts=len(grouped), samples=SAMPLES,
+                  passed=report["timings"]["output_bytes"] * 100 < report["listing"]["output_bytes"])
+    return report
+
+
 def compare_filter(baseline, candidate, by_provider=False):
     # In the baseline even an agent that knows the exact cutoff has to
     # request every newer record to find the oldest of the ten matches.
@@ -197,13 +246,7 @@ def compare_filter(baseline, candidate, by_provider=False):
             ("filtered", [candidate, *flags, "--json"], listing(selected)),
             ("brief", [candidate, *flags, "--brief"], compact),
         ]
-        samples = {name: [] for name, _, _ in cases}
-        for trial in range(SAMPLES + 1):
-            for name, args, expected in cases[trial:] + cases[:trial]:
-                result = measure(args, env, expected)
-                if trial:
-                    samples[name].append(result)
-    report = {name: summarize(runs, True) for name, runs in samples.items()}
+        report = measure_cases(cases, env)
     factor = 5 if by_provider else 100
     passed = (report["brief"]["output_bytes"] < report["filtered"]["output_bytes"] and
               report["filtered"]["output_bytes"] * factor < report["baseline"]["output_bytes"])
@@ -267,7 +310,7 @@ def compare(baseline, candidate, large=False, remote=False, filtered=False, by_p
 class BenchmarkParser(argparse.ArgumentParser):
     def error(self, message):
         # argparse normally echoes unexpected arguments, including private paths.
-        self.exit(2, "Expected history.py BASELINE CANDIDATE [--large | --remote | --filter | --provider | --accounts]\n")
+        self.exit(2, "Expected history.py BASELINE CANDIDATE [--large | --remote | --filter | --provider | --accounts | --timings]\n")
 
 
 if __name__ == "__main__":
@@ -280,10 +323,13 @@ if __name__ == "__main__":
     modes.add_argument("--filter", action="store_true", help="find recent jobs by account and state")
     modes.add_argument("--provider", action="store_true", help="find jobs from one provider across accounts")
     modes.add_argument("--accounts", action="store_true", help="compare separate and grouped account stats")
+    modes.add_argument("--timings", action="store_true", help="compare timing percentiles with a full listing")
     args = parser.parse_args()
     try:
         paths = [str(path.resolve(strict=True)) for path in (args.baseline, args.candidate)]
-        if args.accounts:
+        if args.timings:
+            report = compare_timings(*paths)
+        elif args.accounts:
             report = compare_accounts(*paths)
         else:
             report = compare(*paths, large=args.large, remote=args.remote,

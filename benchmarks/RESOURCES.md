@@ -67,6 +67,8 @@ Run `python3 -I benchmarks/input_transfer_cost.py V0331 CANDIDATE --output` to m
 
 Run `python3 -I benchmarks/install_download.py scripts/install.sh dist` on Linux with a matching release directory. A local `curl` stand-in serves the verified release. It counts the payload bytes requested on the first install and two reinstalls, one with an archive-only manifest and one with executable digests. These counts exclude the installer script and HTTP headers.
 
+Run `python3 -I benchmarks/history.py V0332 CANDIDATE --timings` on Linux to compare a full listing with the p50 and p95 report for 5,000 jobs on 13 accounts. The benchmark independently sorts the known waits and durations for each account. It omits the time a caller would need to parse the listing and compute the same report.
+
 Run `python3 -I benchmarks/history.py V0330 CANDIDATE --accounts` on Linux to compare 13 individual account queries with a single `stats --by-account --json` report. Both versions read the same history of 5,000 jobs. The script checks all 13 summaries and the combined totals. It measures three runs after warmup.
 
 Run `python3 -I benchmarks/command_limit.py V0329 CANDIDATE --batch` on Linux to compare CPU time spent preparing 16 jobs that use one 720,469-byte input. A held account slot stops each row after encoding. Each version runs the same batch three times with a Python script, three times with stdin and three times with `--file`.
