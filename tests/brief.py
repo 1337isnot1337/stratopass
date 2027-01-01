@@ -1,4 +1,4 @@
-"""Check metadata-only list, status, wait and result output on POSIX."""
+"""Check metadata-only run, list, status, wait and result output on POSIX."""
 import json
 import os
 from pathlib import Path
@@ -51,6 +51,15 @@ with tempfile.TemporaryDirectory() as tmp:
     reject("list", "--brief", "--tail", "1")
     for action in ("run", "submit"):
         reject(action, "--provider", "local", "--dry-run", "--brief", "--", sys.executable)
+
+    local = ["--provider", "local", "--", sys.executable, "-I", "-S", "-c", "pass"]
+    for flags in (["--json", "--brief"], ["--brief", "--json"], ["--brief", "--dry-run"],
+                  ["--brief", "--brief"], ["--cwd", "--brief"]):
+        reject("run", *flags, *local)
+    reject("submit", "--brief", *local)
+    (root / "invalid.json").write_text(json.dumps([local, ["--brief", *local]]))
+    reject("batch", "invalid.json")
+    assert cli("list", "--brief").stdout == listing.stdout
 
     # No logs exist. The saved diagnostic must stay out of the brief output.
     directory = store / "jobs" / "0123456789abcdef"

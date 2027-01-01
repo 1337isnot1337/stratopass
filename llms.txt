@@ -82,6 +82,8 @@ To configure, build and test in one job, use `--script` with a shell script that
 
 Check a batch offline with `stratopass batch FILE --check` (count only). For repeated account names, `stratopass batch FILE --one-per-account` runs each account’s rows in order while other accounts work in parallel.
 
+For noisy commands, use `stratopass run --account NAME --brief -- make test`. It prints the job ID, state and exit code and keeps logs for `stratopass result ID --tail 4096`.
+
 For long jobs, keep the client online. Use `submit` then `stratopass wait ID [ID ...] --brief` once (up to 256 distinct jobs, rows in order). `--brief` with `status`, `wait` or `result` shows state, exit and any dropped byte counts. `wait ID --tail 512` replays tails. `result ID --require-complete` rejects partial logs.
 
 Respect refusals. Never auto-retry. Find lost job IDs with `stratopass list --account NAME --limit 10 --brief`. Omit `--account NAME` for all jobs. Add `--state unknown` for unconfirmed exits. Check `stratopass status ID --json`. `blocked` means no dispatch. For unconfirmed jobs check the original account and session. Use `stratopass collect ID receipt.json` with the local ID and matching final JSON.

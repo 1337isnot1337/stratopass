@@ -102,6 +102,7 @@ constexpr auto usage = R"(StratoPass 0.3.22  |  Run programs on cloud workspaces
   --tail BYTES        per-stream receipt limit, 0..1048576
   --dry-run           check the request offline without creating a job
   --check             validate a batch offline and print only the planned count
+  --brief             for run, print the job ID, state and exit code without logs
   --json              print metadata, use logs ID for raw output
 
   stratopass run -w my-codex --dry-run -- make test
@@ -220,7 +221,7 @@ int number(const std::string &s, int lo, int hi) {
 
 struct Request {
     Job job;
-    bool dry = false, machine = false;
+    bool dry = false, machine = false, compact = false;
 };
 
 // Read once before submit detaches. Probe one extra byte to distinguish
@@ -304,8 +305,8 @@ struct BatchCache {
     }
 };
 
-Request parse(const Args &args, json *preflight = nullptr, Script body = {},
-              BatchCache *cache = nullptr) {
+Request parse(const Args &args, std::string_view action, json *preflight = nullptr,
+              Script body = {}, BatchCache *cache = nullptr) {
     Request r;
     Args files;
     std::map<std::string, std::string> options;
@@ -324,14 +325,20 @@ Request parse(const Args &args, json *preflight = nullptr, Script body = {},
             r.machine = true;
             continue;
         }
+        if (key == "--brief" && action == "run" && !r.compact) {
+            r.compact = true;
+            continue;
+        }
         if (!allowed.contains(key)) throw Error("unknown option or missing -- before program");
         // A missing value must never turn a dry run into a live dispatch.
         if (++it == args.end() || it->empty() || *it == "--" || *it == "--dry-run" ||
-            *it == "--check" || options.contains(key))
+            *it == "--check" || (action == "run" && *it == "--brief") || options.contains(key))
             throw Error("missing or duplicate option value");
         if (key == "--file") files.push_back(*it);
         else options[key] = *it;
     }
+    if (r.compact && (r.dry || r.machine))
+        throw Error("run --brief cannot be combined with --dry-run or --json");
     if (!files.empty() && (options.contains("--stdin") || options.contains("--script") ||
                            options.contains("--python")))
         throw Error("use --file with -- PROGRAM, without --stdin, --script or --python");
@@ -1134,10 +1141,14 @@ int start(Request r, bool submit, json *result = nullptr) {
 #endif
         try {
             int code = 0;
-            if (detached)
+            if (detached) {
                 std::cout << (r.machine ? m.dump() : j.id) << '\n';
-            else
+            } else if (r.compact) {
+                std::cout << brief_summary(m);
+                code = job_exit(m);
+            } else {
                 code = report(j.dir, m, r.machine);
+            }
             if (!std::cout.flush()) throw Error("cannot write job output");
             return code;
         } catch (...) {
@@ -1245,7 +1256,7 @@ int command(const std::string &action, Args args) {
         return command("--version", {});
     }
 #endif
-    if (action == "run" || action == "submit") return start(parse(args), action == "submit");
+    if (action == "run" || action == "submit") return start(parse(args, action), action == "submit");
 #ifdef _WIN32
     if (action == "_worker") return worker(args);
 #endif
@@ -1259,7 +1270,7 @@ int command(const std::string &action, Args args) {
             const bool dry = pass != BatchPass::execute;
             Request req;
             try {
-                req = parse(row, dry ? &registry : nullptr, std::move(body), &cache);
+                req = parse(row, "batch", dry ? &registry : nullptr, std::move(body), &cache);
             } catch (const std::exception &) {
                 if (dry) throw;
                 // Profile changes and removed or disabled aliases can fail

@@ -91,12 +91,14 @@ def ssh_env(root, disconnect=None):
 
 def check(argv, *, host="build", script=None, cwd=None, code=0, disconnect=None, profile=False,
           stdin=None, truncate=False, stdout=b"", stderr=b"", python=False, capture=None,
-          payload=None, storage=None):
+          payload=None, storage=None, brief=False):
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
         store = root / "state"
         env = ssh_env(root, disconnect)
         args = [cli, "run", "--provider", "ssh", "-w", host]
+        if brief:
+            args.append("--brief")
         option = "--python" if python else "--script"
         interpreter = root / "remote" / "python3"
         if storage:
@@ -170,7 +172,13 @@ exec(sys.argv.pop(1))' "$@"
             assert job["stderr_dropped"] == max(0, len(stderr) - capture), job
             stdout = stdout[-capture:] if capture else b""
             stderr = stderr[-capture:] if capture else b""
-        if python and not truncate:
+        if brief:
+            line = f"{job['id']}\t{state}\t{'-' if unknown else code}"
+            if job.get("stdout_dropped") or job.get("stderr_dropped"):
+                line += f"\t{job['stdout_dropped']}\t{job['stderr_dropped']}"
+            assert (result.stdout, result.stderr) == ((line + "\n").encode(), b""), result
+            assert result.returncode == (125 if unknown else code), result
+        elif python and not truncate:
             assert (result.stdout, result.stderr) == (stdout, stderr), result
         [out] = store.rglob("stdout")
         assert out.read_bytes() == stdout, result
@@ -465,6 +473,9 @@ LITERAL
 printf '%s\\0' "$@"
 """, stdout=b"$HOME $(touch injected)\n" + expected)
 check(["/bin/sh", "-c", "exit 17"], code=17)
+check(["/bin/sh", "-c", "printf abcdef; printf xyz >&2; exit 23"], code=23,
+      capture=2, stdout=b"abcdef", stderr=b"xyz", brief=True)
+check(["true"], disconnect=255, stderr=b"connection lost\n", brief=True)
 for code in (254, 255):
     # User bytes resembling the wrapper's status record must survive verbatim.
     check(["/bin/sh", "-c", rf"printf 'x\000stratopass-status=255' >&2; exit {code}"],

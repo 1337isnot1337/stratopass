@@ -133,7 +133,7 @@ with tempfile.TemporaryDirectory(prefix="stratopass smoke ") as tmp:
         seen.add(saved)
 
     for action in (["submit", "--dry-run"], ["run", "--dry-run", "--json"],
-                   ["submit"], ["submit", "--json"], ["run"], ["run", "--json"]):
+                   ["submit"], ["submit", "--json"], ["run"], ["run", "--json"], ["run", "--brief"]):
         reader, writer = os.pipe()
         os.close(reader)
         with os.fdopen(writer, "wb") as sink:
@@ -165,3 +165,13 @@ with tempfile.TemporaryDirectory(prefix="stratopass smoke ") as tmp:
         assert len(set(lookup[:2]) - seen) == 2, err
         assert b"cannot write job output" in closed_stdout("status", *lookup)
         assert invoke("status", *lookup) == (b"done\t0\nfailed\t23\n", b"")
+
+    # Only the delivery format changes. Both binary streams remain available.
+    for code in (0, 23, 125):
+        body = "import sys; assert sys.argv[1:] == ['--brief']; " + child.replace("exit(23)", f"exit({code})")
+        line, err = invoke("run", "--brief", *command[:-1], body, "--brief", code=code)
+        saved, state, value = line.decode("ascii").rstrip("\n").split("\t")
+        assert len(saved) == 16 and state == ("failed" if code else "done") and value == str(code)
+        assert not err and line == f"{saved}\t{state}\t{code}\n".encode(), (line, err)
+        assert line in invoke("list", "--brief")[0].splitlines(keepends=True)
+        assert invoke("result", saved, "--require-complete", code=code) == streams

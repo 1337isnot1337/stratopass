@@ -67,6 +67,12 @@ with tempfile.TemporaryDirectory() as tmp:
         check(shell, "list --state unknown --json --", {"--limit", "--account"}, {"--state", "--brief"})
         check(shell, "health --", {"--account", "--since", "--brief", "--json"})
         check(shell, "health --account lab --", {"--since", "--brief", "--json"}, {"--account"})
+        check(shell, "run --", {"--brief", "--json", "--dry-run"})
+        check(shell, "submit --", {"--json", "--dry-run"}, {"--brief"})
+        check(shell, "run --brief --account edge --", {"--file", "--wait-slot"},
+              {"--brief", "--json", "--dry-run", "--account"})
+        check(shell, "run --json --", {"--dry-run"}, {"--brief"})
+        check(shell, "run --dry-run --", {"--json"}, {"--brief"})
         for action in ("run", "submit"):
             check(shell, action + " --account edge --", {"--file", "--stdin", "--python", "--script", "--wait-slot"})
             check(shell, action + " --python - --wait-slot 1 --", {"--stdin", "--account"},

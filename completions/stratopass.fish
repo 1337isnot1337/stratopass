@@ -78,7 +78,7 @@ function __stratopass_options
     set -l used
     while test (count $words) -ge 2
         switch $words[1]
-            case --json --dry-run
+            case --json --dry-run --brief
                 set -e words[1]
                 continue
             case --provider
@@ -164,8 +164,9 @@ complete -c stratopass -n "$source_file" -l python -rF -a '(__stratopass_options
 complete -c stratopass -n "$run; and __stratopass_options file" -l file -rF -d 'Copy a relative file into a temporary directory'
 complete -c stratopass -n "$run; and __stratopass_options stdin" -l stdin -rF -a '(__stratopass_options pipe)' -d 'Binary input file or - for stdin'
 complete -c stratopass -n "$run" -a -- -d 'Pass the program and arguments'
-complete -c stratopass -n '__stratopass_command run submit stats doctor' -l json -d 'Print JSON'
-complete -c stratopass -n "$run" -l dry-run -d 'Validate without running'
+complete -c stratopass -n '__stratopass_command run submit stats doctor; and not contains -- --brief (commandline -opc)' -l json -d 'Print JSON'
+complete -c stratopass -n "$run; and not contains -- --brief (commandline -opc)" -l dry-run -d 'Validate without running'
+complete -c stratopass -n '__stratopass_command run; and not string match -qr "^--(brief|json|dry-run)\$" -- (commandline -opc)' -l brief -d 'Print job ID, state and exit code without logs'
 
 set -l accounts '__stratopass_command accounts; and test (count (commandline -opc)) -eq 2'
 complete -c stratopass -n "$accounts" -l json -d 'Print accounts as JSON'

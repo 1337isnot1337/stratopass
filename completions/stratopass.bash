@@ -51,7 +51,7 @@ _stratopass() {
     else
         case $cmd in
             run|submit|accounts)
-                local start=2 have_bin=0 have_env=0 have_input=0 have_files=0 piped=0 wait_slot=0 limit=''
+                local start=2 have_bin=0 have_env=0 have_input=0 have_files=0 piped=0 wait_slot=0 limit='' run_format=''
                 if [[ $cmd == accounts ]]; then
                     # Only "accounts add NAME" takes options after the name.
                     [[ ${COMP_WORDS[2]} == add && COMP_CWORD -ge 4 ]] || return 0
@@ -82,7 +82,9 @@ _stratopass() {
                             compopt -o default
                         fi
                         return 0
-                    elif [[ ${COMP_WORDS[i]} != --json && ${COMP_WORDS[i]} != --dry-run ]]; then
+                    elif [[ ${COMP_WORDS[i]} == --json || ${COMP_WORDS[i]} == --dry-run || ${COMP_WORDS[i]} == --brief ]]; then
+                        run_format=${COMP_WORDS[i]}
+                    else
                         pending=${COMP_WORDS[i]}
                     fi
                 done
@@ -117,7 +119,9 @@ _stratopass() {
                             [[ -n $provider ]] || words+=' --provider'
                             (( have_bin )) || words+=' --bin'
                         else
-                            words='--timeout --cwd --json --dry-run --'
+                            words='--timeout --cwd --'
+                            [[ $run_format == --brief ]] || words+=' --json --dry-run'
+                            [[ $cmd == run && -z $run_format ]] && words+=' --brief'
                             (( script || have_input )) || words+=' --file'
                             (( script || have_files )) || words+=' --script --python'
                             (( have_input || have_files )) || words+=' --stdin'
