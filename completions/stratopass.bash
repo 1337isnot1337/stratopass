@@ -51,7 +51,7 @@ _stratopass() {
     else
         case $cmd in
             run|submit|accounts)
-                local start=2 have_bin=0 have_env=0 have_input=0 have_files=0 piped=0 wait_slot=0 limit='' run_format=''
+                local start=2 have_bin=0 have_env=0 have_input=0 have_files=0 have_list=0 piped=0 wait_slot=0 limit='' run_format=''
                 if [[ $cmd == accounts ]]; then
                     # Only "accounts add NAME" takes options after the name.
                     [[ ${COMP_WORDS[2]} == add && COMP_CWORD -ge 4 ]] || return 0
@@ -71,6 +71,7 @@ _stratopass() {
                                 if [[ ${COMP_WORDS[i]} == - ]]; then piped=1; fi
                                 ;;
                             --file) have_files=1 ;;
+                            --files0-from) have_files=1; have_list=1 ;;
                             --wait-slot) wait_slot=1 ;;
                         esac
                         pending=''
@@ -109,7 +110,7 @@ _stratopass() {
                         _stratopass_input "$cur" 1
                         return 0
                         ;;
-                    --script|--python|--stdin)
+                    --script|--python|--stdin|--files0-from)
                         _stratopass_input "$cur" "$piped"
                         return 0
                         ;;
@@ -123,6 +124,7 @@ _stratopass() {
                             [[ $run_format == --brief ]] || words+=' --json --dry-run'
                             [[ $cmd == run && -z $run_format ]] && words+=' --brief'
                             (( script || have_input )) || words+=' --file'
+                            (( script || have_input || have_list )) || words+=' --files0-from'
                             (( script || have_files )) || words+=' --script --python'
                             (( have_input || have_files )) || words+=' --stdin'
                             if (( !workspace && !wait_slot )) && [[ -z $provider || $provider == --account ]]; then

@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <set>
+#include <utility>
 
 namespace sf {
 namespace {
@@ -32,13 +33,13 @@ std::string relative_name(std::string path) {
 
 // Frame the exact snapshots on the existing binary stdin channel. Names,
 // lengths and contents all count toward the transport's input limit.
-Script file_input(const Args &paths, size_t limit, bool validate_only,
-                  const std::function<Script(const std::string &)> &load) {
+FileInput file_input(const Args &paths, const Script &selection, size_t limit, bool validate_only,
+                     const std::function<Script(const std::string &)> &load) {
     std::set<std::string> names;
     // Terminal previews need the actual frame to check the encoded limit.
     // Other previews can validate each header and file without a joined copy.
     auto input = validate_only ? nullptr : std::make_shared<std::string>();
-    for (const auto &path : paths) {
+    auto add = [&](const std::string &path) {
         auto name = relative_name(path);
         if (!names.insert(name).second) throw std::runtime_error("duplicate --file path");
         Script body;
@@ -59,8 +60,20 @@ Script file_input(const Args &paths, size_t limit, bool validate_only,
             throw std::runtime_error("--file inputs exceed 1 MiB including names and framing");
         limit -= size;
         if (input) input->append(header).append(*body);
+    };
+    for (const auto &path : paths) add(path);
+    if (selection) {
+        // Read one path at a time. A large list never becomes a second argv.
+        if (selection->empty() || selection->back() != '\0')
+            throw std::runtime_error("--files0-from requires NUL-terminated paths");
+        for (size_t begin = 0; begin < selection->size();) {
+            const auto end = selection->find('\0', begin);
+            if (end == begin) throw std::runtime_error("empty path in --files0-from");
+            add(selection->substr(begin, end - begin));
+            begin = end + 1;
+        }
     }
-    return input;
+    return {std::move(input), names.size()};
 }
 
 void file_command(Job &job) {

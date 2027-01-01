@@ -88,8 +88,12 @@ inline Capture execute(const Proc &p) { return execute(p, p.input); }
 // The limit applies only to bytes from the file. A prefix can reserve room for a wire header.
 std::string read_file(const fs::path &p, size_t limit, std::string prefix = {});
 std::string read_relative_file(const fs::path &p, size_t limit);
-Script file_input(const Args &paths, size_t limit, bool validate_only,
-                  const std::function<Script(const std::string &)> &load);
+struct FileInput {
+    Script body;
+    size_t count;
+};
+FileInput file_input(const Args &paths, const Script &selection, size_t limit, bool validate_only,
+                     const std::function<Script(const std::string &)> &load);
 void file_command(Job &job);
 void atomic_write(const fs::path &p, const std::string &data);
 std::string shell_quote(const std::string &s); // single shell argument

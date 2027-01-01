@@ -354,9 +354,18 @@ stratopass run --account NAME --file pricing.py --file tests/test_pricing.py -- 
 
 The VM needs Python 3 and any dependencies your command uses. StratoPass creates the directory under the system temp directory or, with `--cwd DIR`, inside `DIR`. It removes the directory when the program exits. A forced stop can leave it behind. You get stdout, stderr and the exit code. Generated files stay on the VM until cleanup.
 
-Use relative paths to regular files. Prefix names starting with `-` with `./`. Absolute paths, `..`, symlinks and duplicate names are rejected. Run scripts through their interpreter because file permissions aren’t copied. Use `--file` with `-- PROGRAM`. It cannot be combined with `--stdin`, `--python` or `--script`.
+To select several tracked files from your working tree, pipe `git ls-files -z` to `--files0-from -`. Run both commands in the same directory. Review the selection before sending it. StratoPass reads the files on disk, including uncommitted edits.
 
-Each job accepts up to 1 MiB including names and framing, subject to the transport limits above. A batch reads up to 4 MiB across distinct `--file` and `--stdin` paths before starting any jobs. Dry runs read the files locally.
+```sh
+git ls-files -z -- 'src/*.py' 'tests/*.py' pyproject.toml |
+  stratopass run --account NAME --files0-from - -- python3 -m pytest
+```
+
+You can also pass `--files0-from FILE`. The list must contain one or more UTF-8 paths, each ending in a NUL byte, and fit in 1 MiB. Batch rows require a named list. You can add individual `--file` paths, and each path must be unique across the whole selection.
+
+Use relative paths to regular files. Prefix names starting with `-` with `./`. Absolute paths, `..`, symlinks and duplicate names are rejected. Run scripts through their interpreter because file permissions aren’t copied. Use `--file` and `--files0-from` with `-- PROGRAM`. Neither option can be combined with `--stdin`, `--python` or `--script`.
+
+Each job accepts up to 1 MiB including names and framing, subject to the transport limits above. A batch reads up to 4 MiB across distinct `--file`, `--files0-from` and `--stdin` paths before starting any jobs. Dry runs read the files locally.
 
 Job metadata records the count in `files`. Providers receive both names and contents. On `codex-agent` they’re part of the prompt. Anything your program prints can appear in job logs.
 

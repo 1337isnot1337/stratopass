@@ -72,7 +72,7 @@ stratopass run --account NAME --python analyze.py --stdin records.csv -- summary
 
 Put options before `--` and script arguments after. Use `--python FILE` (Python 3) or `--script FILE` (shell). `--stdin FILE` sends up to 1 MiB (default EOF). Pipe via `--stdin -`, `--python -` or `--script -` only once per job. Use files for PowerShell binary data or when the shell reads stdin. Dry runs read both inputs. Jobs send both to the provider (`codex-agent` prompt). SSH needs remote Python 3 for `--stdin` or `--capture N` (last N bytes per stream).
 
-Local edits don’t sync automatically. To run in a temporary directory on a VM with Python 3, send only the files you need. Use relative paths and omit `--stdin`, `--script` and `--python`. The provider receives up to 1 MiB including names and framing.
+Local edits don’t sync automatically. To run in a temporary directory on a VM with Python 3, send only the files you need. Use relative paths and omit `--stdin`, `--script` and `--python`. The provider receives up to 1 MiB including names and framing. For several files, review the selection and pipe `git ls-files -z -- PATHS...` to `stratopass run --account NAME --files0-from - -- PROGRAM`. This sends the current file contents, including local edits.
 
 ```sh
 stratopass run --account NAME --file pricing.py --file tests/test_pricing.py -- python3 -m pytest
