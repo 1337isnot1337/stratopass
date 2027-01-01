@@ -35,7 +35,7 @@ if args == ["capture-pane", "-p", "-J", ";", "display-message", "-p", "#{pane_de
     @atexit.register
     def emit():
         if capture.tell():
-            state = "1" if mode == "retained" else "0"
+            state = "1" if mode == "retained" or mode.startswith("reopen-client") else "0"
             sys.__stdout__.write(capture.getvalue() + state + "\n")
 trace = root / "trace"
 calls = [json.loads(line) for line in trace.read_text().splitlines()]
@@ -84,6 +84,9 @@ elif args[:3] == ["capture-pane", "-p", "-J"]:
     if index >= len(screens) and (root / "receipt").exists():
         text = (root / "receipt").read_text()
         if mode.startswith("reopen-") or mode in ("read-present", "read-ambiguous"):
+            if starts == 1 and mode.startswith("reopen-client"):
+                print("remote workspace")
+                sys.exit()
             if starts == 1 or mode == "reopen-twice":
                 if mode == "read-present":
                     socket_path.touch()
@@ -191,6 +194,9 @@ elif args[:3] == ["capture-pane", "-p", "-J"]:
             data = (root / "buffer").read_text()
             screen = screen.replace("$N", str(len(data))).replace("$COMMAND", data)
         print(screen)
+elif args == ["display-message", "-p", "#{pane_dead_signal}"]:
+    assert starts == 1 and mode.startswith("reopen-client")
+    print("9" if mode == "reopen-client" else "9private-terminal-canary")
 elif args == ["display-message", "-p", "#{pane_title}"]:
     title = (root / "title").read_text().strip()
     if mode == "fresh-suffix":
@@ -369,7 +375,9 @@ def check(mode, screens, actions, code=None, workspace=conversation, *, redraw=F
                 # The recovery client is read-only. Even a second disconnect
                 # cannot submit the job again or start a third client.
                 assert (root / "reopened").exists()
-                assert job["terminal_loss"] == "server_missing", job
+                expected_loss = "client_exit" if mode.startswith("reopen-client") else "server_missing"
+                assert job["terminal_loss"] == expected_loss, job
+                assert job.get("terminal_signal") == (9 if mode == "reopen-client" else None), job
                 assert writes == [*actions, calls[0], ["kill-server"], ["kill-server"]], (mode, calls)
                 assert (root / "runs").read_bytes() == b"ran\n"
                 assert b"private-terminal-canary" not in result.stderr + listing.stdout
@@ -516,6 +524,8 @@ for lost in ("read-present", "read-ambiguous", "read-lost", "read-partial",
              "read-error", "read-switched", "read-busy", "read-redraw"):
     check(lost, [remote, bash, collapsed], submit)
 check("reopen-loading", [remote, bash, collapsed], submit, 0)
+check("reopen-client", [remote, bash, collapsed], submit, 0)
+check("reopen-client-invalid", [remote, bash, collapsed], submit, 0)
 check("reopen-late", [remote, bash, collapsed], submit, 0)
 check("reopen-starting", [remote, bash, collapsed], submit, 0)
 check("reopen-stale", [remote, bash, collapsed], submit, 0)

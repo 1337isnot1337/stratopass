@@ -219,7 +219,7 @@ StratoPass retains the last screen in its private tmux session for up to 30 seco
 
 If the idle prompt appears before the reply, StratoPass allows up to two seconds for the conversation to redraw within the same 30-second limit. It stops if the session changes or shows a partial result.
 
-`stratopass status JOB_ID --json` includes `terminal_frame_recovered: true` for a result verified from the last screen, or `terminal_reopened: true` when the recovery terminal started. For a reopened terminal, `terminal_loss` distinguishes a client exit (`client_exit`) from a missing tmux server (`server_missing`). Check the job state for the outcome.
+`stratopass status JOB_ID --json` includes `terminal_frame_recovered: true` for a result verified from the last screen, or `terminal_reopened: true` when the recovery terminal started. For a reopened terminal, `terminal_loss` distinguishes a client exit (`client_exit`) from a missing tmux server (`server_missing`). When tmux reports a signal that stopped the local client, `terminal_signal` records its number. Check `state` and `exit` for the remote outcome.
 
 In `health --json`, `terminal_capture_failed` identifies a lost terminal read, `session_unverified` means the original idle session could not be verified, and `receipt_conflict` means the terminal showed ambiguous results. These jobs remain `unknown`.
 

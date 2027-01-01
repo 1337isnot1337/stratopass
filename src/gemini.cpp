@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <cerrno>
+#include <charconv>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -300,18 +301,38 @@ std::string reply_frame(const Terminal &terminal, bool &closed) {
     return frame;
 }
 
+// Never mistake a local client signal for the remote program's exit status.
+// Older tmux versions may return an empty field or lose the pane entirely.
+json terminal_loss(const Terminal &original, bool has_frame) {
+    if (!has_frame) return {{"terminal_loss", "server_missing"}};
+    json loss = {{"terminal_loss", "client_exit"}};
+    try {
+        auto value = original.call({"display-message", "-p", "#{pane_dead_signal}"});
+        if (value.ends_with('\n')) value.pop_back();
+        unsigned signal = 0;
+        const auto end = value.data() + value.size();
+        const auto [ptr, ec] = std::from_chars(value.data(), end, signal);
+        if (ec == std::errc{} && ptr == end && signal && signal < 128)
+            loss["terminal_signal"] = signal;
+    } catch (const Terminal::CaptureError &) {
+        // A missing diagnostic must not stop read-only recovery.
+    }
+    return loss;
+}
+
 // A lost tmux server can take the last visible frame with it. Open only the
 // original UUID and inspect its visible reply. Never paste, press Enter,
 // expand history or start a new conversation during this recovery.
 std::optional<std::string> reopen_receipt(const Terminal &terminal, const Args &launch,
                                           const Job &job, const Save &save, const std::string &id,
                                           GeminiReceipts &receipts, Clock::time_point deadline,
-                                          const char *loss) {
+                                          json loss) {
     auto until = std::min(deadline, Clock::now() + 30s);
     auto stopped = [&] { return Clock::now() >= until || fs::exists(job.dir / "cancel"); };
     if (stopped() || launcher(job) != terminal.directory()) return std::nullopt;
     terminal.call(launch);
-    save({{"terminal_reopened", true}, {"terminal_loss", loss}});
+    loss["terminal_reopened"] = true;
+    save(loss);
     auto delay = 100ms;
     bool awaiting_redraw = false;
     while (!stopped()) {
@@ -552,7 +573,7 @@ Outcome run_gemini(const Job &job, const Save &save) {
                     break;
                 Terminal resumed(p);
                 auto packet = reopen_receipt(resumed, launch, job, save, id, receipts, until,
-                                             screen ? "client_exit" : "server_missing");
+                                             terminal_loss(terminal, screen.has_value()));
                 if (!packet) break;
                 unconfirmed = "Could not verify or save Gemini receipt";
                 return import_receipt(job, *packet);
