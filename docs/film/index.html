@@ -3,35 +3,66 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>StratoPass • Launch film</title>
-<meta name="description" content="Watch a C++ test run in a Gemini workspace and see how a coding agent gets its result.">
+<title>StratoPass — Run code on the cloud VM in your AI subscription</title>
+<meta name="description" content="Watch a coding agent send a C++ test to the Gemini VM in an AI plan and get the output and exit code back on the laptop.">
 <meta name="color-scheme" content="dark">
+<meta property="og:title" content="StratoPass — Use the cloud compute in your AI subscription">
+<meta property="og:image" content="https://itsdavis.com/stratopass/poster.webp?v=2">
+<meta property="og:url" content="https://itsdavis.com/stratopass/">
 <style>
 *{box-sizing:border-box}body{margin:0;background:#030713;color:#f6f9ff;font-family:system-ui,sans-serif;display:grid;min-height:100svh;place-items:center}
-main{width:min(1120px,94vw,calc(154svh - 90px));margin:28px auto}
+main{width:min(1180px,94vw,calc(156svh - 110px));margin:24px auto}
 header,footer{display:flex;align-items:center;justify-content:space-between;gap:1rem;flex-wrap:wrap}
-h1{font-size:clamp(1.32rem,3vw,2rem);letter-spacing:-.06em;margin:0}a{color:#9cdfff;text-decoration:none}a:hover,a:focus-visible{text-decoration:underline}
-a:focus-visible,video:focus-visible,summary:focus-visible{outline:3px solid #60e1ff;outline-offset:5px}
-video{width:100%;aspect-ratio:16/9;display:block;background:#000;margin:20px 0;border-radius:clamp(8px,2vw,20px);box-shadow:0 18px 65px #225eaf29}
-footer,details{color:#b6c5dc;font-size:.94rem}summary{cursor:pointer}details{margin:1.2rem 0;line-height:1.5;max-width:70ch}
-@media(max-width:600px){main{width:100%}header,footer,details{padding:0 1rem}video{border-radius:0}}
+h1{font-size:clamp(1.32rem,3vw,2rem);letter-spacing:-.055em;margin:0}a{color:#9cdfff;text-decoration:none}a:hover,a:focus-visible{text-decoration:underline}
+:focus-visible{outline:3px solid #60e1ff;outline-offset:5px}video{width:100%;aspect-ratio:16/9;display:block;background:#000;margin:18px 0;border-radius:clamp(8px,2vw,20px);box-shadow:0 18px 65px #225eaf29}
+footer,details{color:#c6d3eb;font-size:.96rem}summary{cursor:pointer;width:fit-content}details{margin:1.1rem 0;line-height:1.55;max-width:70ch}
+code{overflow-wrap:anywhere;color:#def7ff}button{font:inherit;font-weight:600;cursor:pointer;color:#051127;border:0;border-radius:.55rem;padding:.65rem .9rem;background:#98e7ff}
+button:hover{background:#cbf3ff}#prompt{font-size:1rem;user-select:all}footer a{padding:.5rem 0}
+@media(max-width:680px){main{width:100%}header,footer,details,#prompt{padding:0 1rem}video{border-radius:0}footer{gap:.6rem}footer span{width:100%;order:3;font-size:.875rem}}
 </style>
 </head>
 <body>
 <main>
 <header><h1>StratoPass</h1><a href="https://github.com/1337isnot1337/stratopass">View on GitHub ↗</a></header>
-<video controls playsinline preload="metadata" poster="poster.webp" aria-label="StratoPass launch film, 32 seconds">
-<source src="StratoPass.mp4" type="video/mp4">
-<track kind="captions" label="English" srclang="en" src="StratoPass.vtt">
-<a href="StratoPass.mp4">Download the film</a>
+<video controls playsinline preload="metadata" poster="https://itsdavis.com/stratopass/poster.webp?v=2" aria-label="How StratoPass uses cloud compute included in an AI subscription">
+<source src="https://itsdavis.com/stratopass/StratoPass.mp4?v=2" type="video/mp4">
+<track kind="captions" label="English" srclang="en" src="https://itsdavis.com/stratopass/StratoPass.vtt?v=2">
+<a href="https://itsdavis.com/stratopass/StratoPass.mp4?v=2">Download the film</a>
 </video>
-<footer><a href="https://github.com/1337isnot1337/stratopass/blob/main/llms.txt">Set up StratoPass ↗</a><span>32 seconds · 1080p</span><a download href="StratoPass.mp4">Download MP4 ↓</a></footer>
+<footer>
+<button id="copy" type="button" hidden aria-live="polite">Copy setup prompt</button>
+<span>32 seconds · 1440p · 60 fps</span>
+<a download="StratoPass.mp4" href="https://itsdavis.com/stratopass/StratoPass.mp4?v=2">Download MP4 ↓</a>
+</footer>
+<p id="prompt"><code>Set up https://github.com/1337isnot1337/stratopass using llms.txt</code></p>
 <details><summary>Transcript</summary>
-<p>Give your laptop a break. Run your builds in the cloud. StratoPass lets a coding agent use cloud machines included in a supported Codex, Claude or Gemini plan.</p>
-<p>In the demo, the agent runs <code>stratopass run --account gemini --script check.sh</code>. The account named <code>gemini</code> connects to a Gemini workspace that compiles a C++20 program. This experimental integration uses Antigravity and requires WSL on Windows. The wait is shortened. Back in the terminal, stdout reads “4,096 checks passed”. Stderr is empty and the exit code is zero.</p>
-<p>With SSH enabled on a Codex workspace, your agent can run a command directly without an extra model call.</p>
-<p>To get started on Linux, macOS or Windows, ask your coding agent to <a href="https://github.com/1337isnot1337/stratopass/blob/main/llms.txt">set up StratoPass</a>.</p>
+<p>My AI subscription comes with cloud compute. StratoPass lets my coding agent use it to run my own programs.</p>
+<p>Here, my agent sends a test script from my laptop to Gemini. The virtual machine compiles my C++ code and runs 4,096 checks. StratoPass sends the output and exit code back to my agent.</p>
+<p>My plan covers the compute. My laptop stays free.</p>
+<p>To try it, give your coding agent this link and ask it to <a href="https://github.com/1337isnot1337/stratopass">set up StratoPass</a>.</p>
+</details>
+<details><summary>Run the same test</summary>
+<p>After <a href="https://github.com/1337isnot1337/stratopass/blob/main/llms.txt">setup</a>, save <a href="https://github.com/1337isnot1337/stratopass/blob/main/docs/film/check.sh">check.sh</a> and use the name of your configured account. The demo uses a Gemini workspace with a C++20 compiler.</p>
+<p><code>stratopass run --account gemini --script check.sh</code></p>
+<p>The program converts each integer from 0 through 4,095 to hexadecimal and back. The result was <code>4,096 checks passed</code> with exit code 0.</p>
 </details>
 </main>
+<script>
+const button = document.getElementById('copy');
+const promptText = document.getElementById('prompt');
+if (navigator.clipboard && navigator.clipboard.writeText) {
+  button.hidden = false;
+  promptText.hidden = true;
+  button.addEventListener('click', async () => {
+    try {
+      await navigator.clipboard.writeText(promptText.textContent);
+      button.textContent = 'Copied';
+    } catch {
+      promptText.hidden = false;
+      button.hidden = true;
+    }
+  });
+}
+</script>
 </body>
 </html>

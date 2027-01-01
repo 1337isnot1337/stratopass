@@ -13,14 +13,14 @@
 <p align="center">
   <a href="https://itsdavis.com/stratopass/">
     <picture>
-      <source media="(prefers-reduced-motion: reduce)" srcset="https://itsdavis.com/stratopass/poster.webp">
-      <img src="https://itsdavis.com/stratopass/StratoPass.webp" width="900" alt="Watch StratoPass run 4,096 C++ checks in a Gemini workspace and return the result to the terminal.">
+      <source media="(prefers-reduced-motion: reduce)" srcset="https://itsdavis.com/stratopass/poster.webp?v=2">
+      <img src="https://itsdavis.com/stratopass/StratoPass.webp?v=2" width="900" alt="A laptop sends check.sh to the Gemini VM in an AI subscription. The VM runs 4,096 C++ checks and returns exit code 0.">
     </picture>
   </a><br>
-  <a href="https://itsdavis.com/stratopass/">Watch with sound · 0:32</a>
+  <a href="https://itsdavis.com/stratopass/">Watch the demo with sound · 32 seconds</a>
 </p>
 
-StratoPass is a CLI that sends scripts from your laptop to a Codex, Claude or Gemini cloud workspace. The remote machine runs your builds and tests. Your agent gets the output and exit code back, and your laptop stays free.
+StratoPass is a CLI for running your programs in a Codex, Claude Code or Gemini workspace. Your agent sends a script from your laptop and gets the output and exit code back.
 
 ## Set up
 

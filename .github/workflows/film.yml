@@ -25,7 +25,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         working-directory: docs/film
         run: |
-          gh release download v0.3.1 --repo "$GITHUB_REPOSITORY" \
+          gh release download v0.3.8 --repo "$GITHUB_REPOSITORY" \
             --pattern StratoPass.mp4 --pattern StratoPass.webp --pattern poster.webp
           sha256sum --check SHA256SUMS
       - uses: actions/upload-pages-artifact@56afc609e74202658d3ffba0e8f6dda462b719fa
