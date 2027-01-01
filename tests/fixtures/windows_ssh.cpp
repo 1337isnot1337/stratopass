@@ -1,6 +1,7 @@
 // Offline ssh.exe stand-in. Inspect the remote command without executing it.
 #include <algorithm>
 #include <filesystem>
+#include <fstream>
 #include <string>
 #include <string_view>
 #include <windows.h>
@@ -74,6 +75,17 @@ int main(int argc, char **argv) {
         for (auto part : {digest.substr(0, 1), digest.substr(1, 62), digest.substr(63)})
             if (!emit(STD_OUTPUT_HANDLE, part)) return 94;
         return 0;
+    }
+    if (host == "capture.invalid") {
+        // Disconnect after recording the complete upload. Never execute the remote command.
+        std::ofstream record(std::filesystem::path(argv[0]).parent_path() / "capture.bin", std::ios::binary);
+        if (!record || !command.starts_with("exec python3 -I -S -c ")) return 95;
+        record << command << '\0';
+        char bytes[16384];
+        DWORD count = 0;
+        while (::ReadFile(::GetStdHandle(STD_INPUT_HANDLE), bytes, sizeof(bytes), &count, nullptr) && count)
+            record.write(bytes, count);
+        return 255;
     }
     if (host == "script.invalid") {
         if (!command.starts_with("exec '/bin/sh' '-c' ") ||

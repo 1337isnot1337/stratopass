@@ -267,6 +267,8 @@ SSH and local jobs spool full output by default, even when `run` or `submit` inc
 
 StratoPass stores the dropped-byte counts with the exit code in the job record. If you read the old `receipt.json` file in a job directory, switch to `stratopass status JOB_ID --json`. Existing jobs stay intact. You can still pass a saved reply to `stratopass collect`.
 
+With `--capture`, SSH sends scripts, stdin and `--file` data as binary streams. StratoPass compresses each input when that saves space. The VM checks the lengths and rejects extra bytes before starting your program. If the upload breaks, StratoPass reports `unknown` and leaves the exit code empty.
+
 Receipts carry the job ID, exit status, Base64 output and dropped-byte counts. Codex agent and Claude jobs use one SHA-256 digest for all six values, including the exit status and counts. The fields `job`, `exit`, `o`, `od`, `e` and `ed` represent the ID, exit, stdout, bytes dropped from stdout, stderr and bytes dropped from stderr. The digest in `h` is standard padded Base64 of SHA-256 over those ASCII values in that order, separated by LF with no final separator. Numbers use decimal notation. Older receipts with a separate SHA-256 for each retained stream remain valid. Other providers use that original format.
 
 For Gemini jobs with `--tail 8192` or more, the VM can compress each output stream separately before Base64 encoding. A compressed stream uses `stdout_zlib` or `stderr_zlib` in place of its usual field. StratoPass limits decompression to the requested number of bytes, then checks the digest of the original bytes. The terminal output, saved logs and dropped-byte counts stay the same.
