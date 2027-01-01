@@ -48,6 +48,17 @@ with tempfile.TemporaryDirectory(prefix="stratopass slot ") as tmp:
         assert ("busy" in item["message"].lower()) == (account == "edge"), item
         return item
 
+    def until(condition, message):
+        deadline = time.monotonic() + 10
+        while not condition():
+            if time.monotonic() >= deadline:
+                raise AssertionError(message)
+            time.sleep(0.025)
+
+    def registered(count):
+        queue = root / ".slots" / ".wait-edge"
+        until(lambda: len(list(queue.glob("*.wait"))) == count, f"expected {count} waiters")
+
     for action in ("run", "submit"):
         invoke(action, "--provider", "local", "--dry-run", "--wait-slot", "1", "--", "probe", code=125)
     for name, binary in (("edge", ssh), ("missing", root / "absent.exe")):
@@ -56,24 +67,23 @@ with tempfile.TemporaryDirectory(prefix="stratopass slot ") as tmp:
 
     try:
         owner = submit("hold")
-        deadline = time.monotonic() + 10
-        while not calls.exists():
-            if time.monotonic() >= deadline:
-                raise AssertionError("fake SSH did not start")
-            time.sleep(0.025)
+        until(calls.exists, "fake SSH did not start")
         edge = invoke("accounts", "--json")["edge"]
         assert edge["state"] == "busy" and edge["busy"] is True, edge
         immediate = blocked("edge")
         assert immediate.get("wait_slot", 0) == 0, immediate
         assert "slot_wait_ms" not in immediate, immediate
 
-        # Give both detached workers a full foreground timeout to reach the slot.
+        # Wait for registration, since a detached worker may start out of order.
         waiter = submit("cancel", "--wait-slot", "30")
+        registered(1)
         successor = submit("next", "--wait-slot", "30")
+        registered(2)
         start, before = time.monotonic(), os.times()
         expired = blocked("edge", "--wait-slot", "1")
         assert expired["wait_slot"] == 1 and time.monotonic() - start >= 0.9, expired
         assert expired["slot_wait_ms"] >= 900, expired
+        registered(2)
         if os.name == "posix":
             after = os.times()
             cpu = (after.children_user - before.children_user +
@@ -86,6 +96,7 @@ with tempfile.TemporaryDirectory(prefix="stratopass slot ") as tmp:
         assert (result["state"], result["exit"]) == ("cancelled", 130), result
         assert "started_ms" not in result and calls.read_bytes() == b"H", result
         assert result["slot_wait_ms"] > 0, result
+        registered(1)
         pending = invoke("status", successor, "--json")
         assert pending["state"] == "queued" and pending["wait_slot"] == 30, pending
         assert "slot_wait_ms" not in pending, pending
@@ -109,6 +120,27 @@ with tempfile.TemporaryDirectory(prefix="stratopass slot ") as tmp:
         waits = finished["account_slot_wait_ms"]["edge"]
         assert waits["known"] == 4 and waits["unknown"] == 0, waits
         assert waits["total"] == sum(job["slot_wait_ms"] for job in (expired, result, done, free)), waits
+        registered(0)
+
+        # Cancelling a middle waiter must preserve the order of the survivors.
+        owner = submit("hold")
+        until(lambda: calls.read_bytes() == b"HNNH", "second owner did not start")
+        first = submit("next", "--wait-slot", "30")
+        registered(1)
+        middle = submit("cancel", "--wait-slot", "30")
+        registered(2)
+        last = submit("last", "--wait-slot", "30")
+        registered(3)
+        cancel(middle)
+        assert wait(middle, 130)["state"] == "cancelled"
+        registered(2)
+        cancel(owner)
+        wait(owner, 125)
+        assert wait(first, 0)["state"] == "done"
+        assert wait(last, 0)["state"] == "done"
+        assert calls.read_bytes() == b"HNNHNX"
+        registered(0)
+        assert invoke("accounts", "--json")["edge"]["busy"] is False
     finally:
         for job in reversed(active):
             invoke("cancel", job, code=None)
