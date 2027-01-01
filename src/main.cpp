@@ -54,7 +54,7 @@ const std::map<std::string, Provider> providers{{"ssh", {"ssh", "direct", true, 
                                                 {"claude", {"claude", "agent", false, run_claude}},
                                                 {"local", {"", "local", false, run_local}}};
 
-constexpr auto usage = R"(StratoPass 0.3.36  |  Run programs on cloud workspaces in your subscription
+constexpr auto usage = R"(StratoPass 0.3.37  |  Run programs on cloud workspaces in your subscription
 
   stratopass run     [options] -- PROGRAM [ARG ...]
   stratopass submit  [options] -- PROGRAM [ARG ...]
@@ -65,7 +65,7 @@ constexpr auto usage = R"(StratoPass 0.3.36  |  Run programs on cloud workspaces
   stratopass status|wait ID [ID ...] --brief   1 to 256 distinct jobs
   stratopass result ID --brief
   stratopass wait|result|logs ID [--tail BYTES|--json]
-  stratopass result ID --require-complete
+  stratopass wait|result ID --require-complete
   stratopass result ID --save-stdout FILE    save complete stdout to a new file on success
   stratopass collect ID FILE [--json]     use - for standard input
   stratopass push|pull (-w SSH_ALIAS | --account NAME) SOURCE DEST
@@ -108,6 +108,7 @@ constexpr auto usage = R"(StratoPass 0.3.36  |  Run programs on cloud workspaces
   --dry-run           check the request offline without creating a job
   --check             validate a batch offline and print only the planned count
   --brief             for run and batch, print each job ID, state and exit code without logs
+  --require-complete  for run, wait or result, reject incomplete output before printing it
   --json              print metadata, use logs ID for raw output
 
   stratopass run -w my-codex --dry-run -- make test
@@ -226,7 +227,7 @@ int number(const std::string &s, int lo, int hi) {
 
 struct Request {
     Job job;
-    bool dry = false, machine = false, compact = false;
+    bool dry = false, machine = false, compact = false, strict = false;
 };
 
 // Read once before submit detaches. Probe one extra byte to distinguish
@@ -342,14 +343,21 @@ Request parse(const Args &args, std::string_view action, json *preflight = nullp
             r.compact = true;
             continue;
         }
+        if (key == "--require-complete" && action == "run" && !r.strict) {
+            r.strict = true;
+            continue;
+        }
         if (!allowed.contains(key)) throw Error("unknown option or missing -- before program");
         // A missing value must never turn a dry run into a live dispatch.
         if (++it == args.end() || it->empty() || *it == "--" || *it == "--dry-run" ||
-            *it == "--check" || (action == "run" && *it == "--brief") || options.contains(key))
+            *it == "--check" || *it == "--require-complete" || (action == "run" && *it == "--brief") ||
+            options.contains(key))
             throw Error("missing or duplicate option value");
         if (key == "--file") files.push_back(*it);
         else options[key] = *it;
     }
+    if (r.strict && (r.compact || r.dry || r.machine))
+        throw Error("run --require-complete cannot be combined with --brief, --dry-run or --json");
     if (r.compact && (r.dry || r.machine))
         throw Error("run --brief cannot be combined with --dry-run or --json");
     const auto selection = options.find("--files0-from");
@@ -964,6 +972,22 @@ std::string job_message(const json &m) {
     return message;
 }
 
+void check_capture(const json &m) {
+    const auto &provider = m.at("provider").get_ref<const std::string &>();
+    if (!known_provider(provider)) throw Error("invalid or changed job metadata");
+    const bool required = m.value("capture", false) || receipt_provider(provider);
+    const auto dropped = [&](const char *key) {
+        const auto field = m.find(key);
+        if (field == m.end() && !required) return std::uint64_t{0};
+        if (field == m.end() || !field->is_number_unsigned()) throw Error("complete job output unavailable");
+        return field->get<std::uint64_t>();
+    };
+    const auto out = dropped("stdout_dropped"), err = dropped("stderr_dropped");
+    if (out || err)
+        throw Error("complete job output unavailable (dropped " + std::to_string(out) +
+                    " stdout bytes and " + std::to_string(err) + " stderr bytes)");
+}
+
 int report(const fs::path &dir, const json &m, bool machine, const std::string &action = {},
            int tail = -1, bool strict = false, const fs::path &destination = {}) {
     const bool previous = !action.empty();
@@ -976,7 +1000,7 @@ int report(const fs::path &dir, const json &m, bool machine, const std::string &
         throw Error("invalid job metadata");
     }
     if (strict && m.at("state") != "done" && m.at("state") != "failed")
-        throw Error("complete job output unavailable");
+        throw Error("complete job output unavailable (" + m.at("state").get<std::string>() + ")");
     if (machine)
         std::cout << m.dump() << '\n';
     else {
@@ -1003,19 +1027,10 @@ int report(const fs::path &dir, const json &m, bool machine, const std::string &
                 }
                 const auto saved = metadata(dir);
                 if (saved.value("logs_pruned", false)) throw Error("job logs were pruned");
-                if (strict) {
-                    const auto &provider = saved.at("provider").get_ref<const std::string &>();
-                    if (saved != m || !providers.contains(provider))
-                        throw Error("invalid or changed job metadata");
-                    const bool counts = saved.value("capture", false) ||
-                                        (provider != "local" && provider != "ssh" && provider != "codex");
-                    for (const auto *key : {"stdout_dropped", "stderr_dropped"}) {
-                        const auto field = saved.find(key);
-                        if (field == saved.end() ? counts : !field->is_number_unsigned() || *field != 0)
-                            throw Error("complete job output unavailable");
-                    }
-                }
+                if (strict && saved != m) throw Error("invalid or changed job metadata");
             }
+            // A synchronous run still holds its own worker lock here.
+            if (strict) check_capture(m);
             // Snapshot both lengths and pin both files before emitting bytes.
             // A slow consumer should not block pruning of a finished job.
             LogStream out, err;
@@ -1266,7 +1281,7 @@ int start(Request r, bool submit, json *result = nullptr, const CommandPreview *
                 std::cout << brief_summary(m);
                 code = job_exit(m);
             } else {
-                code = report(j.dir, m, r.machine);
+                code = report(j.dir, m, r.machine, {}, -1, r.strict);
             }
             if (!std::cout.flush()) throw Error("cannot write job output");
             return code;
@@ -1352,7 +1367,7 @@ int command(const std::string &action, Args args) {
         return 0;
     }
     if (action == "--version") {
-        std::cout << "stratopass 0.3.36\n";
+        std::cout << "stratopass 0.3.37\n";
         return 0;
     }
     if (action == "completion") {
@@ -1448,7 +1463,8 @@ int command(const std::string &action, Args args) {
         args.resize(1);
     }
     const bool saving = action == "result" && args.size() == 3 && args[1] == "--save-stdout";
-    const bool strict = saving || (action == "result" && args.size() == 2 && args[1] == "--require-complete");
+    const bool strict = saving || ((action == "result" || action == "wait") &&
+                                   args.size() == 2 && args[1] == "--require-complete");
     fs::path destination;
     if (saving) {
         if (machine) throw Error("--save-stdout cannot be combined with --json");

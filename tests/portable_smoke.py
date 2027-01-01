@@ -108,6 +108,17 @@ with tempfile.TemporaryDirectory(prefix="stratopass smoke ") as tmp:
     assert (plan["provider"], plan["state"], plan["exit"]) == ("local", "planned", None), plan
     assert metadata("list", "--json") == []
 
+    strict = "--require-complete"
+    for flags in ([strict, "--json"], ["--brief", strict], [strict, "--dry-run"],
+                  [strict, strict], ["--cwd", strict]):
+        out, err = invoke("run", *flags, *command, code=125)
+        assert not out and err
+    invoke("submit", strict, *command, code=125)
+    invalid = root / "invalid strict.json"
+    invalid.write_text(json.dumps([row, [strict, *command]]))
+    invoke("batch", invalid, "--brief", code=125)
+    assert metadata("list", "--json") == []
+
     actual = invoke("run", *command, code=23)
     assert actual == streams, actual
     [job] = metadata("list", "--json")
@@ -116,6 +127,9 @@ with tempfile.TemporaryDirectory(prefix="stratopass smoke ") as tmp:
         job["id"], "local", "failed", 23), status
     replay = invoke("logs", job["id"])
     assert replay == streams, replay
+    for extra in (["--tail", "1"], ["--json"], ["--brief"], [strict]):
+        out, err = invoke("wait", job["id"], strict, *extra, code=125)
+        assert not out and err
 
     stats = metadata("stats", "--json")
     overall = stats["overall"]
@@ -133,7 +147,8 @@ with tempfile.TemporaryDirectory(prefix="stratopass smoke ") as tmp:
         seen.add(saved)
 
     for action in (["submit", "--dry-run"], ["run", "--dry-run", "--json"],
-                   ["submit"], ["submit", "--json"], ["run"], ["run", "--json"], ["run", "--brief"]):
+                   ["submit"], ["submit", "--json"], ["run"], ["run", "--json"], ["run", "--brief"],
+                   ["run", strict]):
         reader, writer = os.pipe()
         os.close(reader)
         with os.fdopen(writer, "wb") as sink:
@@ -176,7 +191,11 @@ with tempfile.TemporaryDirectory(prefix="stratopass smoke ") as tmp:
         assert len(saved) == 16 and state == ("failed" if code else "done") and value == str(code)
         assert not err and line == f"{saved}\t{state}\t{code}\n".encode(), (line, err)
         assert line in invoke("list", "--brief")[0].splitlines(keepends=True)
-        assert invoke("result", saved, "--require-complete", code=code) == streams
+        assert invoke("result", saved, strict, code=code) == streams
+        assert invoke("wait", saved, strict, code=code) == streams
+        # After the separator the same flag belongs to the program.
+        assert invoke("run", strict, *command[:-1], body.replace("--brief", strict),
+                      strict, code=code) == streams
 
     # A synchronous command must find its running record before doing any work.
     inspect = """
@@ -199,5 +218,6 @@ assert running["started_ms"] >= running["created_ms"] > 0
     assert not err and [line[16:] for line in lines] == [b"\tfailed\t23", b"\tdone\t0", b"\tfailed\t125"]
     ids = [line[:16].decode() for line in lines]
     assert invoke("status", *ids, "--brief") == (b"failed\t23\ndone\t0\nfailed\t125\n", b"")
+    assert not invoke("wait", *ids, strict, code=125)[0]
     for saved, code in ((ids[0], 23), (ids[2], 125)):
         assert invoke("result", saved, "--require-complete", code=code) == streams

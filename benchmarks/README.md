@@ -137,6 +137,18 @@ The [Linux x86-64 check](https://github.com/1337isnot1337/stratopass/actions/run
 
 With `--one-per-account`, the second worker starts on the other account. [The benchmark](https://github.com/1337isnot1337/stratopass/blob/v0.3.18/benchmarks/batch_accounts.py) checks that jobs on each account run in file order and that results come back in the original order. These timings exclude network and provider startup.
 
+### Reading a complete report in one command
+
+The [Linux comparison](https://github.com/1337isnot1337/stratopass/actions/runs/53172268149/job/164661060220) read the same 15,076 bytes from `/bin/cat` on every run. In v0.3.36 the caller used `run --brief` and then `result ID --require-complete`. In v0.3.37 it used `run --require-complete`. Both paths ran the program once and returned identical output.
+
+| Median of 11 runs after warmup | v0.3.36 | v0.3.37 |
+| --- | ---: | ---: |
+| CLI invocations | 2 | 1 |
+| Elapsed time | 5.40 ms | 3.58 ms |
+| CPU time | 4.65 ms | 2.91 ms |
+
+These figures cover the local CLI and program. Cloud startup and network time are excluded. Run `python3 -I benchmarks/strict_run.py V0336 CANDIDATE` on Linux to reproduce the comparison.
+
 ### Cancelling a Gemini wait
 
 The [Linux comparison](https://github.com/1337isnot1337/stratopass/actions/runs/53161676740/job/164625994311) issued `stratopass cancel` about 100 ms into the two-second gap between terminal reads. A local stand-in counted submissions without executing the command. The test measured how quickly the original CLI returned.

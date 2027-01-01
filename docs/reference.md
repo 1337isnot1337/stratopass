@@ -178,9 +178,17 @@ The job must have succeeded with no recorded drops from either stream. StratoPas
 
 Redirect replay to a separate file. If stdout or stderr points to either saved log, even through a hard link, StratoPass refuses replay with status 125. The shell can truncate a log with `>` before StratoPass starts.
 
-`stratopass result JOB_ID --require-complete` requires a job in `done` or `failed`, both saved logs and no recorded drops. It returns 125 if these checks fail, including after pruning. Use it without `--tail` or `--json`.
+If your agent parses a report, use `--require-complete` to keep a partial result out of the parser. For example, to capture up to 64 KiB per stream on an SSH workspace, run
 
-When the check passes, `result` returns the recorded exit code. A timed-out job can pass and return 124 with only the output saved before the timeout. A program can also return 124 itself.
+```sh
+stratopass run --account chatgpt --capture 65536 --require-complete -- python3 report.py
+```
+
+For a submitted job, use `stratopass wait JOB_ID --require-complete`. For a saved job, use `stratopass result JOB_ID --require-complete`. Each checks that the job finished in `done` or `failed`, both logs exist and neither stream lost bytes during capture. If a check fails, the CLI returns 125 without printing either program stream. A drop in stderr also blocks stdout. Check the job ID in the error from `run` with `stratopass status JOB_ID --json`. The recorded exit code stays intact.
+
+With `run`, you can still choose a capture limit with `--capture` on SSH or `--tail` on receipt providers. With `wait` and `result`, `--tail` clips the replay and cannot be combined with `--require-complete`. Use strict output on a single job without `--brief`, `--json` or `--dry-run`.
+
+When the check passes, the CLI returns the program’s exit code. A timeout can still return 124 with all the output captured before the deadline. A program can also return 124 itself.
 
 Starting with v0.3.32, StratoPass saves a SHA-256 checksum when a receipt reports no dropped bytes. `--require-complete` checks both streams before printing either one and returns 125 if the bytes changed. It buffers up to 1 MiB per stream for this check. Older jobs and direct streams without receipts keep the checks above. Anyone who can edit both logs and metadata can replace the checksum.
 

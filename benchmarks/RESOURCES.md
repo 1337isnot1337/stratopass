@@ -107,6 +107,8 @@ With `--framed`, `input_transfer_cost.py` compares captured uploads against v0.3
 
 Run `python3 -I benchmarks/gemini_cancel.py V0335 CANDIDATE` on Linux to compare cancellation before and during submission, during a terminal read and between reads. A local stand-in records Enter without running a command. The timing covers the interval from invoking `cancel` to the original CLI returning during a two-second polling gap. CPU includes the full fixture and its subprocesses. The report uses three runs after warmup and checks the outcome of every request.
 
+Run `python3 -I benchmarks/strict_run.py V0336 CANDIDATE` on Linux to compare `run --brief` followed by `result ID --require-complete` with `run --require-complete`. Both paths run `/bin/cat` once and return the same 15,076 bytes. The script alternates order for 11 measured pairs after warmup. It measures local CLI and program time, excluding setup, cloud startup and network latency.
+
 Run `python3 -I benchmarks/terminal_cost.py V0332 CANDIDATE --cpu-limit` on Linux to compare terminal dimensions under a five-second soft CPU limit. The stand-in executes the command once, then returns short or full binary streams. The benchmark checks the arguments, output, exit code and room for a redraw. Terminal dimensions do not measure CPU time.
 
 Run `python3 -I benchmarks/terminal_cost.py V0326 CANDIDATE --pastes` to measure the number of terminal cells a large Gemini command uses. The stand-in displays a paste length and runs the actual command. The benchmark checks all arguments, both output streams, the exit code and how much space remains for a large reply. It leaves the widest scrollback case unchanged. Cell counts describe terminal dimensions. Measure CPU and memory separately.

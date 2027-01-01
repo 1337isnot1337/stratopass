@@ -83,7 +83,7 @@ _stratopass() {
                             compopt -o default
                         fi
                         return 0
-                    elif [[ ${COMP_WORDS[i]} == --json || ${COMP_WORDS[i]} == --dry-run || ${COMP_WORDS[i]} == --brief ]]; then
+                    elif [[ ${COMP_WORDS[i]} =~ ^--(json|dry-run|brief|require-complete)$ ]]; then
                         run_format=${COMP_WORDS[i]}
                     else
                         pending=${COMP_WORDS[i]}
@@ -121,8 +121,8 @@ _stratopass() {
                             (( have_bin )) || words+=' --bin'
                         else
                             words='--timeout --cwd --'
-                            [[ $run_format == --brief ]] || words+=' --json --dry-run'
-                            [[ $cmd == run && -z $run_format ]] && words+=' --brief'
+                            [[ $run_format == --brief || $run_format == --require-complete ]] || words+=' --json --dry-run'
+                            [[ $cmd == run && -z $run_format ]] && words+=' --brief --require-complete'
                             (( script || have_input )) || words+=' --file'
                             (( script || have_input || have_list )) || words+=' --files0-from'
                             (( script || have_files )) || words+=' --script --python'
@@ -240,7 +240,7 @@ _stratopass() {
                         words='--brief'
                         if (( count == 1 )); then
                             words+=' --json'
-                            [[ $cmd != wait ]] || words+=' --tail'
+                            [[ $cmd != wait ]] || words+=' --tail --require-complete'
                         fi
                         mapfile -t COMPREPLY < <(compgen -W "$words" -- "$cur")
                     fi
