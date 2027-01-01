@@ -103,6 +103,20 @@ void write_file(const fs::path &path, std::string_view data, bool replace) {
 }
 } // namespace
 
+std::string read_relative_file(const fs::path &path, size_t limit) {
+    if (path.has_root_path()) fail("invalid relative file", path, ERROR_INVALID_NAME);
+    fs::path parent;
+    for (const auto &part : path.parent_path()) {
+        if (part == L"..") fail("invalid parent", path, ERROR_INVALID_NAME);
+        parent /= part;
+        const auto attr = ::GetFileAttributesW(parent.c_str());
+        if (attr == INVALID_FILE_ATTRIBUTES || !(attr & FILE_ATTRIBUTE_DIRECTORY) ||
+            (attr & FILE_ATTRIBUTE_REPARSE_POINT))
+            fail("invalid directory", path, ERROR_INVALID_NAME);
+    }
+    return read_file(path, limit);
+}
+
 std::string read_file(const fs::path &path, size_t limit, std::string result) {
     const auto full = checked_path(path);
     File file;

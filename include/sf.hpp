@@ -29,6 +29,7 @@ struct Job {
     Script script_body; // A non-null snapshot can contain an empty script.
     bool python_script = false;
     Script stdin_body;
+    size_t files = 0; // Number of explicit --file frames in stdin_body.
 };
 struct Outcome {
     std::string state;
@@ -79,6 +80,9 @@ Capture execute(const Proc &p, std::string_view stdin_bytes);
 inline Capture execute(const Proc &p) { return execute(p, p.input); }
 // The limit applies only to bytes from the file. A prefix can reserve room for a wire header.
 std::string read_file(const fs::path &p, size_t limit, std::string prefix = {});
+std::string read_relative_file(const fs::path &p, size_t limit);
+Script file_input(const Args &paths, size_t limit, const std::function<Script(const std::string &)> &load);
+void file_command(Job &job);
 void atomic_write(const fs::path &p, const std::string &data);
 std::string shell_quote(const std::string &s); // single shell argument
 std::string shell_join(const Args &args);

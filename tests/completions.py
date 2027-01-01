@@ -63,12 +63,17 @@ with tempfile.TemporaryDirectory() as tmp:
         check(shell, "health --", {"--account", "--since", "--brief", "--json"})
         check(shell, "health --account lab --", {"--since", "--brief", "--json"}, {"--account"})
         for action in ("run", "submit"):
-            check(shell, action + " --account edge --", {"--stdin", "--python", "--script", "--wait-slot"})
+            check(shell, action + " --account edge --", {"--file", "--stdin", "--python", "--script", "--wait-slot"})
             check(shell, action + " --python - --wait-slot 1 --", {"--stdin", "--account"},
                   {"--python", "--script", "--wait-slot", "--provider", "--workspace"})
             check(shell, action + " --stdin sample.bin --script - --provider local --",
                   {"--timeout"}, {"--stdin", "--python", "--script", "--wait-slot"})
             check(shell, action + " --account edge --wait-slot ", (), {"--stdin", "--python", "--wait-slot"})
+            check(shell, action + " --file ", {"sample.bin"}, {"-"})
+            check(shell, action + " --file sample.bin --", {"--file", "--timeout"},
+                  {"--script", "--python", "--stdin"})
+            check(shell, action + " --stdin sample.bin --", {"--script", "--python"}, {"--file"})
+            check(shell, action + " --script sample.bin --", {"--stdin"}, {"--file"})
             check(shell, action + " --stdin ", {"-", "sample.bin"})
             check(shell, action + " --stdin - --python ", {"sample.bin"}, {"-"})
         check(shell, "batch sample.bin --", {"--check", "--json", "--dry-run", "--jobs", "--one-per-account"})

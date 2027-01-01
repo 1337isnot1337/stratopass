@@ -91,6 +91,9 @@ constexpr auto usage = R"(StratoPass 0.3.20  |  Run programs on cloud workspaces
   --profile NAME      load a remote profile from stratopass/config.json
   --script FILE       send a shell script (- reads stdin), args follow --
   --python FILE       send a Python 3 script (- reads stdin), args follow --
+  --file PATH         copy a relative file into a temporary directory (repeatable)
+                      use with -- PROGRAM and Python 3 on the execution host
+                      1 MiB total including names and framing
   --stdin FILE        up to 1 MiB of binary input (- reads stdin)
                       batch requires files, 4 MiB total across distinct paths
                       input goes to the provider (in the prompt on codex-agent)
@@ -253,7 +256,11 @@ std::string read_stdin_body(const std::string &path, size_t limit = stdin_limit)
 struct BatchCache {
     // Weak ownership avoids retaining scripts that exceeded the snapshot cache.
     std::set<std::weak_ptr<const std::string>, std::owner_less<>> validated;
-    std::map<std::string, Script> inputs;
+    struct Input {
+        Script bytes;
+        bool relative;
+    };
+    std::map<std::string, Input> inputs;
     std::map<std::string, Job> profiles;
     size_t remaining = 4 * stdin_limit;
 
@@ -274,24 +281,38 @@ struct BatchCache {
 
     // Only serial preflight reads files. Workers share those exact bytes even
     // if another job rewrites a file. Never spill binary input to batch storage.
-    Script input(const std::string &path, bool preflight) {
+    Script input(const std::string &path, bool preflight, bool relative = false) {
         if (path == "-") throw Error("batch requires a file for --stdin (use ./- for a file named -)");
-        if (!preflight) return inputs.at(path);
-        if (auto it = inputs.find(path); it != inputs.end()) return it->second;
-        auto bytes = read_stdin_body(path, std::min(remaining, stdin_limit));
+        if (!preflight) return inputs.at(path).bytes;
+        if (auto it = inputs.find(path); it != inputs.end()) {
+            auto &saved = it->second;
+            // An earlier --stdin may have read through a symlinked directory.
+            if (relative && !saved.relative) {
+                if (read_relative_file(path, saved.bytes->size()) != *saved.bytes)
+                    throw Error("input changed during batch preflight");
+                saved.relative = true;
+            }
+            return saved.bytes;
+        }
+        const auto limit = std::min(remaining, stdin_limit);
+        auto bytes = relative ? read_relative_file(path, limit) : read_stdin_body(path, limit);
         remaining -= bytes.size();
         if (bytes.capacity() > bytes.size() + 64) bytes.shrink_to_fit();
-        return inputs.emplace(path, std::make_shared<const std::string>(std::move(bytes))).first->second;
+        auto body = std::make_shared<const std::string>(std::move(bytes));
+        inputs.emplace(path, Input{body, relative});
+        return body;
     }
 };
 
 Request parse(const Args &args, json *preflight = nullptr, Script body = {},
               BatchCache *cache = nullptr) {
     Request r;
+    Args files;
     std::map<std::string, std::string> options;
     static const std::set<std::string> allowed{
         "--account",  "--env",       "--capture", "--profile", "--provider", "--workspace",
-        "--timeout",  "--tail",      "--script",  "--python",  "--cwd",      "--stdin", "--wait-slot"};
+        "--timeout",  "--tail",      "--script",  "--python",  "--cwd",      "--stdin",
+        "--wait-slot", "--file"};
     auto it = args.begin();
     for (; it != args.end() && *it != "--"; ++it) {
         auto key = *it == "-w" ? "--workspace" : *it;
@@ -308,8 +329,12 @@ Request parse(const Args &args, json *preflight = nullptr, Script body = {},
         if (++it == args.end() || it->empty() || *it == "--" || *it == "--dry-run" ||
             *it == "--check" || options.contains(key))
             throw Error("missing or duplicate option value");
-        options[key] = *it;
+        if (key == "--file") files.push_back(*it);
+        else options[key] = *it;
     }
+    if (!files.empty() && (options.contains("--stdin") || options.contains("--script") ||
+                           options.contains("--python")))
+        throw Error("use --file with -- PROGRAM, without --stdin, --script or --python");
     if (options.contains("--python") && options.contains("--script"))
         throw Error("choose --python or --script");
     auto &j = r.job;
@@ -390,7 +415,13 @@ Request parse(const Args &args, json *preflight = nullptr, Script body = {},
     }
     if (j.script.empty() && (j.argv.empty() || j.argv.front().empty()))
         throw Error("expected -- PROGRAM [ARG ...], --script FILE or --python FILE");
-    if (input != options.end()) {
+    if (!files.empty()) {
+        j.files = files.size();
+        j.stdin_body = file_input(files, stdin_limit, [&](const std::string &path) -> Script {
+            if (cache) return cache->input(path, preflight != nullptr, true);
+            return std::make_shared<const std::string>(read_relative_file(path, stdin_limit));
+        });
+    } else if (input != options.end()) {
         const auto &path = input->second;
         if (cache)
             j.stdin_body = cache->input(path, preflight != nullptr);
@@ -945,6 +976,7 @@ int worker(const Args &args) {
         if (!fs::remove(j.dir / "request")) throw Error("request unavailable");
         j.provider = m.at("provider");
         j.capture = m.value("capture", false);
+        j.files = m.value("files", size_t{0});
         const auto &size = request.at("stdin_bytes");
         const auto &digest = request.at("stdin_sha256");
         if (!size.is_null() || !digest.is_null()) {
@@ -984,6 +1016,7 @@ int start(Request r, bool submit, json *result = nullptr) {
     if (j.wait_slot) m["wait_slot"] = j.wait_slot;
     if (j.capture) m["capture"] = true;
     if (j.python_script) m["python_script"] = true;
+    if (j.files) m["files"] = j.files;
     if (r.dry) {
         if (result)
             *result = std::move(m);
@@ -996,6 +1029,7 @@ int start(Request r, bool submit, json *result = nullptr) {
         }
         return 0;
     }
+    if (j.files) file_command(j);
     // Persist named SSH targets for reconciliation, never a free-form string.
     constexpr auto alias_chars = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_.-";
     if ((j.provider != "codex" && j.provider != "ssh") ||

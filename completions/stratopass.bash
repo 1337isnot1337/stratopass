@@ -51,7 +51,7 @@ _stratopass() {
     else
         case $cmd in
             run|submit|accounts)
-                local start=2 have_bin=0 have_env=0 have_input=0 piped=0 wait_slot=0 limit=''
+                local start=2 have_bin=0 have_env=0 have_input=0 have_files=0 piped=0 wait_slot=0 limit=''
                 if [[ $cmd == accounts ]]; then
                     # Only "accounts add NAME" takes options after the name.
                     [[ ${COMP_WORDS[2]} == add && COMP_CWORD -ge 4 ]] || return 0
@@ -70,6 +70,7 @@ _stratopass() {
                                 if [[ $pending == --stdin ]]; then have_input=1; else script=1; fi
                                 if [[ ${COMP_WORDS[i]} == - ]]; then piped=1; fi
                                 ;;
+                            --file) have_files=1 ;;
                             --wait-slot) wait_slot=1 ;;
                         esac
                         pending=''
@@ -102,6 +103,10 @@ _stratopass() {
                     -w|--workspace|--profile|--account|--env|--timeout|--wait-slot|--tail|--capture) return 0 ;;
                     --cwd) compopt -o dirnames; return 0 ;;
                     --bin) compopt -o default; return 0 ;;
+                    --file)
+                        _stratopass_input "$cur" 1
+                        return 0
+                        ;;
                     --script|--python|--stdin)
                         _stratopass_input "$cur" "$piped"
                         return 0
@@ -113,8 +118,9 @@ _stratopass() {
                             (( have_bin )) || words+=' --bin'
                         else
                             words='--timeout --cwd --json --dry-run --'
-                            (( script )) || words+=' --script --python'
-                            (( have_input )) || words+=' --stdin'
+                            (( script || have_input )) || words+=' --file'
+                            (( script || have_files )) || words+=' --script --python'
+                            (( have_input || have_files )) || words+=' --stdin'
                             if (( !workspace && !wait_slot )) && [[ -z $provider || $provider == --account ]]; then
                                 words+=' --wait-slot'
                             fi

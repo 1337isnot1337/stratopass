@@ -313,19 +313,28 @@ Direct SSH scripts also need `/bin/sh` and `/bin/cat` on the host. An incomplete
 
 Both script options accept up to 1 MiB before transport-specific limits. Dock accepts up to 96 KiB and needs an encoded request under 112 KiB. Gemini and Raft need a shell command under 128 KiB after encoding. The encoded limits include input data.
 
+### Run a command with local files
+
+Use `--file PATH` once per file. StratoPass copies just those files into a fresh directory, preserving their relative paths. The command runs there with empty stdin. For example, send a Python module and its tests without pushing a commit.
+
+```sh
+stratopass run --account NAME --file pricing.py --file tests/test_pricing.py -- python3 -m pytest
+```
+
+The VM needs Python 3 and any dependencies your command uses. StratoPass creates the directory under the system temp directory or, with `--cwd DIR`, inside `DIR`. It removes the directory when the program exits. A forced stop can leave it behind. You get stdout, stderr and the exit code. Generated files stay on the VM until cleanup.
+
+Use relative paths to regular files. Prefix names starting with `-` with `./`. Absolute paths, `..`, symlinks and duplicate names are rejected. Run scripts through their interpreter because file permissions aren’t copied. Use `--file` with `-- PROGRAM`. It cannot be combined with `--stdin`, `--python` or `--script`.
+
+Each job accepts up to 1 MiB including names and framing, subject to the transport limits above. A batch reads up to 4 MiB across distinct `--file` and `--stdin` paths before starting any jobs. Dry runs read the files locally.
+
+Job metadata records the count in `files`. Providers receive both names and contents. On `codex-agent` they’re part of the prompt. Anything your program prints can appear in job logs.
+
 ### Compile and run a single file
 
-Send a self-contained source file from Bash. The remote workspace needs Python 3, a C++ compiler and permission to create and run a temporary executable. The compiler reads the source from stdin. A build failure returns the compiler’s exit code. Otherwise the program receives the arguments after `--` and sets the exit code.
+With a C++ compiler on the VM, build and run in one job. Here `--cwd .` keeps the temporary executable in the workspace. If compilation fails, the command returns the compiler’s exit code. Otherwise the program gets one argument, `two words`.
 
-```bash
-stratopass run --account NAME --stdin main.cpp --python - -- 'two words' <<'PY'
-import subprocess as sp, sys, tempfile
-with tempfile.TemporaryDirectory(dir=".") as d:
-    rc = sp.call(["c++", "-std=c++17", "-x", "c++", "-", "-o", "app"], cwd=d)
-    if rc == 0:
-        rc = sp.call(["./app", *sys.argv[1:]], cwd=d, stdin=sp.DEVNULL)
-sys.exit(rc if rc >= 0 else 128 - rc)
-PY
+```sh
+stratopass run --account NAME --file main.cpp --cwd . -- sh -c 'c++ -std=c++17 main.cpp -o app && exec ./app "$@"' app 'two words'
 ```
 
 ### SSH file transfers
