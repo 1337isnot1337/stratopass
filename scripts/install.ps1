@@ -14,11 +14,11 @@ $arch = switch ([Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToS
     default { throw 'Windows x64 or ARM64 is required' }
 }
 
-$version = '0.3.17'
+$version = '0.3.18'
 $archive = "stratopass-windows-$arch.zip"
 # SHA-256 of bin/stratopass.exe in the official v0.2.0 Windows x64 zip.
 $previous = '820ac9f4f64f79d5c2a0dffbb6c3072f50703eaa49ac9c5e954ce3be6739fd6a'
-# Native executable hashes from v0.3.0, v0.3.1, and v0.3.3 through v0.3.12 plus v0.3.14 through v0.3.16 in release order.
+# Native executable hashes from v0.3.0, v0.3.1, and v0.3.3 through v0.3.12 plus v0.3.14 through v0.3.17 in release order.
 $native = @{
     'x86_64' = @(
         '8a28fc058e34fcbcc426a8e76727d420e1768272012bffa0343a92a2042dc77c',
@@ -35,7 +35,8 @@ $native = @{
         'c6ecd94441a3f457e0bfa8f06c810ae45ffae3383267d59df031128b0a15b65e',
         'c3cd0e4a3afdcea5f794f6f95617a2027c5f478753a34980e66313db3678b2fb',
         '74294f340f96a69bbf041f63cad7265b6e723b38c73b5ff3bc247415ce9217b6',
-        'b1e949c2f21af4e886f325424a26c72dadd6623e85f9b009eba7f026e974987f'
+        'b1e949c2f21af4e886f325424a26c72dadd6623e85f9b009eba7f026e974987f',
+        'f7c2aadfbb3684782f4e7aef0ae6bc461a25b8e37a3a57383a22b687bf21c6d5'
     )
     'arm64' = @(
         '26d8b399df6c4da6f1fe7ed1910df1f2ede596bd653b5e6695de01917596c9d0',
@@ -52,7 +53,8 @@ $native = @{
         '10a956c8f21716837739e52007a1c6f2c277c6e39df6ec4e8555ef7fa399e805',
         '656ccc98c20a567a8e8248df90de973433483b89b405274f8754963dc9c210e1',
         '933700905d6f74f2622e3826093f7e134640497bd1919ddc6d4402b232fb942c',
-        'bd230f70b5fc59b0001a561b8b21fdd8fc8ad7ce234fe19203a28064d6ba7804'
+        'bd230f70b5fc59b0001a561b8b21fdd8fc8ad7ce234fe19203a28064d6ba7804',
+        '1d9473ea4394019e803b30a3ab5c7c82d48adefbf2d776d399c3a6e3716309a3'
     )
 }
 $base = "https://github.com/1337isnot1337/stratopass/releases/download/v$version"

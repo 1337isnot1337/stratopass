@@ -59,7 +59,8 @@ def replay(binary, separate):
         intervals = {name: tuple(map(int, (root / name).read_text().split())) for name in ROWS}
         for account in ("a", "b"):
             order = sorted((n for n in ROWS if n[0] == account), key=intervals.get)
-            assert all(intervals[l][1] <= intervals[r][0] for l, r in zip(order, order[1:]))
+            assert all(intervals[left][1] <= intervals[right][0]
+                       for left, right in zip(order, order[1:]))
             if separate:
                 assert order == sorted(order)
         overlap = sum(max(0, min(a[1], b[1]) - max(a[0], b[0]))
