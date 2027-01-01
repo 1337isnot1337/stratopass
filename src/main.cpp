@@ -67,16 +67,17 @@ constexpr auto usage = R"(StratoPass 0.3.28  |  Run programs on cloud workspaces
   stratopass result ID --require-complete
   stratopass collect ID FILE [--json]     use - for standard input
   stratopass push|pull (-w SSH_ALIAS | --account NAME) SOURCE DEST
-  stratopass doctor|stats [--json]
+  stratopass doctor [--json]
+  stratopass stats [--since SECONDS] [--provider NAME] [--account NAME] [--json]
   stratopass completion bash|fish        print the shell completion script
-  stratopass list [--account NAME] [--state STATE] [--limit N] [--brief|--json]
+  stratopass list [--provider NAME] [--account NAME] [--state STATE] [--limit N] [--brief|--json]
   stratopass accounts [--brief|--ready|--json]
   stratopass accounts add NAME --provider NAME [-w WORKSPACE] [--bin PATH]
                         [--env ID] [--launcher-dir DIR]
   stratopass accounts enable|disable|remove NAME
   stratopass accounts quota ABSOLUTE_PATH [--pin] [--lock-dir DIR]
   stratopass accounts quota off
-  stratopass health [--since SECONDS] [--account NAME] [--brief|--json]
+  stratopass health [--since SECONDS] [--provider NAME] [--account NAME] [--brief|--json]
   stratopass prune --older-than SECONDS [--apply] [--json]
 
   --provider NAME     codex (default), ssh, dock, raft, gemini, colab, colab-ssh
@@ -264,7 +265,7 @@ struct BatchCache {
     std::map<std::string, Input> inputs;
     std::map<std::string, Job> profiles;
     size_t remaining = 4 * stdin_limit;
-    TerminalPreview terminal;
+    CommandPreview commands;
 
     // Resolve each named profile once during serial planning. Workers must not
     // switch targets if an earlier row rewrites the profile before dispatch.
@@ -305,10 +306,6 @@ struct BatchCache {
         return body;
     }
 };
-
-bool uses_terminal(const Job &job) {
-    return job.provider == "gemini" || job.provider == "raft";
-}
 
 Request parse(const Args &args, std::string_view action, json *preflight = nullptr,
               Script body = {}, BatchCache *cache = nullptr) {
@@ -428,13 +425,14 @@ Request parse(const Args &args, std::string_view action, json *preflight = nullp
     if (j.script.empty() && (j.argv.empty() || j.argv.front().empty()))
         throw Error("expected -- PROGRAM [ARG ...], --script FILE or --python FILE");
     const bool preview = r.dry || preflight;
+    const auto limit = command_limit(j.provider);
     if (!files.empty()) {
         j.files = files.size();
         const auto load = [&](const std::string &path) -> Script {
             if (cache) return cache->input(path, preflight != nullptr, true);
             return std::make_shared<const std::string>(read_relative_file(path, stdin_limit));
         };
-        j.stdin_body = file_input(files, stdin_limit, preview && !uses_terminal(j), load);
+        j.stdin_body = file_input(files, stdin_limit, preview && !limit.bytes, load);
     } else if (input != options.end()) {
         const auto &path = input->second;
         if (cache)
@@ -442,14 +440,14 @@ Request parse(const Args &args, std::string_view action, json *preflight = nullp
         else
             j.stdin_body = std::make_shared<const std::string>(read_stdin_body(path));
     }
-    if (preview && uses_terminal(j)) {
+    if (preview && limit.bytes) {
         // The wrapper contains the job ID as a fixed-width hex literal. Measure
         // the real encoding without allocating an ID or changing the user's argv.
         Job probe = j;
         probe.id.assign(16, '0');
         if (probe.files) file_command(probe);
-        j.terminal_command = remote_command(probe, cache ? &cache->terminal : nullptr);
-        if (j.terminal_command.size() >= terminal_command_limit) throw Error(terminal_size_error);
+        j.prepared_command = remote_command(probe, cache ? &cache->commands : nullptr);
+        if (j.prepared_command.size() >= limit.bytes) throw Error(limit.message);
     }
     return r;
 }
@@ -653,11 +651,6 @@ void scan_matching(const JobFilter &include, const JobVisitor &visit) {
     }
 }
 
-template<HistoryView view>
-void scan_history(const JobVisitor &visit) {
-    scan_matching<view>({}, visit);
-}
-
 void scan_locked(const LockedJobVisitor &visit) {
     std::string input;
     for (const auto &item : fs::directory_iterator(job_root())) {
@@ -759,7 +752,7 @@ std::string brief_summary(const json &m) {
 }
 
 int list_jobs(const Args &args) {
-    std::string_view account, state;
+    std::string_view account, provider, state;
     bool machine = false, compact = false;
     int limit = 0;
     for (size_t i = 0; i < args.size(); ++i) {
@@ -771,6 +764,9 @@ int list_jobs(const Args &args) {
         } else if (key == "--account" && account.empty() && i + 1 < args.size()) {
             check_account_name(args[++i]);
             account = args[i];
+        } else if (key == "--provider" && provider.empty() && i + 1 < args.size()) {
+            provider = args[++i];
+            if (!known_provider(provider)) throw Error("unknown provider");
         } else if (key == "--state" && state.empty() && i + 1 < args.size()) {
             state = args[++i];
             if (!active_state(state) && state != "done" && state != "failed" && state != "unknown" &&
@@ -779,25 +775,22 @@ int list_jobs(const Args &args) {
         } else if (key == "--limit" && !limit && i + 1 < args.size()) {
             limit = number(args[++i], 1, 100000);
         } else {
-            throw Error("expected list [--account NAME] [--state STATE] [--limit N] [--brief|--json]");
+            throw Error("expected list [--provider NAME] [--account NAME] [--state STATE] "
+                        "[--limit N] [--brief|--json]");
         }
     }
 
-    // A recorded account is fixed. Reject other accounts before any recovery
-    // or cleanup. An abandoned worker can change state during inspection, so
-    // apply the state filter afterwards and the count limit last.
+    // Match the recorded provider and account before any recovery or cleanup.
+    // An abandoned worker can change state during inspection, so apply the
+    // state filter afterwards and the count limit last.
     const auto selected = [&](const json &m) {
         const auto *value = m.at("state").get_ptr<const std::string *>();
         return value && *value == state;
     };
     JobFilter include;
-    if (!account.empty() || !state.empty()) {
+    if (!provider.empty() || !account.empty() || !state.empty()) {
         include = [&](const json &m) {
-            if (!account.empty()) {
-                auto it = m.find("account");
-                if (it == m.end() || !it->is_string() || it->get_ref<const std::string &>() != account)
-                    return false;
-            }
+            if (!matches_target(m, account, provider)) return false;
             return state.empty() || selected(m) || active(m);
         };
     }
@@ -953,8 +946,9 @@ void work(Job &j, json &m) {
     const auto cancel = j.dir / "cancel";
     try {
         // A blocked command should never queue for an account or query its quota.
-        if (uses_terminal(j) && !fs::exists(cancel)) j.terminal_command = remote_command(j);
-        const bool oversized = j.terminal_command.size() >= terminal_command_limit;
+        const auto limit = command_limit(j.provider);
+        if (limit.bytes && !fs::exists(cancel)) j.prepared_command = remote_command(j);
+        const bool oversized = limit.bytes && j.prepared_command.size() >= limit.bytes;
         if (!oversized && !j.account.empty() && !fs::exists(cancel)) {
             std::uint64_t waited = 0;
             try {
@@ -969,9 +963,9 @@ void work(Job &j, json &m) {
         if (fs::exists(cancel))
             o = {"cancelled", 130, {}};
         else if (oversized) {
-            m["command_bytes"] = j.terminal_command.size();
+            m["command_bytes"] = j.prepared_command.size();
             if (j.wait_slot) m["slot_wait_ms"] = 0;
-            o = {"blocked", {}, terminal_size_error};
+            o = {"blocked", {}, limit.message};
         } else if (busy)
             o = {"blocked", {}, "account slot busy"};
         else if (!j.account.empty() && !slot)
@@ -1106,7 +1100,7 @@ int start(Request r, bool submit, json *result = nullptr) {
     if (j.python_script) m["python_script"] = true;
     if (j.files) m["files"] = j.files;
     if (r.dry) {
-        if (!j.terminal_command.empty()) m["command_bytes"] = j.terminal_command.size();
+        if (!j.prepared_command.empty()) m["command_bytes"] = j.prepared_command.size();
         if (result)
             *result = std::move(m);
         else {
@@ -1308,13 +1302,13 @@ int command(const std::string &action, Args args) {
     }
     if (action == "push" || action == "pull") return transfer(action, args);
     if (action == "accounts") return accounts(args);
+    if (action == "stats") return stats(scan_matching<HistoryView::full>, args);
     if (action == "health") return health(scan_matching<HistoryView::health>, args);
     if (action == "list") return list_jobs(args);
     bool machine = std::erase(args, "--json") > 0;
     if (action == "prune") return prune(args, scan_locked, machine);
-    if (action == "doctor" || action == "stats") {
+    if (action == "doctor") {
         if (!args.empty()) throw Error("unexpected arguments");
-        if (action == "stats") return stats(scan_history<HistoryView::full>, machine);
         doctor(machine);
         return 0;
     }

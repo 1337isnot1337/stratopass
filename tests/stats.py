@@ -5,6 +5,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import time
 
 binary = Path(sys.argv[1]).resolve()
 
@@ -100,3 +101,53 @@ with tempfile.TemporaryDirectory() as tmp:
     rows = {row.split()[0]: row.split()[1:] for row in cli("stats").splitlines()}
     assert "input_tokens=overflow" in rows["large"], rows
     assert {"input_tokens=overflow+?", f"output_tokens={maximum}+?"} <= set(rows["overall"]), rows
+
+    # With no time window, even records missing creation times still count.
+    assert json.loads(cli("stats", "--json", "--provider", "local"))["overall"] == local
+    assert json.loads(cli("stats", "--since", "3600", "--json")) == empty
+    for args in (("--since",), ("--since", "0"), ("--since", "-2"), ("--since", "5s"),
+                 ("--since", "4294967296"), ("--since", "1", "--since", "2"),
+                 ("--account",), ("--account", "../x"), ("--account", "a", "--account", "b"),
+                 ("--provider",), ("--provider", "bad"), ("--provider", "ssh", "--provider", "local"),
+                 ("--json", "--json"), ("--brief",), ("extra",)):
+        assert not cli("stats", *args, expected=125), args
+
+    now = time.time_ns() // 1_000_000
+
+    def record(provider, account, age, delay=100, wall=400):
+        row = json.loads(cli("run", "--json", "--provider", "local", "--", sys.executable,
+                             "-I", "-c", "pass"))
+        directory = store / "jobs" / row["id"]
+        stamp = now - age
+        row.update(account=account, provider=provider, created_ms=stamp, started_ms=stamp + delay,
+                   finished_ms=stamp + delay + wall)
+        (directory / "meta.json").write_text(json.dumps(row))
+        return directory
+
+    record("codex-agent", "lab", 10000)
+    record("codex-agent", "lab", 20000, 200, 600)
+    record("codex", "lab", 30000)
+    record("codex-agent", "elsewhere", 30000)
+    record("codex-agent", "lab", 7200000)
+    record("codex-agent", "lab", -3600000)
+    flags = ("--account", "lab", "--provider", "codex-agent", "--since", "3600")
+    selected = json.loads(cli("stats", *flags, "--json"))
+    recent = selected["overall"]
+    assert selected["providers"] == {"codex-agent": recent} and recent["jobs"] == 2
+    assert recent["start_delay_ms"] == {"known": 2, "unknown": 0, "total": 300, "mean": 150}
+    assert recent["wall_ms"] == {"known": 2, "unknown": 0, "total": 1000, "mean": 500}
+    assert json.loads(cli("stats", *flags[:-2], "--json"))["overall"]["jobs"] == 4
+    assert json.loads(cli("stats", *flags[2:], "--json"))["overall"]["jobs"] == 3
+    assert json.loads(cli("stats", "--since", "3600", "--account", "lab", "--json"))["overall"]["jobs"] == 3
+    lines = cli("stats", *flags).splitlines()
+    assert len(lines) == 2 and lines[0].startswith("codex-agent jobs=2 ") and lines[1].startswith("overall jobs=2 ")
+
+    # An expired or unrelated abandoned job must not be recovered during a filtered scan.
+    for provider, account, age in (("ssh", "lab", 15000), ("codex-agent", "lab", 7200000),
+                                   ("codex-agent", "elsewhere", 10000)):
+        path = record(provider, account, age) / "meta.json"
+        row = json.loads(path.read_text())
+        row.update(state="running", exit=None)
+        path.write_text(json.dumps(row))
+        assert json.loads(cli("stats", *flags, "--json")) == selected
+        assert json.loads(path.read_text()) == row

@@ -1,7 +1,10 @@
 """Offline Dock integration. Pass the path to the compiled CLI as argv[1]."""
+import fcntl
+from hashlib import sha256, shake_256
 import json
 import random
 from pathlib import Path
+import runpy
 import subprocess
 import sys
 import tempfile
@@ -29,6 +32,7 @@ if args == ["ls", "--json"]:
                            transport="ssh" if mode == "alias" else "portal",
                            environment=None if mode == "empty" else "env_01")]))
 elif args[0] == "run":
+    (root / "command_bytes").write_text(str(len(args[-1].encode())))
     assert len(args) == 12 and args[:11] == ["run", "-w", name, "-d", "--json", "--for",
                                             "45s", "--", "python3", "-I", "-c"]
     assert any(json.loads(p.read_text())["state"] == "submitting" for p in root.rglob("meta.json"))
@@ -112,10 +116,40 @@ sys.exit(int(sys.argv[1]))
         assert result.returncode == 0, result
         plan = json.loads(result.stdout)
         assert plan["state"] == "planned" and plan["script"] is True, plan
+        assert 0 < plan["command_bytes"] < 112 * 1024
         result = subprocess.run(args, cwd=root, env=env, input=script + b"#", capture_output=True, timeout=15)
         assert result.returncode == 125 and not result.stdout and result.stderr, result
     assert not (root / "trace").exists()
     assert not (root / "state" / "jobs").exists()
+
+    # A later oversized input must prevent even the first row from running.
+    (root / "blob").write_bytes(shake_256(b"large input").digest(100 * 1024))
+    registry = root / "accounts.json"
+    registry.write_text(json.dumps({"accounts": {"vm": {"provider": "dock", "workspace": TARGET}}}))
+    registry.chmod(0o600)
+    env["STRATO_ACCOUNTS"] = str(registry)
+    (root / ".slots").mkdir(mode=0o700)
+    first = ["--provider", "local", "--", "/bin/sh", "-c", ": > started"]
+    for option in ("--stdin", "--file"):
+        row = ["--account", "vm", "--wait-slot", "1", option, "blob", "--", "cat", "blob"]
+        (root / "requests").write_text(json.dumps([first, row]))
+        for args in (["run", "--dry-run", *row], ["submit", "--dry-run", "--json", *row],
+                     ["batch", "requests", "--check"], ["batch", "requests", "--dry-run", "--json"],
+                     ["batch", "requests", "--jobs", "1"]):
+            p = subprocess.run([CLI, *args], cwd=root, env=env, timeout=10, capture_output=True)
+            assert p.returncode == 125 and not p.stdout and b"112 KiB" in p.stderr, p
+            if args[0] == "batch":
+                assert b"batch entry 2" in p.stderr
+        assert not (root / "started").exists() and not (root / "trace").exists()
+    assert not (root / "state" / "jobs").exists()
+    with (root / ".slots" / "vm.lock").open("wb") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        busy = invoke("run", "--json", "--account", "vm", "--", "true")
+        assert busy["message"] == "account slot busy"
+        blocked = invoke("run", "--json", *row)
+    assert blocked["state"] == "blocked" and blocked["command_bytes"] >= 112 * 1024
+    assert blocked["slot_wait_ms"] == 0 and "started_ms" not in blocked
+    assert not (root / "trace").exists()
 
     job = invoke("run", *opts, "--", "echo", "".join(random.Random(42).choices([chr(c) for c in range(33, 127)], k=125000)))
     assert job["state"] == "blocked" and not (root / "trace").exists(), job
@@ -170,10 +204,31 @@ sys.exit(int(sys.argv[1]))
     (root / "trace").write_text("")
     (root / "work dir").mkdir()
     (root / "script").write_text('printf "%s\\n" "${PWD##*/}" "$@"\n')
-    job = invoke("run", "--script", "script", "--cwd", "work dir", *opts, "--", *argv)
+    args = ["--script", "script", "--cwd", "work dir", *opts, "--", *argv]
+    preview = invoke("run", "--dry-run", *args)
+    assert not trace()
+    job = invoke("run", *args)
+    assert preview["command_bytes"] == int((root / "command_bytes").read_text())
     assert job["state"] == "done", job
     out = root / "state" / "jobs" / job["id"] / "stdout"
     assert out.read_text().splitlines() == ["work dir", *argv], job
+
+    # The fast encoding of this input used to exceed Dock's limit. The denser
+    # encoding must match the preview and deliver the original bytes once.
+    fixture = Path(__file__).resolve().parents[1] / "benchmarks" / "command_limit.py"
+    payload = runpy.run_path(str(fixture))["test_matrix"](12000)
+    (root / "cases.py").write_bytes(payload)
+    for option, read in (("--stdin", "sys.stdin.buffer.read()"), ("--file", "open('cases.py','rb').read()")):
+        reader = f"import hashlib,sys; print(hashlib.sha256({read}).hexdigest())"
+        args = [*opts, option, "cases.py", "--", "python3", "-I", "-c", reader]
+        (root / "trace").write_text("")
+        plan = invoke("run", "--dry-run", *args)
+        assert not trace()
+        received = invoke("run", *args)
+        assert received["state"] == "done" and sum(row[0] == "run" for row in trace()) == 1
+        assert plan["command_bytes"] == int((root / "command_bytes").read_text()) < 112 * 1024
+        output = root / "state" / "jobs" / received["id"] / "stdout"
+        assert output.read_text().strip() == sha256(payload).hexdigest()
 
     (root / "mode").write_text("cancel")
     (root / "trace").write_text("")

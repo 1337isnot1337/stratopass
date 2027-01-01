@@ -3,6 +3,7 @@
 Local Gemini and Raft stand-ins execute the actual shell command. Count bytes
 before terminal framing and check the digest of the script seen by Python.
 With v0.3.27 first, add --preview to check plans and waits for an occupied slot.
+With v0.3.28 first, use --dock to check the smaller Dock portal limit.
 """
 import fcntl
 from hashlib import sha256, shake_256
@@ -95,8 +96,10 @@ def busy(binary, provider, workspace):
         assert plan.returncode == check.returncode
         if plan.returncode:
             assert plan.returncode == 125 and not plan.stdout and not check.stdout
-            assert b"under 128 KiB" in plan.stderr and b"under 128 KiB" in check.stderr
-            assert job["command_bytes"] >= 128 * 1024 and job["slot_wait_ms"] == 0
+            limit = 112 if provider == "dock" else 128
+            size = f"{limit} KiB".encode()
+            assert size in plan.stderr and size in check.stderr
+            assert job["command_bytes"] >= limit * 1024 and job["slot_wait_ms"] == 0
         else:
             assert job["message"] == "account slot busy" and job["slot_wait_ms"] > 0
         return dict(preview_exit=plan.returncode, check_exit=check.returncode, elapsed_ms=elapsed,
@@ -105,6 +108,11 @@ def busy(binary, provider, workspace):
 
 def main():
     baseline, candidate = (Path(arg).resolve() for arg in sys.argv[1:3])
+    if sys.argv[3:] == ["--dock"]:
+        old, new = (busy(cli, "dock", "build.01") for cli in (baseline, candidate))
+        assert old["preview_exit"] == 0 and new["preview_exit"] == 125
+        print(json.dumps(dict(dock=dict(baseline=old, candidate=new))))
+        return
     script = test_matrix(12000)
     expected = b"12000 " + sha256(script).hexdigest().encode() + b"\n"
     reader = b"import hashlib,sys\nprint(hashlib.sha256(sys.stdin.buffer.read()).hexdigest())\n"
@@ -134,6 +142,6 @@ def main():
 
 if __name__ == "__main__":
     if (not __debug__ or not sys.platform.startswith("linux") or len(sys.argv) < 3 or
-            sys.argv[3:] not in ([], ["--preview"])):
-        raise SystemExit("Run on Linux with assertions enabled: command_limit.py BASELINE CANDIDATE [--preview]")
+            sys.argv[3:] not in ([], ["--preview"], ["--dock"])):
+        raise SystemExit("Run on Linux with assertions enabled: command_limit.py BASELINE CANDIDATE [--preview | --dock]")
     main()

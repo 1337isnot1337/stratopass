@@ -209,11 +209,16 @@ When agy reports an idle session, its title command sends a single byte to Strat
 
 Use `stratopass health --account build --since 3600 --brief` for one alias’s totals. Omit `--brief` for its recent failures and hints. The filter matches the exact recorded alias, even after removal or reuse. No matches yield zero jobs. The scan reads local metadata without consulting the registry or running quota checks. It only recovers abandoned jobs and cleans up staged inputs within the selected account and time window.
 
+Use `--provider` with `health`, `stats` or `list` to check one provider across accounts. For Codex Cloud, `codex-agent` selects agent jobs and `codex` selects direct SSH jobs. Combine `--provider` and `--account` to match both names as recorded when each job ran.
+
+To see how long jobs on one account took over the past hour, run `stratopass stats --account build --since 3600 --json`. Compare `start_delay_ms` (from job creation to the start of the provider call) with `wall_ms` (from that point to completion). The first includes queue time and the second includes provider startup. Without `--since`, `stats` covers all saved jobs. Both reports select jobs by creation time.
+
 For jobs with a positive `--wait-slot`, `status ID --json` reports `slot_wait_ms` once the wait ends. Zero means the job didn’t have to wait. The timer excludes quota checks, provider startup and program execution. A busy account slot alone tells you nothing about CPU load on the VM.
 
 ```sh
 stratopass health --brief
-stratopass health --since 86400 --json
+stratopass health --provider codex-agent --since 86400 --json
+stratopass list --provider codex-agent --state unknown --limit 10 --brief
 stratopass list --limit 10 --json
 stratopass list --account build --state unknown --limit 10 --brief
 stratopass prune --older-than 604800
@@ -322,11 +327,11 @@ The selected provider receives the input. On `codex-agent` it becomes part of th
 
 Direct SSH scripts also need `/bin/sh` and `/bin/cat` on the host. An incomplete transfer reports `unknown` with no exit code. A verified script that returns 125 reports `failed` with exit 125.
 
-Both script options accept up to 1 MiB before transport-specific limits. Dock accepts up to 96 KiB and needs an encoded request under 112 KiB. The encoded limits include input data.
+Both script options accept up to 1 MiB before transport-specific limits. Dock accepts scripts up to 96 KiB.
 
-Gemini and Raft need a shell command under 128 KiB after encoding. If the command is too large, StratoPass tries stronger compression locally on the same input. If it still won’t fit, the job is `blocked` without sending the command. Check `command_bytes` in `stratopass status ID --json` for the final size and `reason_counts.command_too_large` in `stratopass health --json` for the count. Split the input or use an SSH workspace.
+The encoded command, including any input files, must be under 112 KiB for Dock and under 128 KiB for Gemini or Raft. If the command is too large, StratoPass tries stronger compression locally on the same input. If it still won’t fit, the job is `blocked` without sending the command. Check `command_bytes` in `stratopass status ID --json` for the final size and `reason_counts.command_too_large` in `stratopass health --json` for the count. Split the input or use an SSH workspace.
 
-For Gemini and Raft, `--dry-run --json` reports the encoded size in `command_bytes` when the command fits. Oversized commands fail before the account wait begins. In a batch, StratoPass reports the first oversized row before starting any jobs. You can check the same limit offline with `batch FILE --check`.
+For all three providers, `--dry-run --json` reports the encoded size in `command_bytes` when the command fits. Oversized commands fail before the account wait begins. In a batch, StratoPass reports the first oversized row before starting any jobs. You can check the same limit offline with `batch FILE --check`.
 
 ### Run a command with local files
 

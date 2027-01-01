@@ -2,6 +2,8 @@
 #include "outcome.hpp"
 
 #include <algorithm>
+#include <charconv>
+#include <chrono>
 #include <ostream>
 #include <utility>
 
@@ -19,6 +21,48 @@ bool newer(const json &a, const json &b) {
     return left != right ? left > right : a.at("id") > b.at("id");
 }
 } // namespace
+
+ReportOptions::ReportOptions(const Args &args, View view) {
+    bool since = false;
+    if (view == View::health) seconds = 86400;
+    for (size_t i = 0; i < args.size(); ++i) {
+        if (args[i] == "--json" && !machine && !brief) {
+            machine = true;
+        } else if (view == View::health && args[i] == "--brief" && !machine && !brief) {
+            brief = true;
+        } else if (args[i] == "--account" && account.empty() && i + 1 < args.size()) {
+            check_account_name(args[++i]);
+            account = args[i];
+        } else if (args[i] == "--provider" && provider.empty() && i + 1 < args.size()) {
+            provider = args[++i];
+            if (!known_provider(provider)) throw std::invalid_argument("unknown provider");
+        } else if (args[i] == "--since" && !since && i + 1 < args.size()) {
+            since = true;
+            const auto &arg = args[++i];
+            const auto [end, err] = std::from_chars(arg.data(), arg.data() + arg.size(), seconds);
+            if (err != std::errc{} || end != arg.data() + arg.size() || !seconds)
+                throw std::invalid_argument("--since requires a positive number of seconds");
+        } else {
+            if (view == View::stats)
+                throw std::invalid_argument(
+                    "expected stats [--since SECONDS] [--provider NAME] [--account NAME] [--json]");
+            throw std::invalid_argument(
+                "expected health [--since SECONDS] [--provider NAME] [--account NAME] [--brief|--json]");
+        }
+    }
+
+    using namespace std::chrono;
+    now = duration_cast<milliseconds>(system_clock::now().time_since_epoch()).count();
+}
+
+bool ReportOptions::operator()(const json &job) const {
+    if (!matches_target(job, account, provider)) return false;
+    if (!seconds) return true;
+    const auto it = job.find("created_ms");
+    if (it == job.end() || !it->is_number_unsigned()) return false;
+    const auto time = it->get<std::uint64_t>();
+    return time <= now && now - time <= seconds * 1000ULL;
+}
 
 void write_brief(std::ostream &stream, const json &m, bool allow_omitted_exit) {
     if (!valid_outcome(m, allow_omitted_exit)) throw std::runtime_error("invalid job metadata");

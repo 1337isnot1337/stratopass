@@ -62,7 +62,7 @@ After a successful remote check, offer to add the [optional instructions under S
 
 ## Requested jobs
 
-Follow the project’s compute policy. On a `busy` account, `waiting=N` counts jobs waiting for the local slot. For job ages, run `stratopass health --account NAME`. Check VM load separately. Run locally only when authorized.
+Follow the project’s compute policy. On a `busy` account, `waiting=N` counts jobs waiting for the local slot. For job ages, run `stratopass health --account NAME`. Compare recent start delays and runtimes with `stratopass stats --account NAME --since 3600 --json`. Check VM load separately. Run locally only when authorized.
 
 Add `--wait-slot SEC` to `--account NAME` to wait for a slot. Workers sharing the same local registry and alias take turns in queue order. The wait defaults to zero and is separate from `--timeout`. With a positive limit, `status ID --json` reports the actual wait in `slot_wait_ms`.
 
@@ -86,6 +86,6 @@ For noisy commands, use `stratopass run --account NAME --brief -- make test`. It
 
 For long jobs, keep the client online. Use `submit` then `stratopass wait ID [ID ...] --brief` once (up to 256 distinct jobs, rows in order). `--brief` with `status`, `wait` or `result` shows state, exit and any dropped byte counts. `wait ID --tail 512` replays tails. `result ID --require-complete` rejects partial logs.
 
-Respect refusals. Never auto-retry. Find lost job IDs with `stratopass list --account NAME --limit 10 --brief`. Omit `--account NAME` for all jobs. Add `--state unknown` for unconfirmed exits. Check `stratopass status ID --json`. `blocked` means no dispatch. For unconfirmed jobs check the original account and session. Use `stratopass collect ID receipt.json` with the local ID and matching final JSON.
+Respect refusals. Never auto-retry. Find lost job IDs with `stratopass list --account NAME --limit 10 --brief`. Use `--provider codex-agent` to find Codex agent jobs across accounts. Omit both filters for all jobs. Add `--state unknown` for unconfirmed exits. Check `stratopass status ID --json`. `blocked` means no dispatch. For unconfirmed jobs check the original account and session. Use `stratopass collect ID receipt.json` with the local ID and matching final JSON.
 
 https://github.com/1337isnot1337/stratopass/blob/v0.3.28/docs/reference.md

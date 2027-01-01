@@ -65,7 +65,16 @@ with tempfile.TemporaryDirectory() as tmp:
         check(shell, "list --account lab --brief --", {"--state", "--limit"},
               {"--account", "--json", "--brief"})
         check(shell, "list --state unknown --json --", {"--limit", "--account"}, {"--state", "--brief"})
-        check(shell, "health --", {"--account", "--since", "--brief", "--json"})
+        check(shell, "health --", {"--account", "--provider", "--since", "--brief", "--json"})
+        check(shell, "stats --", {"--account", "--provider", "--since", "--json"}, {"--brief"})
+        check(shell, "stats --since 3600 --account lab --", {"--provider", "--json"},
+              {"--account", "--since", "--brief"})
+        for command in ("list", "health", "stats"):
+            check(shell, command + " --account lab --", {"--provider"})
+            check(shell, command + " --provider codex-agent --", {"--account"}, {"--provider"})
+            check(shell, command + " --account lab --provider ",
+                  {"codex", "codex-agent", "claude", "gemini", "colab", "colab-ssh",
+                   "local", "ssh", "raft", "dock"}, {"--account", "--json"})
         check(shell, "health --account lab --", {"--since", "--brief", "--json"}, {"--account"})
         check(shell, "run --", {"--brief", "--json", "--dry-run"})
         check(shell, "submit --", {"--json", "--dry-run"}, {"--brief"})

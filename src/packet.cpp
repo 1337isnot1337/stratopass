@@ -27,7 +27,7 @@ std::string decoded_bytes(const std::string& input, int level) {
 }
 
 std::string decoded_input(const Script& bytes, Script* frame, const char* name, int level,
-                          TerminalPreview::Input* previous) {
+                          CommandPreview::Input* previous) {
     // Text-only transports still need a self-contained Python program.
     if (!frame) {
         if (!previous || bytes->size() < 4096) return decoded_bytes(*bytes, level);
@@ -81,7 +81,7 @@ Script script_bytes(const Job& j) {
 // These bytes are sent to a VM on every request. Encode inputs separately
 // from code and keep just the requested suffix of each pipe in memory.
 std::string program(const Job& j, const Script& bytes, CaptureInputs* frames, int level,
-                    TerminalPreview* preview = nullptr) {
+                    CommandPreview* preview = nullptr) {
     if (frames) *frames = {};
     if (j.script.empty() && (j.argv.empty() || j.argv.front().empty()))
         throw std::invalid_argument("Expected a command or script");
@@ -281,8 +281,10 @@ r['h']=B()py" + digest + ")\n";
     return source;
 }
 
-std::string terminal_command(const Job& j, const Script& bytes, int level, TerminalPreview* preview) {
-    const auto source = program(j, bytes, nullptr, level, preview);
+std::string encoded_command(const Job& j, const Script& bytes, int level, CommandPreview* preview) {
+    auto source = program(j, bytes, nullptr, level, preview);
+    // Dock takes Python directly as one argument. Gemini and Raft take shell text.
+    if (j.provider == "dock") return source;
     // Gemini and Raft need one printable shell command. Leave the encoded
     // data intact inside a single shell-quoted Python bytes literal.
     constexpr char hex[] = "0123456789abcdef";
@@ -328,15 +330,16 @@ std::string python_source(const Job& j, CaptureInputs* frames) {
     return program(j, script_bytes(j), frames, Z_BEST_SPEED);
 }
 
-std::string remote_command(const Job& j, TerminalPreview* preview) {
+std::string remote_command(const Job& j, CommandPreview* preview) {
     const auto bytes = script_bytes(j);
     {
-        auto command = terminal_command(j, bytes, Z_BEST_SPEED, preview);
-        if (command.size() < terminal_command_limit) return command;
+        auto command = encoded_command(j, bytes, Z_BEST_SPEED, preview);
+        const auto limit = command_limit(j.provider);
+        if (!limit.bytes || command.size() < limit.bytes) return command;
     }
-    // Repack the same snapshot locally. Both transports check the new
+    // Repack the same snapshot locally. Each transport checks the new
     // size before launching their client. No second dispatch is possible.
-    return terminal_command(j, bytes, Z_BEST_COMPRESSION, preview);
+    return encoded_command(j, bytes, Z_BEST_COMPRESSION, preview);
 }
 
 std::string make_prompt(const Job& j) {

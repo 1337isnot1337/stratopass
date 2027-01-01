@@ -57,6 +57,10 @@ python3 -I benchmarks/input_transfer_cost.py "$v0324" "$candidate" --framed
 
 `history.py` verifies newest-first JSON output against 5,000 synthetic jobs. The candidate's `list --limit 10 --json` must return the ten newest records in under 1% of the baseline's full output bytes. It still scans the history. The `--large` fixture adds 4,096 diagnostic bytes to every record. Full JSON and text listings must each match their reference output and save at least 8 MiB of median peak RSS against v0.3.1.
 
+Run `python3 -I benchmarks/history.py V0328 CANDIDATE --provider` to find the ten newest unconfirmed Codex agent jobs across four accounts in a history of 5,000 jobs. The baseline filters by state and uses the smallest limit that includes all ten. The candidate also filters by provider. The benchmark checks every output byte and excludes any extra work needed to select the ten jobs from the baseline response.
+
+Run `python3 -I benchmarks/command_limit.py V0328 CANDIDATE --dock` to compare checks for an oversized Dock request while the account slot is locked. It uses a one-second wait budget and no provider connection.
+
 `batch_scripts.py --agent` plans 256 Codex agent requests sharing a 1 MiB script. It verifies every plan without starting Codex. `idle.py` counts voluntary context switches in the CLI while its child waits on a local socket for 1.5 seconds. This single observation measures how often a sleeping process yields the CPU. It cannot measure energy consumption.
 
 `accounts.py` checks 256 offline plans against synthetic registries of 11 and 256 accounts. It verifies ordering and absence of job state, with no calls to SSH or a quota adapter. `--pinned-fixture` measures inventory with shared and distinct identities. Version 0.2.0 predates accounts.

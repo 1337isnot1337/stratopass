@@ -205,8 +205,9 @@ complete -c stratopass -n '__stratopass_command health; and not contains -- --js
 complete -c stratopass -n '__stratopass_command list; and not contains -- --limit (commandline -opc)[3..-2]' -l limit -x -d 'Maximum number of jobs to list'
 complete -c stratopass -n '__stratopass_command list; and not contains -- --json (commandline -opc); and not contains -- --brief (commandline -opc)' -l brief -d 'Print job IDs with compact statuses'
 complete -c stratopass -n '__stratopass_command list; and not contains -- --state (commandline -opc)[3..-2]' -l state -x -a 'queued submitting running done failed unknown blocked awaiting_receipt cancelled' -d 'Filter jobs by state'
-complete -c stratopass -n '__stratopass_command list health; and not contains -- --account (commandline -opc)[3..-2]' -l account -x -d 'Filter jobs by recorded account name'
-complete -c stratopass -n '__stratopass_command health; and not contains -- --since (commandline -opc)[3..-2]' -l since -x -d 'Look back this many seconds'
+complete -c stratopass -n '__stratopass_command list health stats; and not contains -- --provider (commandline -opc)[3..-2]' -l provider -x -a '(__stratopass_options providers)' -d 'Filter jobs by recorded provider'
+complete -c stratopass -n '__stratopass_command list health stats; and not contains -- --account (commandline -opc)[3..-2]' -l account -x -d 'Filter jobs by recorded account name'
+complete -c stratopass -n '__stratopass_command health stats; and not contains -- --since (commandline -opc)[3..-2]' -l since -x -d 'Look back this many seconds'
 complete -c stratopass -n '__stratopass_command prune; and not contains -- --older-than (commandline -opc)[3..-2]' -l older-than -x -d 'Minimum job age in seconds'
 complete -c stratopass -n '__stratopass_command prune; and not contains -- --apply (commandline -opc)' -l apply -d 'Delete the selected logs'
 
