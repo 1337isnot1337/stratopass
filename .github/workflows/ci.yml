@@ -136,6 +136,8 @@ jobs:
           cmake --build build --config Release --parallel 2
       - name: Test
         run: ctest --test-dir build -C Release --output-on-failure --no-tests=error
+      - name: Repeat Windows account handoffs
+        run: ctest --test-dir build -C Release -R '^cli_slot_wait$' --repeat until-fail:3 --output-on-failure --no-tests=error
       - name: Package and verify
         run: |
           cmake --install build --config Release --prefix stage
@@ -286,6 +288,16 @@ jobs:
           python3 -I benchmarks/terminal_cost.py "$RUNNER_TEMP/v0311/bin/stratopass" "$PWD/stage/bin/stratopass" --receipts
           bash scripts/install.sh --from "$PWD/dist" --prefix "$RUNNER_TEMP/v0311"
           cmp "$RUNNER_TEMP/v0311/bin/stratopass" "$PWD/stage/bin/stratopass"
+      - name: Verify queue order, terminal sizes and upgrades from v0.3.12
+        run: |
+          curl --proto '=https' --proto-redir '=https' -fsSL --retry 2 https://github.com/1337isnot1337/stratopass/releases/download/v0.3.12/stratopass-linux-x86_64.tar.gz -o "$RUNNER_TEMP/v0312.tar.gz"
+          echo "dd9a3eb347648288a8d4488f18341466736c40f982cb6276f81c8df92173c4be  $RUNNER_TEMP/v0312.tar.gz" | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/v0312"
+          tar -xzf "$RUNNER_TEMP/v0312.tar.gz" -C "$RUNNER_TEMP/v0312" bin/stratopass
+          python3 -I benchmarks/slot_order.py "$RUNNER_TEMP/v0312/bin/stratopass" "$PWD/stage/bin/stratopass"
+          python3 -I benchmarks/terminal_cost.py "$RUNNER_TEMP/v0312/bin/stratopass" "$PWD/stage/bin/stratopass" --compact
+          bash scripts/install.sh --from "$PWD/dist" --prefix "$RUNNER_TEMP/v0312"
+          cmp "$RUNNER_TEMP/v0312/bin/stratopass" "$PWD/stage/bin/stratopass"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: verified-release

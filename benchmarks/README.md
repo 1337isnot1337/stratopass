@@ -113,6 +113,33 @@ We closed the Gemini client after a real VM had printed the complete result, bef
 
 This was one forced disconnect per build. The [offline test](https://github.com/1337isnot1337/stratopass/blob/v0.3.10/tests/gemini_disconnect.py) covers both a client exit and the loss of the entire terminal.
 
+### Waiting for a shared account
+
+The [v0.3.14 release check](https://github.com/1337isnot1337/stratopass/actions/runs/53092946279/job/164411464755) paused worker A while it waited for a local account slot, freed the slot, then sent an immediate command and started waiter B. Both builds used the same offline SSH stub on Linux x86-64.
+
+| Build | Account listing while A waited | Immediate command | Dispatch order |
+| --- | --- | --- | --- |
+| v0.3.12 | Ready | Ran | Immediate command, B, A |
+| v0.3.14 | Busy | Blocked | A, B |
+| v0.3.14 with A interrupted | Busy before A exited | Blocked | B |
+
+Run [slot_order.py](https://github.com/1337isnot1337/stratopass/blob/v0.3.14/benchmarks/slot_order.py) with the v0.3.12 and v0.3.14 binaries in that order. The check measures which jobs start first when workers share a local registry and alias. It makes no network requests.
+
+### Gemini terminal size
+
+The same release check ran [terminal_cost.py](https://github.com/1337isnot1337/stratopass/blob/v0.3.14/benchmarks/terminal_cost.py) with `--compact` and a simulated terminal. Both Linux builds sent commands of the same length and returned identical output. The table counts character cells in the initial terminal. It measures screen size only.
+
+| Output limit per stream | Bytes returned per stream | v0.3.12 | v0.3.14 |
+| --- | ---: | ---: | ---: |
+| 7 | 7 | 20,480 | 6,400 |
+| 512 | 512 | 20,480 | 7,040 |
+| 4,096 | 4,096 | 20,480 | 20,480 |
+| 4,500 | 4,500 | 20,480 | 20,480 |
+| 44,500 | 7 | 40,960 | 19,456 |
+| 44,500 | 44,500 | 40,960 | 19,456 |
+
+For the last case both builds widened the same terminal once to 163,840 cells and returned every byte. With a 1 MiB output limit, both started at the maximum size of 327,680 cells.
+
 ### Gemini command and reply bytes
 
 The [v0.3.12 release check](https://github.com/1337isnot1337/stratopass/actions/runs/53088944761/job/164397980062) ran the same command through both Linux x86-64 builds with a simulated terminal. Each total includes the command sent to the VM and its JSON reply. It excludes terminal formatting and network overhead. Both builds returned the same retained bytes, omitted-byte counts and exit code.

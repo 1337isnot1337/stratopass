@@ -1,5 +1,6 @@
 #include "accounts.hpp"
 #include "directories.hpp"
+#include "slot_ticket.hpp"
 #include <algorithm>
 #include <chrono>
 #include <iostream>
@@ -31,6 +32,49 @@ fs::path slot_path(const fs::path &root, const std::string &name) {
     check_directory(root);
     return root / (name + ".lock");
 }
+
+// Only contended jobs register. Each one remembers the waiters already
+// present, so a later arrival cannot win a race between two lock probes.
+// No timestamps, persistent counters or scans of the job store are needed.
+class SlotQueue {
+    fs::path dir;
+    std::optional<SlotTicket> ticket;
+    std::vector<fs::path> ahead;
+
+  public:
+    SlotQueue(const fs::path &slots, const std::string &name) : dir(slots / (".wait-" + name)) {}
+
+    // With no ID, just check for earlier waiters (inventory and immediate jobs).
+    bool ready(const std::string &id = {}) {
+        if (!ticket) {
+            if (!id.empty())
+                create_private_directory(dir);
+            else if (!fs::exists(fs::symlink_status(dir)))
+                return true;
+            check_directory(dir);
+            const auto mode = id.empty() ? LockMode::inventory : LockMode::exclusive;
+            Lock registration(dir / ".register", mode);
+            if (!registration.held) return false;
+            ahead.clear();
+            for (const auto &entry : fs::directory_iterator(dir)) {
+                if (entry.path().extension() != ".wait") continue;
+                const auto key = entry.path().stem().string();
+                if (key.size() == 64 && key.find_first_not_of("0123456789abcdef") == key.npos)
+                    ahead.push_back(entry.path());
+            }
+            if (!id.empty()) {
+                const auto marker = dir / (sha256(id) + ".wait");
+                if (fs::exists(fs::symlink_status(marker))) throw Error("duplicate account waiter");
+                ticket.emplace(marker);
+            }
+        }
+        while (!ahead.empty()) {
+            if (SlotTicket::live(ahead.back())) return false;
+            ahead.pop_back();
+        }
+        return true;
+    }
+};
 
 // Inventory and pinning depend on the whole registry. A single dispatch
 // instead rechecks only the selected account and its quota policy.
@@ -95,7 +139,7 @@ void inventory(const fs::path &path, std::string_view format) {
         try {
             // Concurrent inventories must not report each other as running jobs.
             AccountSlot slot(config, name, slots, LockMode::inventory);
-            busy |= !slot.held();
+            busy |= !slot.held() || !SlotQueue(slots, name).ready();
         } catch (const std::exception &) {
             row["state"] = "unavailable";
         }
@@ -224,17 +268,23 @@ std::unique_ptr<AccountSlot> claim_account(const Job &job, std::uint64_t *wait_m
     std::optional<steady_clock::time_point> waiting_since;
     auto delay = 25ms;
     std::unique_ptr<AccountSlot> slot;
+    SlotQueue queue(slots, job.account);
     for (;;) {
-        slot = std::make_unique<AccountSlot>(config, job.account, slots);
-        // Even a nonblocking lock can finish late after filesystem I/O.
-        if (job.wait_slot && steady_clock::now() >= until) throw AccountBusy();
-        if (slot->held()) break;
-        if (!job.wait_slot) throw AccountBusy();
-
-        // Never hold one alias or identity lock while waiting for another.
-        slot.reset();
+        if (!waiting_since || queue.ready(job.id)) {
+            slot = std::make_unique<AccountSlot>(config, job.account, slots);
+            const bool available = slot->held() && (waiting_since || queue.ready());
+            // Even a nonblocking lock can finish late after filesystem I/O.
+            if (job.wait_slot && steady_clock::now() >= until) throw AccountBusy();
+            if (available) break;
+            if (!job.wait_slot) throw AccountBusy();
+            // Never hold one alias or identity lock while waiting for another.
+            slot.reset();
+        }
+        if (!waiting_since) {
+            waiting_since = steady_clock::now();
+            queue.ready(job.id); // Register before the first backoff.
+        }
         const auto now = steady_clock::now();
-        if (!waiting_since) waiting_since = now;
         // Leave time for another probe near expiry without spinning on tiny intervals.
         const auto half = duration_cast<milliseconds>((until - now) / 2);
         const auto pause = std::min(delay, std::max(10ms, half));

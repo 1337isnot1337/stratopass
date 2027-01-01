@@ -5,8 +5,9 @@ execute the generated command via /bin/sh. Count only that command's bytes,
 excluding tmux, Raft and receipt framing. Job IDs are fixed-width hex.
 
 With v0.3.10 first, append --viewport to compare terminal dimensions.
-These are cell counts, not estimates of memory, network traffic or CPU.
+Cell counts describe terminal size. Measure CPU, memory and network use separately.
 With v0.3.11 first, append --receipts to count both the command and reply.
+Append --compact to compare initial and final sizes with a recent release.
 """
 from base64 import b64encode
 from hashlib import shake_256
@@ -177,12 +178,46 @@ def receipts(builds):
     return report
 
 
+def compact(builds):
+    # Check both ends of the normal-size range and a redraw. Compare the
+    # exact same command and output, including replies that cannot compress.
+    noise = shake_256(b"both streams").digest(2 * 44500)
+    long_arg = b64encode(shake_256(b"paste").digest(8192)).decode("ascii")
+    report = {}
+    for name, tail, size, args in (
+            ("short", 7, 7, ARGS),
+            ("brief", 512, 512, ARGS),
+            ("normal", 4096, 4096, ARGS),
+            ("retained", 4500, 4500, ARGS),
+            ("large_limit", 44500, 7, ARGS),
+            ("redraw", 44500, 44500, ARGS),
+            ("long_paste", 44500, 7, [*ARGS, long_arg]),
+            ("scrollback", 1048576, 7, ARGS)):
+        streams = noise[:size], noise[-size:]
+        old, new = (sample(path, "gemini", SESSION, args, tail, viewport=True, streams=streams)
+                    for path in builds)
+        if (new["paste_bytes"] != old["paste_bytes"] or new["cells"] > old["cells"] or
+                new["final_cells"] > old["final_cells"] or new["rows"] < 40 or new["columns"] < 160):
+            raise ValueError("unexpected pane dimensions for " + name)
+        if name in ("short", "brief", "large_limit") and new["cells"] >= old["cells"]:
+            raise ValueError("expected a smaller initial pane for " + name)
+        if (new["cells"] < new["final_cells"]) != (name == "redraw"):
+            raise ValueError("unexpected redraw for " + name)
+        if name == "scrollback" and new != old:
+            raise ValueError("the widest view must retain its full scrollback capacity")
+        report[name] = dict(baseline=old, candidate=new, tail=tail, stream_bytes=size)
+    return report
+
+
 def main():
-    if len(sys.argv) < 3 or sys.argv[3:] not in ([], ["--viewport"], ["--receipts"]):
-        raise SystemExit("usage: terminal_cost.py BASELINE CANDIDATE [--viewport | --receipts]")
+    if len(sys.argv) < 3 or sys.argv[3:] not in ([], ["--viewport"], ["--receipts"], ["--compact"]):
+        raise SystemExit("usage: terminal_cost.py BASELINE CANDIDATE [--viewport | --receipts | --compact]")
     builds = [Path(arg).resolve(strict=True) for arg in sys.argv[1:3]]
     if builds[0].samefile(builds[1]):
         raise SystemExit("terminal benchmark requires distinct builds")
+    if sys.argv[3:] == ["--compact"]:
+        print(json.dumps(compact(builds), separators=(",", ":")))
+        return
     if sys.argv[3:] == ["--receipts"]:
         print(json.dumps(receipts(builds), separators=(",", ":")))
         return
