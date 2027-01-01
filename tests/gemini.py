@@ -56,7 +56,11 @@ if args[0] == "new-session":
     command = settings["title"]["command"]
     callback = shlex.split(command)
     assert len(callback) == 4 and callback[0] == "exec" and Path(callback[1]).is_absolute()
-    assert callback[2:] == ["--gemini-title", str(socket_path.parent)]
+    assert callback[2] == "--gemini-title"
+    # The job owns one listener. A recovery client must reuse the exact
+    # launch above, including the original listener's private directory.
+    if not starts:
+        assert callback[3] == str(socket_path.parent)
     session_id = args[-1] if "--resume" in args else fresh_id
     metadata = dict(agent_state="idle", conversation_id=session_id, email="private")
     if mode == "fresh-uninitialized":

@@ -540,6 +540,7 @@ Outcome run_gemini(const Job &job, const Save &save) {
         Terminal terminal(p);
         const bool modern = major > 1 || minor > 6 || patch >= 7;
         const auto [initial, rows, full] = pane_size(command.size(), job.tail, modern);
+        // Keep the job's notification address stable if the client is reopened.
         const auto settings = client_settings(modern, terminal.socket_directory());
         auto launch = [&](size_t columns, size_t height = 80) {
             Args args{

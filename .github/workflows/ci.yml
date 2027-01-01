@@ -307,6 +307,16 @@ jobs:
           python3 -I benchmarks/title_cost.py "$RUNNER_TEMP/v0314/bin/stratopass" "$PWD/stage/bin/stratopass"
           bash scripts/install.sh --from "$PWD/dist" --prefix "$RUNNER_TEMP/v0314"
           cmp "$RUNNER_TEMP/v0314/bin/stratopass" "$PWD/stage/bin/stratopass"
+      - name: Measure account handoffs, Gemini collection and upgrades from v0.3.15
+        run: |
+          curl --proto '=https' --proto-redir '=https' -fsSL --retry 2 https://github.com/1337isnot1337/stratopass/releases/download/v0.3.15/stratopass-linux-x86_64.tar.gz -o "$RUNNER_TEMP/v0315.tar.gz"
+          echo "33c4e898a91fcc9a413221757f413f92abec095c625c9d61c7e6aefc4e50f976  $RUNNER_TEMP/v0315.tar.gz" | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/v0315"
+          tar -xzf "$RUNNER_TEMP/v0315.tar.gz" -C "$RUNNER_TEMP/v0315" bin/stratopass
+          python3 -I benchmarks/slot_handoff.py "$RUNNER_TEMP/v0315/bin/stratopass" "$PWD/stage/bin/stratopass"
+          python3 -I benchmarks/terminal_cost.py "$RUNNER_TEMP/v0315/bin/stratopass" "$PWD/stage/bin/stratopass" --wake
+          bash scripts/install.sh --from "$PWD/dist" --prefix "$RUNNER_TEMP/v0315"
+          cmp "$RUNNER_TEMP/v0315/bin/stratopass" "$PWD/stage/bin/stratopass"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: verified-release
