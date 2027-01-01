@@ -4,7 +4,7 @@ set -euo pipefail
 umask 077
 unset TAR_OPTIONS GZIP
 
-version=0.3.8
+version=0.3.9
 base=https://github.com/1337isnot1337/stratopass/releases/download/v$version
 prefix=
 from=

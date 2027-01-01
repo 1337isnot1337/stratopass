@@ -250,6 +250,15 @@ jobs:
           python3 -I benchmarks/failure_replay.py "$PWD/stage/bin/stratopass"
           bash scripts/install.sh --from "$PWD/dist" --prefix "$RUNNER_TEMP/v037"
           cmp "$RUNNER_TEMP/v037/bin/stratopass" "$PWD/stage/bin/stratopass"
+      - name: Check streamed Codex tool output and upgrade from v0.3.8
+        run: |
+          curl --proto '=https' --proto-redir '=https' -fsSL --retry 2 https://github.com/1337isnot1337/stratopass/releases/download/v0.3.8/stratopass-linux-x86_64.tar.gz -o "$RUNNER_TEMP/v038.tar.gz"
+          echo "fbad0799df82544b4b59d1d0b740ac26717d3ca2fa24c238ea6232f058661f13  $RUNNER_TEMP/v038.tar.gz" | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/v038"
+          tar -xzf "$RUNNER_TEMP/v038.tar.gz" -C "$RUNNER_TEMP/v038" bin/stratopass
+          python3 -I benchmarks/codex_noise.py "$RUNNER_TEMP/v038/bin/stratopass" "$PWD/stage/bin/stratopass" --tools
+          bash scripts/install.sh --from "$PWD/dist" --prefix "$RUNNER_TEMP/v038"
+          cmp "$RUNNER_TEMP/v038/bin/stratopass" "$PWD/stage/bin/stratopass"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: verified-release

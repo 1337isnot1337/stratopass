@@ -78,6 +78,16 @@ if mode == "declined-earlier-turn":
                                       text=json.dumps(dict(error="private-reason", executed=False))))
     event("turn.completed", usage=dict(input_tokens=11, output_tokens=5))
     event("turn.started")
+if mode in ("big-tool", "bad-tool", "late-conflict"):
+    # Write in small pieces with type last. A tool transcript cannot supply the answer.
+    sys.stdout.write('{"item":{"aggregated_output":"private-event')
+    for _ in range(144):
+        sys.stdout.write("x" * 65536)
+    if mode == "bad-tool":
+        sys.stdout.write(r'\q')
+    print('","type":"command_execution"},"type":"item.completed"}', flush=True)
+    [job] = (root / "state" / "jobs").iterdir()
+    assert json.loads((job / "meta.json").read_bytes())["remote_id"] == os.environ["THREAD"]
 event("item.completed", item=dict(type="command_execution", aggregated_output=receipt))
 # Last-key-wins parsing or treating NUL as EOF would hide a failure.
 if mode == "duplicate-event":
@@ -158,8 +168,10 @@ if mode == "cut-event":
     # A clipped line must not be reported as malformed provider output.
     sys.stdout.write('{"private-event":"' + "x" * (8 * 1024 * 1024) + '"}\n')
 if mode == "oversize-stdout":
-    # All events fit in the prefix. Only the truncation flag invalidates it.
+    # Blank padding still counts against the ordinary event limit.
     sys.stdout.write(" " * (8 * 1024 * 1024))
+if mode == "late-conflict":
+    event("error", message="private-event")
 if mode == "transport-error":
     sys.exit(9)
 '''
@@ -285,7 +297,7 @@ def check(mode, args, state, code, *, script=None, stdin_script=None, stdout=b""
             assert secret not in visible and secret not in saved, (mode, secret)
         # A single completed model turn can report usage even for a conflicting
         # receipt. Never present a partial or repeated turn as the job total.
-        if mode in ("no-ack", "oversize-stdout", "cut-event", "invalid-kind",
+        if mode in ("bad-tool", "late-conflict", "no-ack", "oversize-stdout", "cut-event", "invalid-kind",
                     "duplicate-event", "duplicate-item", "raw-nul", "too-deep",
                     "no-thread", "no-start", "commentary-only", "malformed",
                     "failed-turn", "incomplete", "transport-error", "two-answers", "tool-turn",
@@ -303,7 +315,7 @@ def check(mode, args, state, code, *, script=None, stdin_script=None, stdout=b""
                       "cut-event": "cli_output_truncated", "invalid-kind": "cli_invalid_event",
                       "incomplete": "cli_incomplete_turn", "commentary-only": "receipt_unconfirmed",
                       "oversize-stdout": "cli_output_truncated", "transport-error": "cli_exit_error"}
-            if mode in ("duplicate-event", "duplicate-item", "raw-nul", "too-deep"):
+            if mode in ("bad-tool", "duplicate-event", "duplicate-item", "raw-nul", "too-deep"):
                 causes[mode] = "cli_invalid_event"
             if mode in causes:
                 report = run("health", "--json")
@@ -341,7 +353,7 @@ def check(mode, args, state, code, *, script=None, stdin_script=None, stdout=b""
         }
 
 
-for mode in ("partial", "wrong-job", "ambiguous", "no-ack", "oversize-stdout", "cut-event", "invalid-kind",
+for mode in ("bad-tool", "late-conflict", "partial", "wrong-job", "ambiguous", "no-ack", "oversize-stdout", "cut-event", "invalid-kind",
              "no-thread", "commentary-only", "no-receipt", "corrupt", "duplicate-completion",
              "tampered-exit", "failed-turn", "incomplete", "transport-error", "malformed",
              "duplicate-job", "padded-receipt", "duplicate-event", "duplicate-item", "raw-nul", "too-deep",
@@ -353,7 +365,7 @@ for mode in ("partial", "wrong-job", "ambiguous", "no-ack", "oversize-stdout", "
 check("launch-failed", ["private-arg"], "blocked", None)
 check("noisy-stderr", ["/bin/sh", "-c", "printf job >&2; exit 23"], "failed", 23, stderr=b"job")
 check("timeout", ["/bin/sleep", "5"], "failed", 124)
-for mode in ("fenced", "no-start", "tool-turn", "zero-usage"):
+for mode in ("fenced", "no-start", "tool-turn", "zero-usage", "big-tool"):
     check(mode, ["/bin/echo", "ok"], "done", 0, stdout=b"ok\n")
 check("legacy-receipt", ["/bin/echo", "old"], "done", 0, stdout=b"old\n")
 # Validate both the current wire format and imports of pre-compact replies.

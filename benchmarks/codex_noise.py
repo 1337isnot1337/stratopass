@@ -1,10 +1,11 @@
 """Offline Linux comparison. Run python3 -I benchmarks/codex_noise.py V037 CANDIDATE.
 
-Use trusted StratoPass builds. The only Codex executable on PATH runs the
+Use trusted StratoPass builds. For v0.3.8 versus a streaming reader, append --tools.
+The only Codex executable on PATH runs the
 generated packet locally. Its reports use synthetic data and no credentials.
 Wall and child CPU times cover CLI launch through exit, including the stand-in,
 wrapper and program. Exclude setup, one warmup per case/build and validation.
-VmHWM samples the CLI alone at the last provider flush, before final parsing.
+VmHWM samples the CLI alone at the last provider flush, before the provider exits. It misses post-exit peaks.
 A verified program deliberately exits 23 and writes binary data to both pipes.
 Truncated event streams must stay unconfirmed even after a valid receipt.
 Report memory and timing without thresholds, and fail on incorrect outcomes.
@@ -36,6 +37,13 @@ CASES = {
     "full_stdout_with_burst": (SMALL, 2 * LIMIT, LIMIT),
     "truncated_stdout": (SMALL, 0, LIMIT + 1),
     "both_over": (SMALL, 2 * LIMIT, LIMIT + 1),
+}
+TOOLS = {
+    "quiet": (SMALL, 0, 0, 0),
+    "ordinary_tool": (SMALL, 0, 0, 64 * 1024),
+    "large_tool": (SMALL, 0, 0, 6 * 1024 * 1024),
+    "oversized_tool": (SMALL, 0, 0, 9 * 1024 * 1024),
+    "oversized_line": (SMALL, 0, 0, 16 * 1024 * 1024),
 }
 PROGRAM = r"""import hashlib, sys
 sys.stdout.buffer.write(hashlib.sha256(sys.stdin.buffer.read()).digest())
@@ -76,6 +84,14 @@ sys.stdout.buffer.write(intro)
 sys.stdout.buffer.flush()
 # Event-shaped diagnostics must never enter the JSONL parser or the job logs.
 fill(sys.stderr.buffer, int(os.environ["NOISE"]), event("error", message="mock-private") * 1024)
+tool = int(os.environ["TOOL"])
+if tool:
+    head = b'{"item":{"aggregated_output":"'
+    end = b'","type":"command_execution"},"type":"item.completed"}\n'
+    sys.stdout.buffer.write(head)
+    fill(sys.stdout.buffer, tool, b"mock-private" * 4096)
+    sys.stdout.buffer.write(end)
+    size += len(head) + tool + len(end)
 sys.stdout.buffer.write(answer)
 # A complete receipt and turn fit in the retained prefix, even one byte over.
 target = int(os.environ["EVENTS"]) or size
@@ -93,7 +109,7 @@ def child_cpu():
     return usage.ru_utime + usage.ru_stime
 
 
-def sample(binary, prior, data, noise, events):
+def sample(binary, version, data, noise, events, tool_bytes=0):
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp).resolve()
         state = root / "state"
@@ -102,7 +118,7 @@ def sample(binary, prior, data, noise, events):
         tool.chmod(0o700)
         (root / "python3").symlink_to(sys.executable)
         env = dict(HOME=str(root), PATH=str(root), TMPDIR=str(root), STRATO_STATE=str(state),
-                   THREAD=THREAD, NOISE=str(noise), EVENTS=str(events))
+                   THREAD=THREAD, NOISE=str(noise), EVENTS=str(events), TOOL=str(tool_bytes))
         args = [binary, "run", "--provider", "codex-agent", "--timeout", "5", "--json",
                 "--stdin", "-", "--", "python3", "-I", "-c", PROGRAM]
         before = child_cpu()
@@ -130,7 +146,9 @@ def sample(binary, prior, data, noise, events):
         job, = (state / "jobs").iterdir()
         meta = json.loads((job / "meta.json").read_bytes())
         # v0.3.7 rejects either overflow and records usage before checking truncation.
-        unknown = events > LIMIT or (prior and noise > LIMIT)
+        prior = version == "v037"
+        unknown = (events > LIMIT or (prior and noise > LIMIT)
+                   or (version == "v038" and int(sent) > LIMIT) or tool_bytes >= 2 * LIMIT)
         expected = ("unknown", None, 125) if unknown else ("failed", 23, 23)
         if (err or b"mock-private" in out or json.loads(out) != meta or meta["id"] != job.name
                 or meta["remote_id"] != THREAD or meta["provider"] != "codex-agent"
@@ -154,35 +172,40 @@ def sample(binary, prior, data, noise, events):
 
 
 def main():
-    if len(sys.argv) != 3 or sys.platform != "linux":
-        raise SystemExit("Linux usage: codex_noise.py V037 CANDIDATE")
+    tools = sys.argv[3:] == ["--tools"]
+    if len(sys.argv) != 3 + tools or sys.platform != "linux":
+        raise SystemExit("Linux usage: codex_noise.py V037 CANDIDATE or V038 CANDIDATE --tools")
     os.umask(0o077)
-    prior, candidate = (Path(arg).resolve(strict=True) for arg in sys.argv[1:])
+    prior, candidate = (Path(arg).resolve(strict=True) for arg in sys.argv[1:3])
     if prior.samefile(candidate):
         raise SystemExit("expected distinct builds")
-    builds = {"v037": prior, "candidate": candidate}
+    builds = {"v038" if tools else "v037": prior, "candidate": candidate}
     for name, binary in builds.items():
-        sample(binary, name == "v037", FULL + b"x", 0, 0)
+        sample(binary, name, FULL + b"x", 0, 0)
     report = dict(samples=SAMPLES, oversized_stdin_rejected_bytes=len(FULL) + 1)
-    for case, (data, noise, events) in CASES.items():
+    for case, spec in (TOOLS if tools else CASES).items():
+        data, noise, events, *tool = spec
         samples = {name: [] for name in builds}
         for trial in range(SAMPLES + 1):
             for name in reversed(builds) if trial % 2 else builds:
                 try:
-                    row = sample(builds[name], name == "v037", data, noise, events)
+                    row = sample(builds[name], name, *spec)
                 except Exception:
                     raise SystemExit(f"Codex benchmark failed for {name} {case}") from None
                 if trial:
                     samples[name].append(row)
         result = report[case] = dict(stdin_bytes=len(data), provider_stderr_bytes=noise)
+        if tool:
+            result["tool_bytes"] = tool[0]
         for name, rows in samples.items():
             wall, cpu, peak, sent, states, exits, usage = zip(*rows)
             result[name] = dict(state=states[0], cli_exit=exits[0], usage_saved=usage[0],
                                 provider_stdout_bytes=median(sent),
                                 median_wall_ms=round(median(wall), 3), median_child_cpu_ms=round(median(cpu), 3),
                                 median_cli_hwm_kib=median(peak))
-    report["burst_growth_kib"] = {
-        name: report["burst"][name]["median_cli_hwm_kib"] - report["quiet"][name]["median_cli_hwm_kib"]
+    large = "large_tool" if tools else "burst"
+    report[large + "_growth_kib"] = {
+        name: report[large][name]["median_cli_hwm_kib"] - report["quiet"][name]["median_cli_hwm_kib"]
         for name in builds
     }
     print(json.dumps(report, separators=(",", ":")))

@@ -62,6 +62,8 @@ When comparing two builds that both expect `OK` and a space before the upload di
 
 `mixed.py` adds eight log reads and a health query to the 128-job workload. It checks that both builds produce the same output and leave all saved files unchanged.
 
+Run `python3 -I benchmarks/codex_noise.py V038 CANDIDATE --tools` on Linux to compare Codex event collection with v0.3.8. A local stand-in emits a command log, then a verified answer with binary output and exit 23. The 9 MiB case checks that the candidate recovers the answer. A log that pushes a single JSON line past 16 MiB must stay unconfirmed. The benchmark records the CLI’s memory high-water mark at the final provider flush, so it misses any later peak.
+
 `codex_noise.py` runs a local Codex stand-in that returns binary program output and a nonzero exit. It varies diagnostic volume independently of the JSON event stream, checks whether a receipt was saved and samples the CLI’s memory high-water mark at the last provider flush. This sample excludes any later growth during final parsing.
 
 `input_transfer_cost.py` feeds 1 MiB of random, mixed and repetitive data through SSH capture. Its local SSH stand-in runs the actual wrapper and checks both output streams, the exit code and the digest of the input. Byte counts cover the remote command, stdin and replies before SSH framing and encryption. CI checks byte savings on random and mixed input and allows up to 512 bytes of overhead on repetitive input. Timing includes the stand-in and workload. Smaller cases exercise the 512-byte boundary and compare command arguments with stdin. The CLI memory sample comes from the end of the request.

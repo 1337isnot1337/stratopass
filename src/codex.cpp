@@ -1,7 +1,6 @@
-#include "metrics.hpp"
+#include "codex_events.hpp"
 
 #include <cstdlib>
-#include <optional>
 #include <string_view>
 #include <utility>
 #ifdef _WIN32
@@ -21,38 +20,6 @@
 
 namespace sf {
 namespace {
-bool thread_uuid(std::string_view id) {
-    if (id.size() != 36) return false;
-    constexpr std::string_view hex = "0123456789abcdefABCDEF";
-    for (size_t i = 0; i < id.size(); ++i) {
-        const bool dash = i == 8 || i == 13 || i == 18 || i == 23;
-        if (dash ? id[i] != '-' : hex.find(id[i]) == hex.npos) return false;
-    }
-    return true;
-}
-
-// A duplicate field can hide a failed turn or a previous answer. Compare
-// decoded key counts with each finished object before using any of its data.
-json parse_event(std::string_view line) {
-    if (line.find('\0') != line.npos) return nullptr;
-    struct Invalid {};
-    size_t keys[32]{};
-    auto validate = [&](int depth, json::parse_event_t kind, json& value) {
-        using Event = json::parse_event_t;
-        if ((kind == Event::object_start || kind == Event::array_start) && depth >= 32)
-            throw Invalid{};
-        if (kind == Event::object_start) keys[depth] = 0;
-        if (kind == Event::key) ++keys[depth - 1];
-        if (kind == Event::object_end && keys[depth] != value.size()) throw Invalid{};
-        return true;
-    };
-    try {
-        return json::parse(line.begin(), line.end(), validate, false);
-    } catch (const Invalid&) {
-        return nullptr;
-    }
-}
-
 // Accept only a whole JSON answer, optionally inside one exact Markdown fence.
 // Leave the contents untouched for duplicate-key and receipt verification.
 std::string_view answer_json(std::string_view text) {
@@ -215,103 +182,20 @@ Outcome run_codex(const Job& j, const Save& save) {
         // The VM enforces the program deadline. Allow setup and delivery
         // of the final receipt even for a one-second program budget.
         p.timeout = j.timeout + 120;
-        p.stdout_limit = 8 * 1024 * 1024;
+        CodexEvents events(save);
+        p.stdout_limit = CodexEvents::wire_limit;
+        p.stdout_sink = [&](std::string_view bytes) { events.append(bytes); };
         // Only stdout carries events. Job stderr comes from the verified receipt.
         p.stderr_limit = 0;
 
         save({{"state", "submitting"}});
         submitted = true;
-        auto result = execute(p);
+        const auto result = execute(p);
         if (result.launch_failed) return {"blocked", {}, "Could not start the Codex CLI"};
-        // Preserve a valid thread ID from the captured prefix. An interrupted or
-        // clipped final line is not evidence that the CLI emitted malformed JSON.
-        const char* delivery_error = nullptr;
-        if (result.cancelled) delivery_error = "Codex CLI wait was cancelled";
-        else if (result.timed_out) delivery_error = "Codex CLI wait timed out";
-        else if (result.stdout_truncated) delivery_error = "Codex CLI event output was truncated";
-        else if (result.code != 0) delivery_error = "Codex CLI exited unsuccessfully";
-        std::string_view events = result.out;
-        std::optional<std::string> answer;
-        bool have_thread = false, complete = false;
-        bool saw_start = false, single_turn = false;
-        json pending_usage;
-        while (!events.empty()) {
-            // A single event can contain both Base64 tails. Parse directly from the capture.
-            const auto nl = events.find('\n');
-            if (result.stdout_truncated && nl == events.npos) break;
-            const auto line = events.substr(0, nl);
-            events.remove_prefix(nl == events.npos ? events.size() : nl + 1);
-            if (line.find_first_not_of(" \t\r") == line.npos) continue;
-            auto event = parse_event(line);
-            const auto kind = event.find("type");
-            if (kind == event.end() || !kind->is_string())
-                return {"unknown", {}, delivery_error ? delivery_error : "Codex CLI returned an invalid event"};
-            const auto& type = kind->get_ref<const std::string&>();
-            // Tool-only turns can precede the answer. A later turn must never
-            // erase an earlier final answer, including a decline or empty text.
-            if (type == "turn.started") {
-                if (answer)
-                    return {"unknown", {}, "Codex started another turn after a final answer"};
-                // A later turn can still supply a receipt. Its counters alone
-                // cannot establish the total across several turns.
-                single_turn = have_thread && !saw_start && !complete;
-                saw_start = true;
-                complete = false;
-                continue;
-            }
-            if (type == "error" || type == "turn.failed" || complete)
-                return {"unknown", {}, "Codex returned a failed or ambiguous turn"};
-            if (type == "thread.started") {
-                const auto& id = event.at("thread_id").get_ref<const std::string&>();
-                if (have_thread || !thread_uuid(id))
-                    return {"unknown", {}, "Codex returned an invalid thread identifier"};
-                have_thread = true;
-                save({{"remote_id", id}});
-            } else if (type == "item.completed") {
-                auto& item = event.at("item");
-                if (item.at("type") != "agent_message") continue;
-                // Older models omit phase. A completed commentary or partial
-                // answer is still an intermediate message, even after backfill.
-                const auto phase = item.find("phase");
-                if (phase != item.end() && !phase->is_null() && *phase != "final_answer") continue;
-                if (!have_thread)
-                    return {"unknown", {}, "Codex returned an answer before identifying the thread"};
-                if (answer)
-                    return {"unknown", {}, "Multiple Codex answers; verify the original session"};
-                answer = std::move(item.at("text").get_ref<std::string&>());
-            } else if (type == "turn.completed") {
-                complete = true;
-                if (!answer || !single_turn) continue;
-                json counts = json::object();
-                bool measured = false;
-                if (event.contains("usage")) {
-                    const auto& usage = event.at("usage");
-                    for (auto key : metrics::codex_fields) {
-                        auto value = usage.find(key);
-                        if (value == usage.end() || !value->is_number_unsigned()) continue;
-                        counts[key] = *value;
-                        measured |= *value != 0;
-                    }
-                }
-                // Some Cloud CLI versions emit all zeros without a usage event.
-                // A completed agent response necessarily used model tokens.
-                if (measured) pending_usage = std::move(counts);
-            }
-        }
-        if (delivery_error) return {"unknown", {}, delivery_error};
-        if (!complete) {
-            if (result.out.find_first_not_of(" \t\r\n") == std::string::npos)
-                return {"unknown", {}, "Codex CLI returned no events"};
-            return {"unknown", {}, "Codex CLI stream ended before turn completion"};
-        }
-        if (!answer || answer->empty())
-            return {"unknown", {}, "Codex CLI reported turn completion without a final answer"};
-        // Only a clean event stream identifies a single completed attempt.
-        // Its model usage is independent of whether the program receipt verifies.
-        if (!pending_usage.is_null()) save({{"usage", pending_usage}});
-        // The answer owns its text. Release the JSONL capture before decoding tails.
-        std::string{}.swap(result.out);
-        const auto& message = *answer;
+        if (const auto* error = events.finish(result)) return {"unknown", {}, error};
+        // Publish single-turn usage only after a complete stream and a clean exit.
+        if (!events.usage().is_null()) save({{"usage", events.usage()}});
+        const auto& message = events.answer();
         // Strict parsing of the whole message rules out a second object.
         // Avoid a discovery parse and a receipt-sized copy on a direct match.
         const auto first = message.find_first_not_of(" \t\r\n");
