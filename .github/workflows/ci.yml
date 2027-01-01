@@ -277,6 +277,15 @@ jobs:
           python3 -I benchmarks/terminal_cost.py "$RUNNER_TEMP/v0310/bin/stratopass" "$PWD/stage/bin/stratopass" --viewport
           bash scripts/install.sh --from "$PWD/dist" --prefix "$RUNNER_TEMP/v0310"
           cmp "$RUNNER_TEMP/v0310/bin/stratopass" "$PWD/stage/bin/stratopass"
+      - name: Measure Gemini command and reply bytes and upgrade from v0.3.11
+        run: |
+          curl --proto '=https' --proto-redir '=https' -fsSL --retry 2 https://github.com/1337isnot1337/stratopass/releases/download/v0.3.11/stratopass-linux-x86_64.tar.gz -o "$RUNNER_TEMP/v0311.tar.gz"
+          echo "203735bf11c403ca963088b27dafdfe751778f82f4b046482796430cf7db5faa  $RUNNER_TEMP/v0311.tar.gz" | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/v0311"
+          tar -xzf "$RUNNER_TEMP/v0311.tar.gz" -C "$RUNNER_TEMP/v0311" bin/stratopass
+          python3 -I benchmarks/terminal_cost.py "$RUNNER_TEMP/v0311/bin/stratopass" "$PWD/stage/bin/stratopass" --receipts
+          bash scripts/install.sh --from "$PWD/dist" --prefix "$RUNNER_TEMP/v0311"
+          cmp "$RUNNER_TEMP/v0311/bin/stratopass" "$PWD/stage/bin/stratopass"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: verified-release
