@@ -137,6 +137,39 @@ The [Linux x86-64 check](https://github.com/1337isnot1337/stratopass/actions/run
 
 With `--one-per-account`, the second worker starts on the other account. [The benchmark](https://github.com/1337isnot1337/stratopass/blob/v0.3.18/benchmarks/batch_accounts.py) checks that jobs on each account run in file order and that results come back in the original order. These timings exclude network and provider startup.
 
+### Keeping build logs out of the terminal
+
+The [Linux check](https://github.com/1337isnot1337/stratopass/actions/runs/53117439779/job/164487411732) ran a local Python program that wrote 512 KiB each to stdout and stderr. The table counts the bytes the CLI sent to the terminal, including newlines.
+
+| Command | Exit 0 | Exit 23 | Exit 125 |
+| --- | ---: | ---: | ---: |
+| v0.3.22 `run` | 1,048,576 B | 1,048,576 B | 1,048,576 B |
+| v0.3.22 `run --json` | 216 B | 252 B | 253 B |
+| v0.3.23 `run --brief` | 24 B | 27 B | 28 B |
+
+All nine jobs replayed both streams byte for byte with `result ID --require-complete`. Exit 125 came from the program, so the summary ended in `failed` and `125`. An unconfirmed job would show `unknown` and a dash.
+
+`--brief` saves terminal output for noisy commands. A silent command prints more with this flag. It leaves log storage and provider traffic unchanged.
+
+```sh
+python3 benchmarks/run_brief.py /path/to/v0.3.22/stratopass /path/to/v0.3.23/stratopass
+```
+
+### Waking the next job in the queue
+
+The [Linux check](https://github.com/1337isnot1337/stratopass/actions/runs/53117439779/job/164487411732) put a job behind another waiter on the same account. It measured the time from the earlier waiter leaving the queue until a local SSH stand-in returned a verified result. The earlier waiter left at five different points in the 250 ms polling interval.
+
+| Median across five handoffs | v0.3.22 | v0.3.23 |
+| --- | ---: | ---: |
+| Release to result | 128.3 ms | 3.6 ms |
+| CPU for the whole command | 5.4 ms | 5.4 ms |
+
+The test also opened and closed the file while the first waiter still held its lock. That left the second job in line. Both versions ran it once after the lock was released. This measures local scheduling delay, excluding time spent waiting for other jobs and cloud execution.
+
+```sh
+python3 benchmarks/slot_handoff.py /path/to/v0.3.22/stratopass /path/to/v0.3.23/stratopass --ticket
+```
+
 ### Finding unconfirmed jobs on one account
 
 The [Linux check](https://github.com/1337isnot1337/stratopass/actions/runs/53114610866/job/164478039009) found the ten newest jobs in state `unknown` for one account. It used a synthetic history of 5,000 jobs on ten accounts with 12 matching records.
