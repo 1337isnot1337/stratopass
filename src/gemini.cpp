@@ -23,6 +23,29 @@ using namespace std::chrono_literals;
 namespace {
 using Clock = std::chrono::steady_clock;
 
+struct PaneSize {
+    size_t columns, rows, full_columns;
+};
+
+PaneSize pane_size(size_t command, size_t tail, bool modern) {
+    // Leave room for the paste, JSON, two Base64 streams, 20 rows of UI
+    // and 16 columns of line decorations. The full view always has 80 rows.
+    const auto cells = [&](size_t limit) { return command + 512 + 8 * ((limit + 2) / 3); };
+    const auto width = [&](size_t limit) { return 16 + (cells(limit) + 59) / 60; };
+    const auto full = std::clamp<size_t>((width(tail) + 127) / 128 * 128, 256, 4096);
+    // Keep the widest view when even a full redraw may need scrollback.
+    if (!modern || full == 4096) return {full, 80, full};
+
+    // Keep both requested tails when they fit the ordinary pane. For large
+    // limits agy 1.6.7+ can redraw a clipped result on the original client.
+    const auto limit = full > 512 ? std::min<size_t>(tail, 4096) : tail;
+    const auto columns = std::max<size_t>(160, (width(limit) + 31) / 32 * 32);
+    if (columns == full) return {full, 80, full};
+    const auto usable = columns - 16;
+    const auto rows = 20 + (cells(limit) + usable - 1) / usable;
+    return {columns, std::max<size_t>(40, (rows + 3) / 4 * 4), full};
+}
+
 std::string conversation_id(std::string id) {
     // /resume in the TUI accepts prefixes. Batch jobs must pin the whole ID.
     if (id.size() != 36) return {};
@@ -407,28 +430,16 @@ Outcome run_gemini(const Job &job, const Save &save) {
         // byte cap as well as limiting the number of captured history rows.
         p.limit = 4 * 1024 * 1024;
         Terminal terminal(p);
-        // Budget space for the command, JSON and two Base64 tails. Keep
-        // 20 of the 80 rows for the UI and 16 columns for line decorations.
-        // Very large replies still use the widest pane plus scrollback.
-        const auto columns_for = [&](size_t tail) {
-            const auto chars = command.size() + 512 + 8 * ((tail + 2) / 3);
-            const auto needed = 16 + (chars + 59) / 60;
-            return std::clamp<size_t>((needed + 127) / 128 * 128, 256, 4096);
-        };
         const bool modern = major > 1 || minor > 6 || patch >= 7;
-        const auto full = columns_for(job.tail);
-        // agy 1.6.7 can redraw a clipped reply in place. While the program
-        // runs, reserve space for the paste and a normal-sized reply. Keep
-        // the widest pane for replies that may need scrollback even there.
-        const auto initial = modern && job.tail > 4096 && full > 512 && full < 4096
-                                 ? std::max<size_t>(512, columns_for(4096)) : full;
-        auto launch = [&](size_t columns) {
-            Args args{"new-session", "-d", "-x", std::to_string(columns), "-y", "80", agy,
-                      "--settings", client_settings(modern), "--remote-agent"};
+        const auto [initial, rows, full] = pane_size(command.size(), job.tail, modern);
+        auto launch = [&](size_t columns, size_t height = 80) {
+            Args args{
+                "new-session",          "-d", "-x",         std::to_string(columns), "-y",
+                std::to_string(height), agy,  "--settings", client_settings(modern), "--remote-agent"};
             if (!fresh) args.insert(args.end(), {"--resume", id});
             return args;
         };
-        terminal.call(launch(initial));
+        terminal.call(launch(initial, rows));
         const auto marker = "{\"job\":\"" + job.id + "\"";
         size_t previous_hints = 0;
         std::string previous;
@@ -456,7 +467,8 @@ Outcome run_gemini(const Job &job, const Save &save) {
                 // A fresh remote workspace can be idle before agy assigns a UUID.
                 if (fresh && !bash && missing_id) {
                     const auto now = Clock::now();
-                    if (!missing_since) missing_since = now;
+                    if (!missing_since)
+                        missing_since = now;
                     else if (now - *missing_since > 2s)
                         throw std::runtime_error(
                             "Fresh Gemini session has no conversation UUID. Send a first message "
