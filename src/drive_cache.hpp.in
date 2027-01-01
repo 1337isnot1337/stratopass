@@ -1,0 +1,5 @@
+#pragma once
+
+namespace sf {
+inline constexpr char drive_cache[] = R"SP_CACHE(@SP_CACHE@)SP_CACHE";
+} // namespace sf

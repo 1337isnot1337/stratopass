@@ -51,7 +51,7 @@ _stratopass() {
     else
         case $cmd in
             run|submit|accounts)
-                local start=2 have_bin=0 have_env=0 have_input=0 have_files=0 have_list=0 piped=0 wait_slot=0 limit='' run_format=''
+                local start=2 have_bin=0 have_env=0 have_input=0 have_files=0 have_list=0 cached=0 piped=0 wait_slot=0 limit='' run_format=''
                 if [[ $cmd == accounts ]]; then
                     # Only "accounts add NAME" takes options after the name.
                     [[ ${COMP_WORDS[2]} == add && COMP_CWORD -ge 4 ]] || return 0
@@ -70,6 +70,7 @@ _stratopass() {
                                 if [[ $pending == --stdin ]]; then have_input=1; else script=1; fi
                                 if [[ ${COMP_WORDS[i]} == - ]]; then piped=1; fi
                                 ;;
+                            --cache) cached=1 ;;
                             --file) have_files=1 ;;
                             --files0-from) have_files=1; have_list=1 ;;
                             --wait-slot) wait_slot=1 ;;
@@ -93,6 +94,9 @@ _stratopass() {
                     --provider)
                         if [[ $limit == --capture ]]; then
                             words='codex ssh'
+                        elif (( cached )); then
+                            words='codex ssh'
+                            (( workspace )) || words+=' local'
                         elif (( have_env )); then
                             words='codex-agent'
                         else
@@ -103,7 +107,7 @@ _stratopass() {
                             fi
                         fi
                         ;;
-                    -w|--workspace|--profile|--account|--env|--timeout|--wait-slot|--tail|--capture) return 0 ;;
+                    -w|--workspace|--profile|--account|--env|--timeout|--wait-slot|--tail|--capture|--cache) return 0 ;;
                     --cwd) compopt -o dirnames; return 0 ;;
                     --bin) compopt -o default; return 0 ;;
                     --file)
@@ -123,9 +127,14 @@ _stratopass() {
                             words='--timeout --cwd --'
                             [[ $run_format == --brief || $run_format == --require-complete ]] || words+=' --json --dry-run'
                             [[ $cmd == run && -z $run_format ]] && words+=' --brief --require-complete'
-                            (( script || have_input )) || words+=' --file'
-                            (( script || have_input || have_list )) || words+=' --files0-from'
-                            (( script || have_files )) || words+=' --script --python'
+                            if (( !script && !have_files && !cached && !have_env )); then
+                                case ${provider:-codex} in
+                                    codex|ssh|local|--account|--profile) words+=' --cache' ;;
+                                esac
+                            fi
+                            (( cached || script || have_input )) || words+=' --file'
+                            (( cached || script || have_input || have_list )) || words+=' --files0-from'
+                            (( cached || script || have_files )) || words+=' --script --python'
                             (( have_input || have_files )) || words+=' --stdin'
                             if (( !workspace && !wait_slot )) && [[ -z $provider || $provider == --account ]]; then
                                 words+=' --wait-slot'

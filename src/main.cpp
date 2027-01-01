@@ -2,6 +2,7 @@
 #include "directories.hpp"
 #include "accounts.hpp"
 #include "completions.hpp"
+#include "drive_cache.hpp"
 #include "outcome.hpp"
 #include "transfer_stream.hpp"
 #include <algorithm>
@@ -92,6 +93,8 @@ constexpr auto usage = R"(StratoPass 0.3.37  |  Run programs on cloud workspaces
   --wait-slot SEC     wait for that account's local lock, 0..86400 (default 0)
   --env ID            select a saved environment for codex-agent
   --capture BYTES     retain only each stream's suffix on SSH (needs Python 3)
+  --cache REMOTE:KEY:DIR
+                      restore and save a build directory with rclone on SSH or Unix local
   --profile NAME      load a remote profile from stratopass/config.json
   --script FILE       send a shell script (- reads stdin), args follow --
   --python FILE       send a Python 3 script (- reads stdin), args follow --
@@ -227,6 +230,7 @@ int number(const std::string &s, int lo, int hi) {
 
 struct Request {
     Job job;
+    std::string cache_spec;
     bool dry = false, machine = false, compact = false, strict = false;
 };
 
@@ -319,6 +323,24 @@ struct BatchCache {
     }
 };
 
+// Only accept a named remote, a case-stable key and one directory in the checkout.
+// In particular an inline rclone backend, option or absolute path cannot be a target.
+void check_cache(const std::string &spec) {
+    constexpr std::string_view lower = "abcdefghijklmnopqrstuvwxyz0123456789";
+    constexpr std::string_view alnum = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
+    auto valid = [](std::string_view part, std::string_view chars) {
+        return !part.empty() && part.size() <= 128 && chars.find(part.front()) != chars.npos &&
+               std::all_of(part.begin(), part.end(), [chars](char c) {
+                   return chars.find(c) != chars.npos || c == '-' || c == '_' || c == '.';
+               });
+    };
+    const std::string_view value(spec);
+    const auto a = value.find(':'), b = value.rfind(':');
+    if (a == b || !valid(value.substr(0, a), alnum) ||
+        !valid(value.substr(a + 1, b - a - 1), lower) || !valid(value.substr(b + 1), alnum))
+        throw Error("expected --cache REMOTE:lowercase-key:DIR with a single directory name");
+}
+
 Request parse(const Args &args, std::string_view action, json *preflight = nullptr,
               Script body = {}, BatchCache *cache = nullptr) {
     Request r;
@@ -327,7 +349,7 @@ Request parse(const Args &args, std::string_view action, json *preflight = nullp
     static const std::set<std::string> allowed{
         "--account",  "--env",       "--capture", "--profile", "--provider", "--workspace",
         "--timeout",  "--tail",      "--script",  "--python",  "--cwd",      "--stdin",
-        "--wait-slot", "--file",      "--files0-from"};
+        "--wait-slot", "--file",      "--files0-from", "--cache"};
     auto it = args.begin();
     for (; it != args.end() && *it != "--"; ++it) {
         auto key = *it == "-w" ? "--workspace" : *it;
@@ -400,6 +422,16 @@ Request parse(const Args &args, std::string_view action, json *preflight = nullp
             throw Error("--capture is for SSH or codex only and cannot be combined with --tail");
         j.capture = true;
         j.tail = number(options.at("--capture"), 0, 1048576);
+    }
+    if (options.contains("--cache")) {
+        bool supported = j.provider == "ssh" || j.provider == "codex";
+#ifndef _WIN32
+        supported |= j.provider == "local";
+#endif
+        if (!supported || staging || options.contains("--python") || options.contains("--script"))
+            throw Error("--cache requires -- PROGRAM on SSH, Codex SSH or Unix local without --file inputs");
+        r.cache_spec = options.at("--cache");
+        check_cache(r.cache_spec);
     }
     if (options.contains("--cwd")) j.cwd = options.at("--cwd");
     if (options.contains("--wait-slot")) {
@@ -1226,6 +1258,7 @@ int start(Request r, bool submit, json *result = nullptr, const CommandPreview *
     if (!j.account.empty()) m["account"] = j.account;
     if (j.wait_slot) m["wait_slot"] = j.wait_slot;
     if (j.capture) m["capture"] = true;
+    if (!r.cache_spec.empty()) m["cache"] = true;
     if (j.python_script) m["python_script"] = true;
     if (j.files) m["files"] = j.files;
     if (r.dry) {
@@ -1242,6 +1275,10 @@ int start(Request r, bool submit, json *result = nullptr, const CommandPreview *
         return 0;
     }
     if (j.files) file_command(j);
+    if (!r.cache_spec.empty()) {
+        // Isolated Python imports no code from the checkout. Preserve argv and stdin.
+        j.argv.insert(j.argv.begin(), {"python3", "-I", "-S", "-c", drive_cache, r.cache_spec});
+    }
     // Persist named SSH targets for reconciliation, never a free-form string.
     constexpr auto alias_chars = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_.-";
     if ((j.provider != "codex" && j.provider != "ssh") ||
