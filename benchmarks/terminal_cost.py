@@ -6,6 +6,7 @@ excluding tmux, Raft and receipt framing. Job IDs are fixed-width hex.
 
 With v0.3.10 first, append --viewport to compare terminal dimensions.
 These are cell counts, not estimates of memory, network traffic or CPU.
+With v0.3.11 first, append --receipts to count both the command and reply.
 """
 from base64 import b64encode
 from hashlib import shake_256
@@ -25,6 +26,11 @@ PROBE = r"""#!/bin/sh
 set -eu
 if IFS= read -r line; then exit 91; fi
 printf '%s\000' "$@" >> arguments
+if [ -f sample.out ]; then
+    /bin/cat sample.out
+    /bin/cat sample.err >&2
+    exit "$1"
+fi
 printf '%s\000' "$@"
 printf 'diagnostic\000\377\033[2m\r' >&2
 exit "$1"
@@ -83,7 +89,7 @@ esac
 """.replace("@SESSION@", SESSION)
 
 
-def sample(binary, provider, workspace, args, tail, *, viewport=False):
+def sample(binary, provider, workspace, args, tail, *, viewport=False, streams=None):
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp).resolve()
         state = root / "state"
@@ -91,6 +97,9 @@ def sample(binary, provider, workspace, args, tail, *, viewport=False):
         (root / "python3").symlink_to(sys.executable)
         if viewport:
             (root / "viewport").touch()
+        if streams is not None:
+            (root / "sample.out").write_bytes(streams[0])
+            (root / "sample.err").write_bytes(streams[1])
         tools = TOOLS.replace("1.6.4", "1.6.7") if viewport else TOOLS
         for name in ("agy", "tmux", "raft", "argv probe"):
             path = root / name
@@ -100,6 +109,7 @@ def sample(binary, provider, workspace, args, tail, *, viewport=False):
         direct = subprocess.run(["/bin/sh", "-c", SCRIPT, "stratopass", *args], cwd=root, env=env,
                                 stdin=subprocess.DEVNULL, capture_output=True, timeout=3)
         observed = root / "arguments"
+        arguments = observed.read_bytes()
         observed.unlink()
         cmd = [binary, "run", "--json", "--provider", provider, "-w", workspace,
                "--tail", str(tail), "--script", "-", "--", *args]
@@ -108,7 +118,8 @@ def sample(binary, provider, workspace, args, tail, *, viewport=False):
         job, = (state / "jobs").iterdir()
         if (direct.returncode != 23 or result.returncode != 23 or result.stderr or
                 report["provider"] != provider or report["state"] != "failed" or report["exit"] != 23 or
-                report["id"] != job.name or observed.read_bytes() != direct.stdout):
+                report["id"] != job.name or observed.read_bytes() != arguments or
+                (streams is not None and streams != (direct.stdout, direct.stderr))):
             raise ValueError("terminal execution mismatch")
         for key, data in (("stdout", direct.stdout), ("stderr", direct.stderr)):
             if ((job / key).read_bytes() != data[-tail:] or
@@ -134,15 +145,47 @@ def sample(binary, provider, workspace, args, tail, *, viewport=False):
                 raise ValueError("undersized terminal")
             return dict(columns=columns, rows=rows, cells=columns * rows, paste_bytes=len(wire),
                         final_columns=width, final_cells=width * height)
+        if streams is not None:
+            reply = (root / "pane").read_bytes()
+            packet = json.loads(reply)
+            return dict(command_bytes=len(wire), reply_bytes=len(reply), total_bytes=len(wire) + len(reply),
+                        compressed=[k for k in ("stdout", "stderr") if k + "_zlib" in packet])
         return len(wire)
 
 
+def receipts(builds):
+    reference = (Path(__file__).resolve().parents[1] / "docs" / "reference.md").read_bytes()
+    noise = shake_256(b"terminal-incompressible").digest(44500 + 64)
+    log = b"".join(f"src/module_{i}.cpp:42: warning: unused parameter 'path'\n".encode()
+                   for i in range(1000))
+    report = {}
+    for name, tail, streams, expected in (
+            ("default", 4096, (log, b""), []),
+            ("short", 44500, (b"ok\n", b""), []),
+            ("reference", 44500, (reference, b""), ["stdout"]),
+            ("build_log", 44500, (log, log[::-1]), ["stdout", "stderr"]),
+            ("mixed", 44500, (noise, log), ["stderr"]),
+            ("binary", 44500, (noise, noise[::-1]), [])):
+        old, new = (sample(path, "gemini", SESSION, ARGS, tail, streams=streams) for path in builds)
+        if old["compressed"] or new["compressed"] != expected:
+            raise ValueError("unexpected stream encoding")
+        saved = old["total_bytes"] - new["total_bytes"]
+        if ((expected and saved <= 0) or (not expected and old["reply_bytes"] != new["reply_bytes"]) or
+                (name == "default" and saved != 0) or saved < -256):
+            raise ValueError("command and reply size regression")
+        report[name] = dict(v0311=old, candidate=new, saved_bytes=saved)
+    return report
+
+
 def main():
-    if len(sys.argv) < 3 or sys.argv[3:] not in ([], ["--viewport"]):
-        raise SystemExit("usage: terminal_cost.py BASELINE CANDIDATE [--viewport]")
+    if len(sys.argv) < 3 or sys.argv[3:] not in ([], ["--viewport"], ["--receipts"]):
+        raise SystemExit("usage: terminal_cost.py BASELINE CANDIDATE [--viewport | --receipts]")
     builds = [Path(arg).resolve(strict=True) for arg in sys.argv[1:3]]
     if builds[0].samefile(builds[1]):
         raise SystemExit("terminal benchmark requires distinct builds")
+    if sys.argv[3:] == ["--receipts"]:
+        print(json.dumps(receipts(builds), separators=(",", ":")))
+        return
     # Stay above the historical 2048-byte switch even after input compression.
     large = b64encode(shake_256(b"stratopass-terminal").digest(3072)).decode("ascii")
     report = {}
@@ -151,7 +194,10 @@ def main():
         for name, args, tail in (("short", ARGS, 7), ("medium", [*ARGS, large], 8192),
                                  ("short_reply", ARGS, 44500),
                                  ("large_tail", [*ARGS, long_arg, "z" * 44500], 44500)):
-            old, new = (sample(path, "gemini", SESSION, args, tail, viewport=True) for path in builds)
+            # Keep the redraw path covered even if repetitive output is compressed.
+            streams = (shake_256(b"viewport").digest(tail), b"") if name == "large_tail" else None
+            old, new = (sample(path, "gemini", SESSION, args, tail, viewport=True, streams=streams)
+                        for path in builds)
             if (new["cells"] > old["cells"] or new["final_cells"] > old["final_cells"] or
                     (name == "short_reply" and not new["cells"] == new["final_cells"] < old["cells"]) or
                     (name == "large_tail" and not new["cells"] < new["final_cells"] < old["cells"])):

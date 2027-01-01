@@ -2,6 +2,7 @@
 
 #include <string_view>
 #include <utility>
+#include <zlib.h>
 
 namespace sf {
 namespace {
@@ -140,7 +141,8 @@ json parse_receipt(std::string_view input, const std::string& id, bool* claims_j
     if (keys == 7) {
         if (!text("o") || !text("e") || !text("h") || !number("od") || !number("ed"))
             return nullptr;
-    } else if (!text("stdout") || !text("stderr") || !text("stdout_sha256") || !text("stderr_sha256") ||
+    } else if (text("stdout") == text("stdout_zlib") || text("stderr") == text("stderr_zlib") ||
+               !text("stdout_sha256") || !text("stderr_sha256") ||
                !number("stdout_dropped") || !number("stderr_dropped")) {
         return nullptr;
     }
@@ -167,12 +169,35 @@ void verify_compact(const Job& j, const json& r, size_t limit) {
     if (sha256_base64(fields) != digest) throw std::runtime_error("Invalid compact receipt digest");
 }
 
+std::string inflate_tail(std::string& input, size_t limit) {
+    // The job, never the received data, sets the allocation bound. Leave
+    // one spare byte to distinguish an exact fit from an oversized stream.
+    if (limit < 8192 || limit > 1024 * 1024 || input.size() > limit)
+        throw std::runtime_error("Invalid compressed receipt size");
+    std::string output(limit + 1, '\0');
+    z_stream stream{};
+    stream.next_in = reinterpret_cast<Bytef*>(input.data());
+    stream.avail_in = static_cast<uInt>(input.size());
+    stream.next_out = reinterpret_cast<Bytef*>(output.data());
+    stream.avail_out = static_cast<uInt>(output.size());
+    if (inflateInit(&stream) != Z_OK) throw std::runtime_error("Could not decode compressed receipt");
+    const auto code = inflate(&stream, Z_FINISH);
+    inflateEnd(&stream);
+    if (code != Z_STREAM_END || stream.avail_in || stream.total_out > limit ||
+        stream.total_out < 1024 || stream.total_out <= input.size() + 128)
+        throw std::runtime_error("Invalid compressed receipt stream");
+    output.resize(stream.total_out);
+    return output;
+}
+
 std::string decode_tail(json& r, const std::string& name, size_t limit, bool compact) {
     // Release this Base64 buffer before decoding the next stream.
-    auto encoded = std::move(r.at(name).get_ref<std::string&>());
+    const bool compressed = !compact && r.contains(name + "_zlib");
+    auto encoded = std::move(r.at(compressed ? name + "_zlib" : name).get_ref<std::string&>());
     if (encoded.size() > 4 * ((limit + 2) / 3))
         throw std::runtime_error("Receipt stream exceeds tail limit");
     auto bytes = b64_decode(encoded);
+    if (compressed) bytes = inflate_tail(bytes, limit);
     if (bytes.size() > limit || (!compact && r.at(name + "_sha256").get_ref<const std::string&>() != sha256(bytes)))
         throw std::runtime_error("Invalid receipt stream size or digest");
     return bytes;
@@ -306,6 +331,8 @@ std::optional<Outcome> try_import_receipt(const Job& j, std::string_view respons
     const auto limit = static_cast<size_t>(j.tail);
     const bool compact = r.contains("h");
     if (compact) verify_compact(j, r, limit);
+    if (j.provider != "gemini" && (r.contains("stdout_zlib") || r.contains("stderr_zlib")))
+        throw std::runtime_error("Unexpected compressed receipt");
     const auto out = decode_tail(r, compact ? "o" : "stdout", limit, compact);
     const auto err = decode_tail(r, compact ? "e" : "stderr", limit, compact);
     const int code = r.at("exit").get<int>();

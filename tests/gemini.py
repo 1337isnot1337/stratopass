@@ -252,7 +252,8 @@ from pathlib import Path
 with (Path(os.environ["HOME"]) / "runs").open("ab") as f:
     f.write(b"ran\n" + sys.stdin.buffer.read())
 if sys.argv[-1] == "large-output":
-    sys.stdout.buffer.write(bytes(range(256)) * 1024)
+    import hashlib
+    sys.stdout.buffer.write(hashlib.shake_256(b"scrollback").digest(256 * 1024))
 elif sys.argv[-1] == "receipt-output":
     import hashlib
     # The offline fixture can see the synthetic job ID. Print a complete
@@ -485,7 +486,7 @@ def check(mode, screens, actions, code=None, workspace=conversation, *, redraw=F
                 assert example["job"] == job["id"] and example["exit"] == 23
                 assert tail == b"\x00\xffctrl+o to expand" + b"x" * 3500
             elif scrollback:
-                assert out.read_bytes() == result.stdout == bytes(range(256)) * 1024
+                assert out.read_bytes() == result.stdout == shake_256(b"scrollback").digest(256 * 1024)
                 assert job["stdout_dropped"] == job["stderr_dropped"] == 0, job
             else:
                 assert json.loads(out.read_bytes()) == args

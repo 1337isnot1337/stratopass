@@ -5,6 +5,7 @@
 #include <iostream>
 #include <limits>
 #include <system_error>
+#include <zlib.h>
 
 namespace {
 using sf::json;
@@ -207,6 +208,56 @@ void test_receipts() {
           sf::read_file(job.dir / "stderr", job.tail) == large_err, "large stream bytes changed");
 }
 
+void test_compressed_tails() {
+    TempDir temp;
+    sf::Job job;
+    job.dir = temp.path;
+    job.id = "compressed";
+    job.provider = "gemini";
+    job.tail = 8192;
+    const auto pack = [](const std::string& body) {
+        const auto n = static_cast<uLong>(body.size());
+        auto size = compressBound(n);
+        std::string result(size, '\0');
+        check(compress2(reinterpret_cast<Bytef*>(result.data()), &size,
+                        reinterpret_cast<const Bytef*>(body.data()), n, Z_BEST_SPEED) == Z_OK,
+              "could not build test stream");
+        result.resize(size);
+        return result;
+    };
+    std::string out(job.tail, 'x');
+    out[0] = '\0';
+    out.back() = '\xff';
+    const auto packed = pack(out);
+    const json valid = {{"job", job.id}, {"exit", 23}, {"stdout_zlib", sf::b64_encode(packed)},
+                        {"stdout_dropped", 11}, {"stdout_sha256", sf::sha256(out)},
+                        {"stderr", "AA=="}, {"stderr_dropped", 0}, {"stderr_sha256", sf::sha256("\0"s)}};
+    auto reject = [&](const json& changes, const std::string& label) {
+        auto bad = valid;
+        bad.update(changes);
+        expect_rejection(job, bad.dump(), label);
+    };
+    const auto response = valid.dump();
+    check(sf::find_receipt(response, job.id) == response, "compressed receipt not found");
+    const auto result = sf::import_receipt(job, response);
+    check(result.state == "failed" && result.code == 23, "compressed exit changed");
+    check(json::parse(sf::read_file(job.dir / "receipt.json", 1024)).at("stdout_dropped") == 11,
+          "compressed drop count changed");
+    reject({{"stdout", "AA=="}}, "two representations of stdout");
+    reject({{"stdout_sha256", sf::sha256(packed)}}, "digest over compressed bytes");
+    reject({{"stdout_zlib", sf::b64_encode(packed.substr(0, packed.size() - 1))}}, "truncated zlib stream");
+    reject({{"stdout_zlib", sf::b64_encode(packed + "X")}}, "trailing garbage after zlib");
+    reject({{"stdout_zlib", sf::b64_encode(packed + packed)}}, "second zlib member");
+    reject({{"stdout_zlib", sf::b64_encode(pack(out + "x"))}, {"stdout_sha256", sf::sha256(out + "x")},
+            {"stdout_dropped", 0}}, "inflated stream larger than the tail");
+    reject({{"stdout_zlib", sf::b64_encode(pack(out.substr(1)))},
+            {"stdout_sha256", sf::sha256(out.substr(1))}}, "short inflated stream with a drop count");
+    job.provider = "codex-agent";
+    expect_rejection(job, response, "compressed receipt from another provider");
+    check(sf::read_file(job.dir / "stdout", job.tail) == out &&
+          sf::read_file(job.dir / "stderr", job.tail) == "\0"s, "rejected reply replaced saved bytes");
+}
+
 void test_compact_receipts() {
     TempDir temp;
     sf::Job job;
@@ -297,6 +348,7 @@ void test_compact_receipts() {
 int main() {
     try {
         test_receipts();
+        test_compressed_tails();
         test_compact_receipts();
     } catch (const std::exception& e) {
         std::cerr << "receipt test failed: " << e.what() << '\n';

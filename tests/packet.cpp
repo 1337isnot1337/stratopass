@@ -29,6 +29,33 @@ struct TempDir {
     }
 };
 
+void check_gemini_output() {
+    TempDir temp;
+    sf::Job job;
+    job.id = "gemini-output";
+    job.provider = "gemini";
+    job.dir = temp.path;
+    job.tail = 8192;
+    job.timeout = 5;
+    job.argv = {"python3", "-I", "-c",
+                "import sys;sys.stdout.buffer.write(b'x'*9000);sys.stderr.buffer.write(b'ok');sys.exit(23)"};
+    const auto source = sf::python_source(job);
+    for (bool missing : {false, true}) {
+        sf::Proc p;
+        p.args = {"python3", "-I", "-c", (missing ? "import sys;sys.modules['zlib']=None\n" : "") + source};
+        p.cwd = job.dir;
+        p.timeout = 10;
+        const auto result = sf::execute(p);
+        if (result.code || !result.err.empty()) throw std::runtime_error("Gemini output wrapper failed");
+        const auto reply = sf::json::parse(result.out);
+        if (!reply.contains(missing ? "stdout" : "stdout_zlib") || !reply.contains("stderr") ||
+            reply.at("stdout_dropped") != 808 || sf::import_receipt(job, result.out).code != 23 ||
+            sf::read_file(job.dir / "stdout", 8192) != std::string(8192, 'x') ||
+            sf::read_file(job.dir / "stderr", 8192) != "ok")
+            throw std::runtime_error("Gemini output changed with optional zlib");
+    }
+}
+
 void check(const sf::Job& j, int code, const std::string& out, const std::string& err,
            [[maybe_unused]] bool expect_orphan = false) {
     const bool compact = j.provider == "codex-agent";
@@ -208,6 +235,7 @@ exit 37
 
 int main() try {
     check_claude_packet();
+    check_gemini_output();
 
     // Match the fixed shell-hello workload in benchmarks/prompt_size.py.
     sf::Job hello;

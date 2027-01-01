@@ -233,9 +233,20 @@ for k,x,n in zip('oe',buf,s):r[k],r[k+'d']=B(x),n-len(x)
 r['h']=B()py" + digest + ")\n";
         }
     } else {
-        source += R"py(for k,x,total in zip(['stdout','stderr'],buf,s):
- r[k]=b.b64encode(x).decode()
- r[k+'_dropped']=total-len(x)
+        // Keep default requests byte-for-byte unchanged. Also leave space
+        // for the Base64 fallback near Linux's 128 KiB argument limit.
+        const bool pack = j.provider == "gemini" && j.tail >= 8192 && source.size() < 95 * 1024;
+        source += "for k,x,total in zip(['stdout','stderr'],buf,s):\n";
+        if (pack) {
+            source += R"py( try: y=__import__('zlib').compress(x,1) if len(x)>=1024 else x
+ except ImportError: y=x
+ c=len(y)+128<len(x)
+ r[k+('_zlib' if c else '')]=b.b64encode(y if c else x).decode()
+)py";
+        } else {
+            source += " r[k]=b.b64encode(x).decode()\n";
+        }
+        source += R"py( r[k+'_dropped']=total-len(x)
  r[k+'_sha256']=hashlib.sha256(x).hexdigest()
 )py";
     }

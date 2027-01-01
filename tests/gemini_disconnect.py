@@ -1,4 +1,5 @@
 """Collect a final frame, a late reply or a clipped reply in a private tmux."""
+from hashlib import shake_256
 import json
 import os
 from pathlib import Path
@@ -110,12 +111,13 @@ def check(root, retained, resize=None):
     env = dict(PATH=tmp + os.pathsep + os.environ["PATH"], HOME=tmp,
                STRATO_STATE=str(root / "state"), LANG="C.UTF-8")
     tail = 44500 if resize else 4500
-    out = b"payload\0" * ((tail + 300) // 8)
-    err = b"diagnostic" * ((tail + 500) // 10)
-    program = ("from pathlib import Path; import sys; "
+    # Use incompressible bytes so the resize test still has to redraw.
+    out = shake_256(b"out").digest(tail + 300)
+    err = shake_256(b"err").digest(tail + 500)
+    program = ("from pathlib import Path; import hashlib, sys; "
                "Path.home().joinpath('runs').open('ab').write(b'x'); "
-               f"sys.stdout.buffer.write(b'payload\\0' * {len(out) // 8}); "
-               f"sys.stderr.write('diagnostic' * {len(err) // 10}); sys.exit(23)")
+               f"sys.stdout.buffer.write(hashlib.shake_256(b'out').digest({len(out)})); "
+               f"sys.stderr.buffer.write(hashlib.shake_256(b'err').digest({len(err)})); sys.exit(23)")
     result = subprocess.run([cli, "run", "--provider", "gemini", "-w", conversation,
                              "--tail", str(tail), "--", sys.executable, "-I", "-c", program],
                             stdin=subprocess.DEVNULL, cwd=tmp, env=env, capture_output=True, timeout=30)
