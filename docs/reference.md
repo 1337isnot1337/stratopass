@@ -205,7 +205,9 @@ Health reads local job metadata for the last day by default. Use `--brief` for a
 
 When an account lock prevents dispatch, the job counts as `blocked`. For these jobs, `health --json` includes the total in `reason_counts.account_slot_busy` and counts by alias in `account_slot_busy_counts`. Both fields are omitted when there are no matches. The full text report shows `slot_busy` on affected account lines. Counts cover the entire reporting window and exclude older diagnostics that also indicated quota or configuration problems.
 
-`health --json` groups measured waits by account in `account_slot_wait_ms`. Each entry gives the total and mean in milliseconds, including zero waits, cancellations and expired waits. `known` counts the measurements. Jobs with a wait budget but no usable measurement count as `unknown` and don’t affect the mean. The text report shows the total with `+?` if any measurements are missing.
+Run `stratopass health --account NAME` to see how many jobs are queued and how old the oldest one is. In JSON, `account_queue` lists `jobs` and `oldest_ms` for accounts with queued jobs in the selected time window. These jobs count toward `active`. Their age includes preflight checks and time waiting for the account.
+
+`health --json` groups completed waits by account in `account_slot_wait_ms`. Each entry gives the total and mean in milliseconds, including zero waits, cancellations and expired waits. `known` counts the measurements. Jobs with a wait budget but no usable measurement count as `unknown` and don’t affect the mean. The text report shows the total with `+?` if any measurements are missing.
 
 Health reports inconsistent states and exits as `unknown` with `reason=invalid_metadata`. The optional `reason_counts.invalid_metadata` total covers the whole window. These records cannot trigger provider diagnostics or collection advice. Health accepts older records that omit a null exit. Program exits range from 0 to 255, except for local Windows jobs, which retain the signed process status.
 
@@ -225,7 +227,7 @@ With agy 1.6.7 or later, StratoPass can start with a smaller terminal even when 
 
 In `health --json`, `terminal_capture_failed` identifies a lost terminal read, `session_unverified` means the original idle session could not be verified, and `receipt_conflict` means the terminal showed ambiguous results. These jobs remain `unknown`.
 
-When recovery occurs, `health --json` includes `gemini_recovery`. It counts results verified from the last screen and reports how often reopening or widening the terminal recovered a verified result. A nonzero program exit still counts as a verified result. Manual collection never counts as automatic recovery.
+When recovery occurs, `health --json` includes `gemini_recovery`. It counts results verified from the last screen and reports how often reopening or widening the terminal recovered a verified result. A nonzero program exit still counts as a verified result. Manual collection never counts as automatic recovery. When available, `client_signals` counts signals that stopped the local client, grouped by signal number. The remote program may still have finished.
 
 When a saved message gives no more detail, health uses `submission_unconfirmed` for Gemini and `completion_unconfirmed` for Codex. Both jobs stay `unknown`. Check the original session before retrying.
 

@@ -1,6 +1,7 @@
 #include "metrics.hpp"
 #include "outcome.hpp"
 
+#include <algorithm>
 #include <array>
 #include <charconv>
 #include <chrono>
@@ -153,6 +154,8 @@ struct Summary {
     std::array<size_t, MetricCount> counts{};
     size_t slot_busy = 0; // Subset of blocked jobs for this account, separate from outcome totals.
     metrics::Counter slot_wait_ms;
+    size_t queued = 0;
+    std::uint64_t oldest_queued_ms = 0;
 
     void add(Metric kind, bool truncated) {
         ++counts[Jobs];
@@ -173,6 +176,7 @@ struct Summary {
             if (counts[i] || i == Jobs) std::cout << ' ' << labels[i] << '=' << counts[i];
         if (slot_busy) std::cout << " slot_busy=" << slot_busy;
         if (slot_wait_ms.known) std::cout << " slot_wait_ms=" << slot_wait_ms.text();
+        if (queued) std::cout << " queued=" << queued << " oldest_queued_ms=" << oldest_queued_ms;
         std::cout << '\n';
     }
 };
@@ -214,6 +218,7 @@ int health(ScanMatchingJobs scan, const Args &args) {
     size_t declined_count = 0, precondition_count = 0, unconfirmed_count = 0;
     size_t last_screen = 0, reopened = 0, verified_after_reopen = 0;
     size_t resized = 0, verified_after_resize = 0;
+    std::map<std::string, size_t> client_signals;
     std::map<std::string, size_t> cli_counts;
     bool limited = false, possible_launch_error = false;
     const auto include = [&](const json &job) {
@@ -254,6 +259,9 @@ int health(ScanMatchingJobs scan, const Args &args) {
                 !job.contains("terminal_resized")) {
                 ++reopened;
                 if (verified) ++verified_after_reopen;
+                const auto signal = metrics::number(field(job, "terminal_signal"));
+                if (field(job, "terminal_loss") == "client_exit" && signal && *signal && *signal < 128)
+                    ++client_signals[std::to_string(*signal)];
             } else if (verified && !job.contains("terminal_reopened") &&
                        field(job, "terminal_frame_recovered") == true) {
                 ++last_screen;
@@ -267,6 +275,12 @@ int health(ScanMatchingJobs scan, const Args &args) {
         if (!account.empty()) {
             auto &summary = accounts[account];
             summary.add(kind, truncated);
+            // A queued job may be doing preflight. Measure its age, never
+            // count it as a completed slot wait or infer remote CPU load.
+            if (state == "queued" && provider != "local" && provider != "unknown") {
+                ++summary.queued;
+                summary.oldest_queued_ms = std::max(summary.oldest_queued_ms, now - time);
+            }
             const auto budget = metrics::number(field(job, "wait_slot"));
             if (budget && *budget > 0 && *budget <= 86400 && !state.empty() &&
                 state != "queued" && provider != "local" && provider != "unknown")
@@ -378,6 +392,9 @@ int health(ScanMatchingJobs scan, const Args &args) {
         size_t busy = 0;
         for (const auto &[name, summary] : accounts) {
             report["accounts"][name] = summary.report();
+            if (summary.queued)
+                report["account_queue"][name] = {{"jobs", summary.queued},
+                                                  {"oldest_ms", summary.oldest_queued_ms}};
             if (summary.slot_wait_ms.known)
                 report["account_slot_wait_ms"][name] = summary.slot_wait_ms.report();
             if (summary.slot_busy) {
@@ -392,6 +409,7 @@ int health(ScanMatchingJobs scan, const Args &args) {
                                          {"verified_after_reopen", verified_after_reopen},
                                          {"resized", resized},
                                          {"verified_after_resize", verified_after_resize}};
+        if (!client_signals.empty()) report["gemini_recovery"]["client_signals"] = client_signals;
         for (const auto &[name, counters] : usage_by_account) {
             for (size_t i = 0; i < counters.size(); ++i) {
                 if (!counters[i].known) continue;

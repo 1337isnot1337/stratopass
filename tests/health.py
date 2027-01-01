@@ -633,9 +633,12 @@ with tempfile.TemporaryDirectory() as tmp:
     assert "gemini_recovery" not in slots
     record(12, "failed", 10, provider="gemini", terminal_frame_recovered=True, exit=23)
     record(13, "done", 11, provider="gemini", terminal_reopened=True, exit=0)
-    record(14, "failed", 12, provider="gemini", terminal_reopened=True, exit=124)
-    record(15, "unknown", 13, provider="gemini", terminal_reopened=True)
-    record(16, "done", 14, provider="gemini", terminal_reopened=True, manual=True, exit=0)
+    record(14, "failed", 12, provider="gemini", terminal_reopened=True, exit=124,
+           terminal_loss="client_exit", terminal_signal=9)
+    record(15, "unknown", 13, provider="gemini", terminal_reopened=True,
+           terminal_loss="client_exit", terminal_signal=9)
+    record(16, "done", 14, provider="gemini", terminal_reopened=True, manual=True, exit=0,
+           terminal_loss="server_missing", terminal_signal=9)
     record(17, "done", 15, provider="gemini", terminal_reopened=True, exit=17)
     record(18, "done", 16, provider="gemini", terminal_reopened="canary", exit=0)
     record(19, "done", 17, provider="ssh", terminal_frame_recovered=True, exit=0)
@@ -650,9 +653,34 @@ with tempfile.TemporaryDirectory() as tmp:
     recent = json.loads(health("--json", "--since", "60"))
     assert recent["gemini_recovery"] == {
         "last_screen_verified": 1, "reopened": 4, "verified_after_reopen": 2,
-        "resized": 3, "verified_after_resize": 1}, recent
+        "resized": 3, "verified_after_resize": 1, "client_signals": {"9": 2}}, recent
     check_brief(recent, "--since", "60", "--brief")
     lab = json.loads(health("--json", "--account", "lab"))
     assert lab["gemini_recovery"] == {
         "last_screen_verified": 1, "reopened": 0, "verified_after_reopen": 0,
         "resized": 0, "verified_after_resize": 0}, lab
+
+    # Only live queued jobs contribute. The age is measured from creation
+    # and queries must respect account filters and the history window.
+    if os.name == "posix":
+        from contextlib import ExitStack
+        with ExitStack() as stack:
+            for i, account, state, age in [(27, "build-1", "queued", 80), (28, "build-1", "queued", 21),
+                                           (29, "lab", "queued", 40), (30, "lab", "running", 50)]:
+                path = record(i, state, age, account=account, wait_slot=300)
+                lock = stack.enter_context((path / "worker.lock").open("w"))
+                fcntl.flock(lock, fcntl.LOCK_EX)
+            begin = int(time.time() * 1000)
+            backlog = json.loads(health("--json"))
+            end = int(time.time() * 1000)
+            queue = backlog["account_queue"]
+            assert set(queue) == {"build-1", "lab"} and backlog["overall"]["active"] == 4, backlog
+            for name, count, age in (("build-1", 2, 80000), ("lab", 1, 40000)):
+                assert queue[name]["jobs"] == count, backlog
+                assert begin - now + age <= queue[name]["oldest_ms"] <= end - now + age, queue
+            filtered = json.loads(health("--account", "build-1", "--since", "60", "--json"))
+            assert set(filtered["account_queue"]) == {"build-1"}, filtered
+            assert filtered["account_queue"]["build-1"]["jobs"] == 1, filtered
+            assert "queued=2 oldest_queued_ms=" in health("--account", "build-1")
+            check_brief(backlog, "--brief")
+        assert "account_queue" not in json.loads(health("--json"))

@@ -89,6 +89,10 @@ with tempfile.TemporaryDirectory(prefix="stratopass slot ") as tmp:
         pending = invoke("status", successor, "--json")
         assert pending["state"] == "queued" and pending["wait_slot"] == 30, pending
         assert "slot_wait_ms" not in pending, pending
+        backlog = invoke("health", "--json", "--account", "edge")
+        assert backlog["overall"]["active"] == 2, backlog
+        assert backlog["account_queue"]["edge"]["jobs"] == 1, backlog
+        assert backlog["account_queue"]["edge"]["oldest_ms"] >= 900, backlog
 
         # The SSH transport started. Cancellation cannot confirm the remote exit.
         cancel(owner)
@@ -100,7 +104,9 @@ with tempfile.TemporaryDirectory(prefix="stratopass slot ") as tmp:
         assert done["slot_wait_ms"] > 0, done
         free = invoke("run", "--account", "edge", "--wait-slot", "30", "--json", "--", "next")
         assert free["slot_wait_ms"] == 0 and calls.read_bytes() == b"HNN", free
-        waits = invoke("health", "--json", "--account", "edge")["account_slot_wait_ms"]["edge"]
+        finished = invoke("health", "--json", "--account", "edge")
+        assert "account_queue" not in finished, finished
+        waits = finished["account_slot_wait_ms"]["edge"]
         assert waits["known"] == 4 and waits["unknown"] == 0, waits
         assert waits["total"] == sum(job["slot_wait_ms"] for job in (expired, result, done, free)), waits
     finally:
