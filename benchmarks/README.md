@@ -152,7 +152,9 @@ The [Linux benchmark](https://github.com/1337isnot1337/stratopass/actions/runs/5
 | Stdin, total CPU | 2,286 ms | 818 ms | -64.2% |
 | Stdin, elapsed | 2,337 ms | 893 ms | -61.8% |
 
-The file batch used less CLI CPU and took about the same time to finish. Total CPU includes the stand-in and the programs it launched. Elapsed time excludes network and cloud startup. Run `python3 -I benchmarks/completed_batch.py V0329 CANDIDATE` to reproduce the comparison.
+In the [release run](https://github.com/1337isnot1337/stratopass/actions/runs/53138574088/job/164552957191), the file batch used 42% less CLI CPU but took longer, rising from 1.65 to 1.96 seconds. The stdin batch used 91% less CLI CPU and finished in 1.27 seconds, down from 3.49.
+
+Total CPU includes the stand-in and the programs it launched. Elapsed time excludes network and cloud startup. Run `python3 -I benchmarks/completed_batch.py V0329 CANDIDATE` to reproduce the comparison.
 
 A separate [preparation check](https://github.com/1337isnot1337/stratopass/blob/v0.3.30/benchmarks/command_limit.py) used the same 720,469 bytes as a script, stdin or a file. A busy account stopped all 16 rows after encoding and before dispatch. The table shows median CLI CPU time across three runs.
 
