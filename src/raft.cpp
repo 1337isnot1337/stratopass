@@ -25,11 +25,8 @@ Outcome run_raft(const Job& j, const Save& save) {
 
     Proc p;
     try {
-        const auto command = remote_command(j);
-        if (command.size() >= terminal_command_limit) {
-            save({{"command_bytes", command.size()}});
-            return {"blocked", {}, terminal_size_error};
-        }
+        const auto& command = j.terminal_command;
+        if (command.empty()) return {"blocked", {}, "Missing Raft command"};
         const auto bin = j.bin.empty() ? "raft" : j.bin;
         p.cancel_file = j.dir / "cancel";
         if (fs::exists(p.cancel_file))

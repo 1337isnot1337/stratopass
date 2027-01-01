@@ -295,7 +295,7 @@ SH
 
 The target needs the selected interpreter. Unix jobs use `/bin/sh` or `python3`, including SSH jobs launched from Windows. Local Windows jobs use `sh.exe` or `python.exe`.
 
-Python receives your arguments in `sys.argv[1:]`. The script name in `sys.argv[0]` is synthetic, and `__file__` may be missing or temporary. Pass paths to files already on the target as arguments.
+Python receives your arguments in `sys.argv[1:]`. The script name in `sys.argv[0]` is synthetic, and `__file__` may be missing or temporary. Pass paths to files already on the target as arguments. If a script reads files relative to `__file__`, send the script and its inputs together with `--file report.py --file data.csv -- python3 report.py`.
 
 StratoPass reads the source even on dry runs. Scripts cannot contain NUL bytes. With `-`, stdin must contain a nonempty script. Programs receive EOF by default. For Unix shell scripts saved on Windows, use UTF-8 without a BOM and LF line endings.
 
@@ -325,6 +325,8 @@ Direct SSH scripts also need `/bin/sh` and `/bin/cat` on the host. An incomplete
 Both script options accept up to 1 MiB before transport-specific limits. Dock accepts up to 96 KiB and needs an encoded request under 112 KiB. The encoded limits include input data.
 
 Gemini and Raft need a shell command under 128 KiB after encoding. If the command is too large, StratoPass tries stronger compression locally on the same input. If it still won’t fit, the job is `blocked` without sending the command. Check `command_bytes` in `stratopass status ID --json` for the final size and `reason_counts.command_too_large` in `stratopass health --json` for the count. Split the input or use an SSH workspace.
+
+For Gemini and Raft, `--dry-run --json` reports the encoded size in `command_bytes` when the command fits. Oversized commands fail before the account wait begins. In a batch, StratoPass reports the first oversized row before starting any jobs. You can check the same limit offline with `batch FILE --check`.
 
 ### Run a command with local files
 
