@@ -7,7 +7,8 @@ excluding tmux, Raft and receipt framing. Job IDs are fixed-width hex.
 With v0.3.10 first, append --viewport to compare terminal dimensions.
 Cell counts describe terminal size. Measure CPU, memory and network use separately.
 With v0.3.11 first, append --receipts to count both the command and reply.
-Append --compact to compare initial and final sizes with a recent release.
+Append --compact to compare initial and final sizes with v0.3.12.
+Use --ordinary with v0.3.16 first to check short and full replies at typical limits.
 Use --wake with v0.3.15 first to measure collection after an idle update.
 """
 from base64 import b64encode
@@ -205,30 +206,34 @@ def receipts(builds):
     return report
 
 
-def compact(builds):
+def compact(builds, ordinary=False):
     # Check both ends of the normal-size range and a redraw. Compare the
     # exact same command and output, including replies that cannot compress.
     noise = shake_256(b"both streams").digest(2 * 44500)
-    long_arg = b64encode(shake_256(b"paste").digest(8192)).decode("ascii")
     report = {}
-    for name, tail, size, args in (
+    full_streams = (("normal", 4096, 4096, ARGS), ("retained", 4500, 4500, ARGS))
+    if ordinary:
+        cases = (("small", 4096, 512, ARGS), ("boundary", 4500, 1024, ARGS), *full_streams)
+    else:
+        long_arg = b64encode(shake_256(b"paste").digest(8192)).decode("ascii")
+        cases = (
             ("short", 7, 7, ARGS),
             ("brief", 512, 512, ARGS),
-            ("normal", 4096, 4096, ARGS),
-            ("retained", 4500, 4500, ARGS),
+            *full_streams,
             ("large_limit", 44500, 7, ARGS),
             ("redraw", 44500, 44500, ARGS),
             ("long_paste", 44500, 7, [*ARGS, long_arg]),
-            ("scrollback", 1048576, 7, ARGS)):
+            ("scrollback", 1048576, 7, ARGS))
+    for name, tail, size, args in cases:
         streams = noise[:size], noise[-size:]
         old, new = (sample(path, "gemini", SESSION, args, tail, viewport=True, streams=streams)
                     for path in builds)
         if (new["paste_bytes"] != old["paste_bytes"] or new["cells"] > old["cells"] or
                 new["final_cells"] > old["final_cells"] or new["rows"] < 40 or new["columns"] < 160):
             raise ValueError("unexpected pane dimensions for " + name)
-        if name in ("short", "brief", "large_limit") and new["cells"] >= old["cells"]:
+        if (ordinary or name in ("short", "brief", "large_limit")) and new["cells"] >= old["cells"]:
             raise ValueError("expected a smaller initial pane for " + name)
-        if (new["cells"] < new["final_cells"]) != (name == "redraw"):
+        if (new["cells"] < new["final_cells"]) != (name in ("normal", "retained", "redraw")):
             raise ValueError("unexpected redraw for " + name)
         if name == "scrollback" and new != old:
             raise ValueError("the widest view must retain its full scrollback capacity")
@@ -237,8 +242,9 @@ def compact(builds):
 
 
 def main():
-    if len(sys.argv) < 3 or sys.argv[3:] not in ([], ["--viewport"], ["--receipts"], ["--compact"], ["--wake"]):
-        raise SystemExit("usage: terminal_cost.py BASELINE CANDIDATE [--viewport | --receipts | --compact | --wake]")
+    modes = ("--viewport", "--receipts", "--compact", "--ordinary", "--wake")
+    if len(sys.argv) not in (3, 4) or (len(sys.argv) == 4 and sys.argv[3] not in modes):
+        raise SystemExit("usage: terminal_cost.py BASELINE CANDIDATE [" + " | ".join(modes) + "]")
     builds = [Path(arg).resolve(strict=True) for arg in sys.argv[1:3]]
     if builds[0].samefile(builds[1]):
         raise SystemExit("terminal benchmark requires distinct builds")
@@ -246,8 +252,8 @@ def main():
         old, new = (sample(path, "gemini", SESSION, ARGS, 7, wake=True) for path in builds)
         print(json.dumps(dict(v0315=old, candidate=new), separators=(",", ":")))
         return
-    if sys.argv[3:] == ["--compact"]:
-        print(json.dumps(compact(builds), separators=(",", ":")))
+    if sys.argv[3:] in (["--compact"], ["--ordinary"]):
+        print(json.dumps(compact(builds, ordinary=sys.argv[3] == "--ordinary"), separators=(",", ":")))
         return
     if sys.argv[3:] == ["--receipts"]:
         print(json.dumps(receipts(builds), separators=(",", ":")))

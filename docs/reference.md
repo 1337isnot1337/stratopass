@@ -229,7 +229,7 @@ StratoPass retains the last screen in its private tmux session for up to 30 seco
 
 If the idle prompt appears before the reply, StratoPass allows up to two seconds for the conversation to redraw within the same 30-second limit. It stops if the session changes or shows a partial result.
 
-With agy 1.6.7 or later, StratoPass sizes the initial terminal to fit the command and ordinary replies. If only the end of the reply fits and there is no scrollback, it widens the same terminal once. `terminal_resized: true` records the attempt. The complete reply must match the visible bytes, the original session and job IDs, and both output digests. StratoPass never joins fragments from different screens.
+With agy 1.6.7 or later, StratoPass starts with a smaller terminal for typical commands. The initial size does not change your `--tail` limit. If only the end of the reply fits and there is no scrollback, it widens the same terminal once. `terminal_resized: true` records the attempt. The complete reply must match the visible bytes, the original session and job IDs, and both output digests. StratoPass never joins fragments from different screens.
 
 `stratopass status JOB_ID --json` includes `terminal_frame_recovered: true` for a result verified from the retained terminal, or `terminal_reopened: true` when the recovery terminal started. Before trying to reconnect, StratoPass records whether the local client exited (`terminal_loss: client_exit`) or the tmux server disappeared (`terminal_loss: server_missing`). If tmux reports a signal, `terminal_signal` records its number even when the recovery terminal fails to start.
 

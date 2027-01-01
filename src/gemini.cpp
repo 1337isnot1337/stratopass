@@ -42,9 +42,10 @@ PaneSize pane_size(size_t command, size_t tail, bool modern) {
     // Keep the widest view when even a full redraw may need scrollback.
     if (!modern || full == 4096) return {full, 80, full};
 
-    // Keep both requested tails when they fit the ordinary pane. For large
-    // limits agy 1.6.7+ can redraw a clipped result on the original client.
-    const auto limit = full > 512 ? std::min<size_t>(tail, 4096) : tail;
+    // Reserve 1 KiB per stream for ordinary jobs. Keep the larger starting
+    // pane for high-output jobs. A clipped result can still use the full
+    // width on the same client, without sending the command again.
+    const auto limit = std::min<size_t>(tail, full > 512 ? 4096 : 1024);
     const auto columns = std::max<size_t>(160, (width(limit) + 31) / 32 * 32);
     if (columns == full) return {full, 80, full};
     const auto usable = columns - 16;
