@@ -11,6 +11,7 @@ text listings against a baseline that retains diagnostics and buffers JSON
 (e.g. v0.3.1). Require at least 8 MiB lower median peak RSS for each full
 listing format with 4 KiB diagnostics on every job. Use --remote with
 v0.3.18 to compare both formats on small jobs with account and timing fields.
+The --remote fixture is offline and requires a 2 MiB drop in each format.
 """
 
 import argparse
@@ -57,7 +58,7 @@ def seed(root, large=False, remote=False):
 
 
 def listing(rows):
-    # These synthetic records contain only ASCII strings and integers.
+    # The fixture uses ASCII strings, integers and booleans.
     return json.dumps(rows, sort_keys=True, separators=(",", ":")).encode("ascii") + b"\n"
 
 
@@ -102,7 +103,7 @@ def measure(args, env, expected):
         return wall_ms, (usage.ru_utime + usage.ru_stime) * 1000, int(metrics.read_text()), len(output), reads
 
 
-def summarize(samples, large=False):
+def summarize(samples, include_median_peak=False):
     wall, cpu, rss, sizes, reads = zip(*samples)
     if len(set(sizes)) != 1:
         raise HistoryError("list output size varied across identical requests")
@@ -110,7 +111,7 @@ def summarize(samples, large=False):
                   median_cli_and_launcher_cpu_ms=round(median(cpu), 3),
                   peak_rss_kib=max(rss), output_bytes=sizes[0],
                   median_cli_and_launcher_rchar_bytes=median(reads) if None not in reads else None)
-    if large:
+    if include_median_peak:
         result["median_peak_rss_kib"] = median(rss)
     return result
 

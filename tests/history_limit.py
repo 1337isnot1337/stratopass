@@ -25,6 +25,9 @@ with tempfile.TemporaryDirectory() as tmp:
     # Let the CLI create the private state and jobs directories, including Windows ACLs.
     empty = listing("--limit", "1", "--json")
     assert empty.returncode == 0 and json.loads(empty.stdout) == [], empty
+    for mode, expected_bytes in (((), b""), (("--json",), b"[]\n")):
+        result = listing(*mode)
+        assert result.returncode == 0 and result.stdout == expected_bytes and not result.stderr, result
 
     # Newest first. Limits 2 and 3 split the tie. Incomplete timestamps rank as zero.
     fixtures = [(2, 2**64 - 1), (13, 101), (9, 101), (1, 101), (15, 100),
