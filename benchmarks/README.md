@@ -137,6 +137,33 @@ The [Linux x86-64 check](https://github.com/1337isnot1337/stratopass/actions/run
 
 With `--one-per-account`, the second worker starts on the other account. [The benchmark](https://github.com/1337isnot1337/stratopass/blob/v0.3.18/benchmarks/batch_accounts.py) checks that jobs on each account run in file order and that results come back in the original order. These timings exclude network and provider startup.
 
+### Sending large results back over SSH
+
+A [Linux benchmark](https://github.com/1337isnot1337/stratopass/actions/runs/53143879916/job/164570137171) ran the real `--capture 1048576` wrapper with a local SSH stand-in. It read the project’s 361,717 bytes of C++ source files on the stand-in and sent the bytes back. Two more runs used 1 MiB of pseudorandom bytes and 1 MiB of zeros to test the extremes. Both versions returned the exact bytes and exit code.
+
+| Contents | Reply, v0.3.31 | Reply, v0.3.32 | Total, v0.3.31 | Total, v0.3.32 |
+| --- | ---: | ---: | ---: | ---: |
+| C++ sources | 482,557 | 161,826 | 483,903 | 163,317 |
+| Pseudorandom | 1,398,369 | 1,398,369 | 1,399,715 | 1,399,860 |
+| Zeros | 1,398,369 | 6,398 | 1,399,715 | 7,889 |
+
+Counts are in bytes before SSH framing or compression. The total includes the command and the wrapper. For pseudorandom data, the reply size stayed the same and the wrapper added 145 bytes. Run `python3 -I benchmarks/input_transfer_cost.py V0331 CANDIDATE --output` to repeat the comparison.
+
+### Checking saved output before replay
+
+The [Linux benchmark](https://github.com/1337isnot1337/stratopass/actions/runs/53143879916/job/164570137171) collected a compact receipt with 1 MiB each of stdout and stderr. It then ran `result --require-complete` on intact files and checked every byte.
+
+| Intact output | v0.3.31 | v0.3.32 |
+| --- | ---: | ---: |
+| CPU | 3.54 ms | 6.83 ms |
+| Elapsed | 4.78 ms | 7.47 ms |
+| Peak RSS | 6.05 MiB | 9.99 MiB |
+| Job metadata | 185 B | 266 B |
+
+CPU, elapsed time and peak RSS are medians of three runs after warmup. CPU includes GNU time. Both versions saved 4 files per job.
+
+The check then shortened stdout, extended it, changed one byte of stderr or emptied stderr. Version 0.3.31 replayed all four altered results. Version 0.3.32 returned 125 in all four cases and printed only a diagnostic. Ordinary replay still shows the saved bytes. Run `python3 -I benchmarks/replay_check.py V0331 CANDIDATE` to repeat the check.
+
 ### Comparing 13 accounts in one pass
 
 The [Linux benchmark](https://github.com/1337isnot1337/stratopass/actions/runs/53140301863/job/164558277428) used 5,000 synthetic jobs across 13 accounts. Version 0.3.30 ran `stats --account NAME --json` once per account. Version 0.3.31 ran `stats --by-account --json` once. Every account’s totals matched. The benchmark checked the combined totals separately.
