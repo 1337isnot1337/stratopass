@@ -38,6 +38,14 @@ To run tests in a Codex Cloud workspace with SSH enabled, replace `chatgpt` with
 stratopass run --account chatgpt -- pytest
 ```
 
+To make StratoPass the default for future sessions, add this to your project’s `AGENTS.md`.
+
+```md
+Run builds, tests and other heavy work through StratoPass by default.
+Run locally only when the task needs this machine or the cloud VM is
+too busy to finish sooner. Follow the project’s limits on local compute.
+```
+
 ## How it works
 
 1. **Your agent stays on your laptop.** In the example above, `--account chatgpt` selects your saved Codex Cloud connection. StratoPass sends the command after `--` to the VM over SSH.

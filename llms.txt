@@ -56,6 +56,8 @@ Check the plan. If authorized, run once without `--dry-run --json`. Require exac
 
 Report version, result and missing steps. If untested, say “installed, remote access unverified” and why. For Codex SSH, the user can select **Set up SSH** and verify the host key.
 
+After a successful remote check, offer to add the [optional instructions under Set up](https://github.com/1337isnot1337/stratopass#set-up) to the project’s `AGENTS.md` if missing. Show the proposed edit and wait for approval. Preserve existing instructions and stricter compute limits.
+
 ## Requested jobs
 
 `--wait-slot SEC` requires `--account`. It waits for the local lock (default 0), separate from `--timeout`.
