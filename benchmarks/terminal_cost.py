@@ -8,6 +8,7 @@ With v0.3.10 first, append --viewport to compare terminal dimensions.
 Cell counts describe terminal size. Measure CPU, memory and network use separately.
 With v0.3.11 first, append --receipts to count both the command and reply.
 Append --compact to compare initial and final sizes with a recent release.
+Use --wake with v0.3.15 first to measure collection after an idle update.
 """
 from base64 import b64encode
 from hashlib import shake_256
@@ -16,6 +17,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import time
 
 
 SESSION = "1638d27f-21fe-49b3-89ce-ec8fa85aed61"
@@ -59,6 +61,7 @@ case "$0" in
         shift 5
         case "$1" in
             new-session)
+                if [ -f announce ]; then printf %s "$9" >settings; fi
                 printf '%s %s\n' "${4-}" "${6-}" >dimensions
                 printf 'remote workspace\n' >pane ;;
             resize-window)
@@ -67,6 +70,12 @@ case "$0" in
             display-message) printf 'stratopass idle @SESSION@\n' ;;
             set-hook) : ;;
             capture-pane)
+                if [ -f done ] && [ -f announce ] && [ ! -f ready ]; then
+                    printf x >>pending
+                    if [ "$(/bin/cat pending)" = xxxx ]; then python3 -IS announce; fi
+                    printf 'working\n0\n'
+                    exit 0
+                fi
                 if [ -f done ] && [ ! -f resized ] && [ -f viewport ]; then
                     read -r cols height <dimensions
                     /usr/bin/tail -c "$(( (cols-16)*(height-20) ))" pane
@@ -90,12 +99,25 @@ esac
 """.replace("@SESSION@", SESSION)
 
 
-def sample(binary, provider, workspace, args, tail, *, viewport=False, streams=None):
+ANNOUNCE = r"""
+import json, subprocess, time
+from pathlib import Path
+command = json.loads(Path("settings").read_bytes())["title"]["command"]
+metadata = dict(agent_state="idle", pending_input_count=0, conversation_id="@SESSION@")
+Path("ready").write_text(str(time.monotonic()))
+title = subprocess.check_output(["/bin/sh", "-c", command], input=json.dumps(metadata).encode(), timeout=3)
+assert title.strip() == b"stratopass idle @SESSION@"
+""".replace("@SESSION@", SESSION)
+
+
+def sample(binary, provider, workspace, args, tail, *, viewport=False, streams=None, wake=False):
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp).resolve()
         state = root / "state"
         env = dict(HOME=str(root), PATH=str(root), STRATO_STATE=str(state))
         (root / "python3").symlink_to(sys.executable)
+        if wake:
+            (root / "announce").write_text(ANNOUNCE)
         if viewport:
             (root / "viewport").touch()
         if streams is not None:
@@ -115,6 +137,7 @@ def sample(binary, provider, workspace, args, tail, *, viewport=False, streams=N
         cmd = [binary, "run", "--json", "--provider", provider, "-w", workspace,
                "--tail", str(tail), "--script", "-", "--", *args]
         result = subprocess.run(cmd, cwd=root, env=env, input=SCRIPT, capture_output=True, timeout=15)
+        finished = time.monotonic()
         report = json.loads(result.stdout)
         job, = (state / "jobs").iterdir()
         if (direct.returncode != 23 or result.returncode != 23 or result.stderr or
@@ -129,6 +152,10 @@ def sample(binary, provider, workspace, args, tail, *, viewport=False, streams=N
         wire = (root / "wire").read_bytes()
         if not 0 < len(wire) < 128 * 1024 or not all(32 <= c <= 126 for c in wire):
             raise ValueError("invalid terminal command")
+        if wake:
+            assert (root / "pending").read_bytes() == b"xxxx"
+            ready = float((root / "ready").read_text())
+            return dict(empty_reads=4, collection_ms=round((finished - ready) * 1000, 3))
         if viewport:
             columns, rows = map(int, (root / "dimensions").read_text().split())
             resized = root / "resized"
@@ -210,11 +237,15 @@ def compact(builds):
 
 
 def main():
-    if len(sys.argv) < 3 or sys.argv[3:] not in ([], ["--viewport"], ["--receipts"], ["--compact"]):
-        raise SystemExit("usage: terminal_cost.py BASELINE CANDIDATE [--viewport | --receipts | --compact]")
+    if len(sys.argv) < 3 or sys.argv[3:] not in ([], ["--viewport"], ["--receipts"], ["--compact"], ["--wake"]):
+        raise SystemExit("usage: terminal_cost.py BASELINE CANDIDATE [--viewport | --receipts | --compact | --wake]")
     builds = [Path(arg).resolve(strict=True) for arg in sys.argv[1:3]]
     if builds[0].samefile(builds[1]):
         raise SystemExit("terminal benchmark requires distinct builds")
+    if sys.argv[3:] == ["--wake"]:
+        old, new = (sample(path, "gemini", SESSION, ARGS, 7, wake=True) for path in builds)
+        print(json.dumps(dict(v0315=old, candidate=new), separators=(",", ":")))
+        return
     if sys.argv[3:] == ["--compact"]:
         print(json.dumps(compact(builds), separators=(",", ":")))
         return

@@ -6,6 +6,10 @@
 #include <iostream>
 #include <map>
 #include <thread>
+#ifdef __linux__
+#include <poll.h>
+#include <sys/inotify.h>
+#endif
 #ifndef _WIN32
 #include <sys/stat.h>
 #endif
@@ -32,6 +36,45 @@ fs::path slot_path(const fs::path &root, const std::string &name) {
     check_directory(root);
     return root / (name + ".lock");
 }
+
+#ifdef __linux__
+// A close can wake the queue head early. It never grants the slot. A
+// missed event or a holder using LOCK_UN still gets the usual timer.
+class SlotRelease {
+    int fd = ::inotify_init1(IN_CLOEXEC | IN_NONBLOCK);
+    bool early = false;
+
+  public:
+    explicit SlotRelease(const fs::path &file) {
+        if (fd >= 0 && ::inotify_add_watch(fd, file.c_str(), IN_CLOSE_WRITE | IN_DONT_FOLLOW) < 0) {
+            ::close(fd);
+            fd = -1;
+        }
+    }
+    SlotRelease(const SlotRelease &) = delete;
+    SlotRelease &operator=(const SlotRelease &) = delete;
+    ~SlotRelease() {
+        if (fd >= 0) ::close(fd);
+    }
+    bool notified(std::chrono::steady_clock::time_point until) {
+        using namespace std::chrono;
+        // Inventory also closes this file. Take one normal backoff after
+        // a false wake, so even a stream of readers cannot cause a spin.
+        if (fd < 0 || early) {
+            early = false;
+            return false;
+        }
+        inotify_event event{};
+        // Discard our own failed probe's close before polling.
+        if (::read(fd, &event, sizeof(event)) < 0 && errno != EAGAIN) return false;
+        const auto ms = ceil<milliseconds>(until - steady_clock::now()).count();
+        pollfd watch{fd, POLLIN, 0};
+        if (ms <= 0 || ::poll(&watch, 1, static_cast<int>(ms)) != 1) return false;
+        early = ::read(fd, &event, sizeof(event)) == sizeof(event) && (event.mask & IN_CLOSE_WRITE);
+        return early;
+    }
+};
+#endif
 
 // Only contended jobs register. Each one remembers the waiters already
 // present, so a later arrival cannot win a race between two lock probes.
@@ -269,6 +312,9 @@ std::unique_ptr<AccountSlot> claim_account(const Job &job, std::uint64_t *wait_m
     auto delay = 25ms;
     std::unique_ptr<AccountSlot> slot;
     SlotQueue queue(slots, job.account);
+#ifdef __linux__
+    std::optional<SlotRelease> release;
+#endif
     for (;;) {
         if (!waiting_since || queue.ready(job.id)) {
             slot = std::make_unique<AccountSlot>(config, job.account, slots);
@@ -277,6 +323,10 @@ std::unique_ptr<AccountSlot> claim_account(const Job &job, std::uint64_t *wait_m
             if (job.wait_slot && steady_clock::now() >= until) throw AccountBusy();
             if (available) break;
             if (!job.wait_slot) throw AccountBusy();
+#ifdef __linux__
+            if (waiting_since && !slot->local.held && !release)
+                release.emplace(slots / (job.account + ".lock"));
+#endif
             // Never hold one alias or identity lock while waiting for another.
             slot.reset();
         }
@@ -288,7 +338,11 @@ std::unique_ptr<AccountSlot> claim_account(const Job &job, std::uint64_t *wait_m
         // Leave time for another probe near expiry without spinning on tiny intervals.
         const auto half = duration_cast<milliseconds>((until - now) / 2);
         const auto pause = std::min(delay, std::max(10ms, half));
-        std::this_thread::sleep_until(std::min(until, now + pause));
+        const auto next = std::min(until, now + pause);
+#ifdef __linux__
+        if (!release || !release->notified(next))
+#endif
+            std::this_thread::sleep_until(next);
         // Include contention even on cancellation or expiry, excluding quota and provider startup.
         if (wait_ms)
             *wait_ms = duration_cast<milliseconds>(steady_clock::now() - *waiting_since).count();

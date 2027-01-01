@@ -52,7 +52,7 @@ const std::map<std::string, Provider> providers{{"ssh", {"ssh", "direct", true, 
                                                 {"claude", {"claude", "agent", false, run_claude}},
                                                 {"local", {"", "local", false, run_local}}};
 
-constexpr auto usage = R"(StratoPass 0.3.15  |  Run programs on cloud workspaces in your subscription
+constexpr auto usage = R"(StratoPass 0.3.16  |  Run programs on cloud workspaces in your subscription
 
   stratopass run     [options] -- PROGRAM [ARG ...]
   stratopass submit  [options] -- PROGRAM [ARG ...]
@@ -1121,7 +1121,7 @@ int command(const std::string &action, Args args) {
         return 0;
     }
     if (action == "--version") {
-        std::cout << "stratopass 0.3.15\n";
+        std::cout << "stratopass 0.3.16\n";
         return 0;
     }
 #ifndef _WIN32
@@ -1301,10 +1301,10 @@ int main(int argc, char **argv) {
         const int mode = i == STDOUT_FILENO ? O_RDONLY : O_RDWR;
         if (::fcntl(i, F_GETFD) < 0 && ::open("/dev/null", mode) != i) return 125;
     }
-    if (argc == 2 && std::string_view(argv[1]) == "--gemini-title") {
+    if ((argc == 2 || argc == 3) && std::string_view(argv[1]) == "--gemini-title") {
         std::string title = "busy";
         try {
-            title = sf::gemini_title(sf::read_stdin_body("-"));
+            title = sf::gemini_title(sf::read_stdin_body("-"), argc == 3 ? argv[2] : "");
         } catch (const std::exception &) {
             // Replace a stale idle title even on oversized or unreadable input.
         }

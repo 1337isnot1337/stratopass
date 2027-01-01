@@ -68,5 +68,6 @@ class Terminal {
                (type == fs::file_type::socket && pane.no_server && title.no_server);
     }
     const fs::path &directory() const { return base.cwd; }
+    const fs::path &socket_directory() const { return temp; }
 };
 } // namespace sf

@@ -117,7 +117,7 @@ Outcome run_claude(const Job &, const Save &);
 Outcome unconfirmed_claude(const std::string &id, const std::string &reason);
 Outcome run_gemini(const Job &, const Save &);
 #ifndef _WIN32
-std::string gemini_title(std::string_view state);
+std::string gemini_title(std::string_view state, std::string_view directory);
 #endif
 Outcome run_local(const Job &, const Save &);
 } // namespace sf

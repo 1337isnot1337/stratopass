@@ -7,11 +7,15 @@
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
+#include <fcntl.h>
 #include <iterator>
 #include <optional>
+#include <poll.h>
 #include <set>
 #include <string_view>
+#include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/un.h>
 #include <thread>
 #include <unistd.h>
 #ifdef __APPLE__
@@ -148,12 +152,78 @@ fs::path title_executable() {
 #endif
 }
 
-std::string client_settings(bool disable_animation) {
-    const auto command = "exec " + shell_quote(title_executable().string()) + " --gemini-title";
+std::string client_settings(bool disable_animation, const fs::path &directory) {
+    const auto command = "exec " + shell_quote(title_executable().string()) + " --gemini-title " +
+                         shell_quote(directory.string());
     json settings = {{"title", {{"type", "command"}, {"enabled", true}, {"command", command}}}};
     if (disable_animation) settings["runningLightSpeed"] = "off";
     return settings.dump();
 }
+
+// The callback can see a finished command before the next two-second poll.
+// Send only a wakeup in the private tmux directory. The pane is still the
+// sole source of receipts, even when several updates arrive together.
+bool title_address(std::string_view dir, sockaddr_un &address) {
+    constexpr std::string_view prefix = "/tmp/stratopass-";
+    if (!dir.starts_with(prefix) || dir.size() != prefix.size() + 6 ||
+        dir.find('/', prefix.size()) != dir.npos)
+        return false;
+    address.sun_family = AF_UNIX;
+#ifdef __APPLE__
+    address.sun_len = sizeof(address);
+#endif
+    std::snprintf(address.sun_path, sizeof(address.sun_path), "%.*s/title", int(dir.size()), dir.data());
+    return true;
+}
+
+void notify_title(std::string_view dir) {
+    sockaddr_un address{};
+    if (!title_address(dir, address)) return;
+    const int fd = ::socket(AF_UNIX, SOCK_DGRAM, 0);
+    if (fd < 0) return;
+    ::sendto(fd, ".", 1, MSG_DONTWAIT, reinterpret_cast<sockaddr *>(&address), sizeof(address));
+    ::close(fd);
+}
+
+class TitleUpdates {
+    sockaddr_un address{};
+    int fd = -1;
+
+  public:
+    explicit TitleUpdates(const fs::path &dir) {
+        if (!title_address(dir.native(), address)) return;
+        fd = ::socket(AF_UNIX, SOCK_DGRAM, 0);
+        if (fd >= 0 && (::fcntl(fd, F_SETFD, FD_CLOEXEC) < 0 ||
+                        ::bind(fd, reinterpret_cast<sockaddr *>(&address), sizeof(address)) < 0)) {
+            ::close(fd);
+            fd = -1;
+        }
+    }
+    TitleUpdates(const TitleUpdates &) = delete;
+    TitleUpdates &operator=(const TitleUpdates &) = delete;
+    ~TitleUpdates() {
+        if (fd >= 0) {
+            ::close(fd);
+            ::unlink(address.sun_path);
+        }
+    }
+
+    void wait_until(Clock::time_point until) const {
+        using namespace std::chrono;
+        const auto now = Clock::now();
+        auto ms = ceil<milliseconds>(until - now).count();
+        pollfd watch{fd, POLLIN, 0};
+        if (fd >= 0 && ms > 250 && ::poll(&watch, 1, static_cast<int>(ms)) == 1 &&
+            (watch.revents & POLLIN)) {
+            // Allow a frame to paint. A stream of updates cannot force fast polling.
+            until = std::min(until, std::max(now + 250ms, Clock::now() + 40ms));
+        }
+        std::this_thread::sleep_until(until);
+        if (fd < 0) return;
+        char byte;
+        for (int i = 0; i < 16 && ::recv(fd, &byte, 1, MSG_DONTWAIT) > 0; ++i) {}
+    }
+};
 
 // Ignore old shell activation hints in the transcript.
 std::string_view footer(std::string_view text) {
@@ -404,7 +474,7 @@ std::optional<std::string> reopen_receipt(const Terminal &terminal, const Args &
 } // namespace
 
 // agy supplies session JSON on stdin. Only a validated ID may reach the title.
-std::string gemini_title(std::string_view state) {
+std::string gemini_title(std::string_view state, std::string_view directory) {
     if (state.find('\0') != state.npos) return "busy";
     std::set<std::string> keys;
     auto validate = [&](int depth, json::parse_event_t event, json &value) {
@@ -422,7 +492,9 @@ std::string gemini_title(std::string_view state) {
     if (id == data.end() || id->is_null() || *id == "") return "idle";
     if (!id->is_string()) return "busy";
     auto canonical = conversation_id(id->get<std::string>());
-    return canonical.empty() ? "busy" : "idle " + canonical;
+    if (canonical.empty()) return "busy";
+    notify_title(directory);
+    return "idle " + canonical;
 }
 
 Outcome run_gemini(const Job &job, const Save &save) {
@@ -468,10 +540,12 @@ Outcome run_gemini(const Job &job, const Save &save) {
         Terminal terminal(p);
         const bool modern = major > 1 || minor > 6 || patch >= 7;
         const auto [initial, rows, full] = pane_size(command.size(), job.tail, modern);
+        // Keep the job's notification address stable if the client is reopened.
+        const auto settings = client_settings(modern, terminal.socket_directory());
         auto launch = [&](size_t columns, size_t height = 80) {
             Args args{
                 "new-session",          "-d", "-x",         std::to_string(columns), "-y",
-                std::to_string(height), agy,  "--settings", client_settings(modern), "--remote-agent"};
+                std::to_string(height), agy,  "--settings", settings, "--remote-agent"};
             if (!fresh) args.insert(args.end(), {"--resume", id});
             return args;
         };
@@ -553,6 +627,7 @@ Outcome run_gemini(const Job &job, const Save &save) {
         save({{"state", "running"}});
 
         unconfirmed = "Could not capture Gemini terminal output";
+        TitleUpdates updates(terminal.socket_directory());
         auto until = Clock::now() + std::chrono::seconds(job.timeout) + 45s;
         auto delay = 125ms;
         bool expanded = false, can_expand = false, partial = false, rejected = false;
@@ -567,7 +642,7 @@ Outcome run_gemini(const Job &job, const Save &save) {
             return outcome;
         };
         while (Clock::now() < until && !cancelled()) {
-            std::this_thread::sleep_until(std::min(until, Clock::now() + delay));
+            updates.wait_until(std::min(until, Clock::now() + delay));
             delay = std::min(delay * 2, 2000ms);
             bool closed = false;
             std::optional<std::string> screen;

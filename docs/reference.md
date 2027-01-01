@@ -104,7 +104,9 @@ If other agents share an account, add `--wait-slot 30` to `run`, `submit` or a b
 
 Starting with v0.3.14, workers using the same local account registry and alias get the slot in the order they join the queue. A new command with no wait budget returns `blocked` if someone is already waiting. Older clients and other aliases don’t participate in that order. A cancelled, expired or crashed worker loses its place.
 
-You can cancel a queued job by ID. Each waiting job occupies one batch worker. StratoPass checks quota once it holds the lock. It never switches accounts or retries a dispatch.
+On Linux, the first waiter can recheck the lock as soon as the holder closes it. If the notification never arrives, the waiter still checks on a timer. StratoPass checks quota once it holds the lock. It never switches accounts or retries a dispatch.
+
+You can cancel a queued job by ID. Each waiting job occupies one batch worker.
 
 Use `--bin` with an absolute path to select a trusted provider executable. Native Windows requires an .exe or .com file. A Codex agent account can save `--env ID`. A Gemini account can save `--launcher-dir DIR` for an existing, trusted, private empty directory. Keep aliases short and non-sensitive. Job history records them. Do not put credentials in the registry.
 
@@ -191,6 +193,8 @@ stratopass run --account build-vm --tail 64 -- printf stratopass-ok
 ```
 
 The experimental `-w new` option requires a client that supplies a remote UUID before the first message. If it cannot, StratoPass stops before sending a command. It never approves trust prompts or sends an initialization message automatically.
+
+When agy reports an idle session, its title command sends a single byte to StratoPass through a private local socket. This prompts an earlier check of the terminal. StratoPass still polls for missed updates and verifies the job ID, output and exit code before reporting a result.
 
 ## Job health and retention
 
