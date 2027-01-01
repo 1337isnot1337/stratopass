@@ -171,6 +171,10 @@ try {
             'x86_64' = '5b3a806086b8ef7856dfacce7bd24181461919a5d1f4e34fb22dee76877b9c83'
             'arm64' = 'd0815ab5e2d7ac69814bdbc9c01793006b960e1f12949132ea97476bc56819bf'
         }
+        '0.3.8' = @{
+            'x86_64' = '5e691991224334792a0162e9b290cfa8ccc224075001cc9c6cee90ff151b0f80'
+            'arm64' = '5ba9b284c76ead9c18ea987db0426e5b9af87ee00599ba3988fb5447508e47e7'
+        }
     }
     foreach ($version in $priorReleases.Keys) {
         $prior = $priorReleases[$version]

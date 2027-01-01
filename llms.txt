@@ -16,7 +16,7 @@ Linux or macOS (Bash)
 ```bash
 set -euo pipefail
 curl -q -fsSL --proto '=https' --proto-redir '=https' -o install.sh https://raw.githubusercontent.com/1337isnot1337/stratopass/v0.3.9/scripts/install.sh
-expected=607708d59c0d771fd4d5cc33209022ac2e0bca705ffbfe838733ea9d67efe6d4
+expected=60f03e70e6c1bacbf52a4d0538e449e6a41b3a81b6666795d4f8d0ffb9ea19f8
 if command -v sha256sum >/dev/null; then actual=$(sha256sum < install.sh); else actual=$(shasum -a 256 < install.sh); fi
 [[ ${actual%% *} == "$expected" ]] || exit 1
 bash install.sh
@@ -27,7 +27,7 @@ Windows (run in PowerShell 7 with `pwsh -NoProfile`)
 ```powershell
 $ErrorActionPreference = 'Stop'
 Invoke-WebRequest -Uri 'https://raw.githubusercontent.com/1337isnot1337/stratopass/v0.3.9/scripts/install.ps1' -OutFile install.ps1
-$expected = 'b99e40a3f785b46a0612911a3c5d28d7b72636c787de77f844fae9acfc71ed92'
+$expected = '46ec4b8c297de1597d3c4866bf9917bb026f8deaf91b44d7c8c4ca038c3b1a2a'
 if ((Get-FileHash -Algorithm SHA256 .\install.ps1).Hash -ne $expected) { throw 'Installer checksum mismatch' }
 & .\install.ps1
 ```

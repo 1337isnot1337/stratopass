@@ -41,7 +41,7 @@ target=stratopass-$os-$arch
 archive=$target.tar.gz
 if command -v sha256sum >/dev/null; then sha=(sha256sum); else sha=(shasum -a 256); fi
 
-# Hashes of bin/stratopass from verified v0.1.0 through v0.3.1 and v0.3.3 through v0.3.7 archives.
+# Hashes of bin/stratopass from verified v0.1.0 through v0.3.1 and v0.3.3 through v0.3.8 archives.
 legacy_release() {
     case $1:$2 in
         linux-x86_64:1462c6238339d737ac3e50a1e89379e50156bbc9e1edfcc624a5cdde2635d308) return 0 ;;
@@ -77,6 +77,10 @@ legacy_release() {
         linux-x86_64:f720d1eb3f2b72509d82aa343826d91bbe01e97d3ceb3e5e7a4392ef31ef0645) return 0 ;;
         macos-arm64:3803cbff7af39816a22197a35ac67943c7e37cb952f262321b24ae2723b1eff2) return 0 ;;
         macos-x86_64:6d8458cb82b11651b9435086349fcca2653213bb3479e0ebb5cd809acb21409e) return 0 ;;
+        linux-arm64:2392fcbeaa8038939310c5cb8b183846934b89385b9a568e7e9d7159de01bcfd) return 0 ;;
+        linux-x86_64:f1233ab8409611e0518d931c6fbb6933c67aa3f1d53d72555e4c935ab1008786) return 0 ;;
+        macos-arm64:566f65afa0e432cf3a5e6889d7930bd0a04bc35547dc0ec90dcfb4ffcdfb56e9) return 0 ;;
+        macos-x86_64:7311e93009312909980782b875ba8686fabff08feebbc490db85644052346e89) return 0 ;;
         *) return 1 ;;
     esac
 }
