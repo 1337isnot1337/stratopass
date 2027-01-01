@@ -137,6 +137,24 @@ The [Linux x86-64 check](https://github.com/1337isnot1337/stratopass/actions/run
 
 With `--one-per-account`, the second worker starts on the other account. [The benchmark](https://github.com/1337isnot1337/stratopass/blob/v0.3.18/benchmarks/batch_accounts.py) checks that jobs on each account run in file order and that results come back in the original order. These timings exclude network and provider startup.
 
+### Finding unconfirmed Codex agent jobs across accounts
+
+The [Linux benchmark](https://github.com/1337isnot1337/stratopass/actions/runs/53134831729/job/164541626019) looks for the ten newest unconfirmed Codex agent jobs across four accounts in a history of 5,000 synthetic jobs. In v0.3.28 the smallest query that included all ten returned 97 unconfirmed jobs. In v0.3.29, `stratopass list --provider codex-agent --state unknown --limit 10 --json` returns just those ten.
+
+| Query | Jobs returned | Output |
+| --- | ---: | ---: |
+| Filter by state | 97 | 29,496 B |
+| Filter by state and provider | 10 | 3,222 B |
+| Same query with `--brief` | 10 | 270 B |
+
+The provider filter cut JSON output by 89.1%. Both versions still scan the history. Run `python3 -I benchmarks/history.py V0328 CANDIDATE --provider` with the paths to both binaries.
+
+### Checking the Dock limit
+
+Dock has a 112 KiB limit on the encoded command. Using a local Dock stand-in, we sent the same 720,469 bytes of [test data](https://github.com/1337isnot1337/stratopass/blob/v0.3.29/benchmarks/command_limit.py) two ways. Version 0.3.28 blocked both uploads. With stronger compression, v0.3.29 fit the input into 103,057 bytes with `--stdin` and 103,896 bytes with `--file`. Each command ran once and returned the expected SHA-256 digest.
+
+For a 128 KiB binary input that still exceeded the limit, the [Linux check](https://github.com/1337isnot1337/stratopass/actions/runs/53134831729/job/164541626019) held the slot and allowed one second to acquire it. Version 0.3.28 waited 1,000 ms for the slot. Version 0.3.29 rejected the input in 10 ms before waiting. Neither command reached Dock. Run `python3 -I benchmarks/command_limit.py V0328 CANDIDATE --dock` to reproduce the slot check.
+
 ### Checking command size before waiting for an account
 
 For a job with 12 [Python modules](https://github.com/1337isnot1337/stratopass/tree/v0.3.25/benchmarks) and a packaging script, `run --dry-run --json` predicted a 44,658-byte command. A two-row batch preview gave the same answer for both rows. We ran the job once on Gemini. The local terminal received exactly 44,658 bytes, and all 12 files in the 35,995-byte ZIP matched the originals.
