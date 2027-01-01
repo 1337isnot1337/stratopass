@@ -34,7 +34,8 @@ if args == ["capture-pane", "-p", "-J", ";", "display-message", "-p", "#{pane_de
     @atexit.register
     def emit():
         if capture.tell():
-            sys.__stdout__.write(capture.getvalue() + "0\n")
+            state = "1" if mode == "retained" else "0"
+            sys.__stdout__.write(capture.getvalue() + state + "\n")
 trace = root / "trace"
 calls = [json.loads(line) for line in trace.read_text().splitlines()]
 with trace.open("a") as f:
@@ -260,7 +261,8 @@ bash = "activated bash mode · esc to cancel"
 collapsed = "! [Pasted text #1 $N chars]\n" + bash
 toggle = ["send-keys", "-l", "!"]
 paste = [toggle, ["load-buffer", "-"], ["paste-buffer", "-p", "-d"]]
-retain = ["set-option", "-p", "remain-on-exit", "on", ";", "set-option", "-pq", "remain-on-exit-format", ""]
+retain = ["set-hook", "-g", "pane-died", "run-shell -b -d 30 -C kill-server", ";",
+          "set-option", "-p", "remain-on-exit", "on", ";", "set-option", "-pq", "remain-on-exit-format", ""]
 submit = [*paste, retain, ["send-keys", "Enter"]]
 
 
@@ -333,6 +335,7 @@ def check(mode, screens, actions, code=None, workspace=conversation, *, redraw=F
         calls = [json.loads(line) for line in (root / "trace").read_text().splitlines()]
         assert (root / "version-checked").exists() == (mode != "invalid"), (mode, result)
         assert job.get("exit") == code, (mode, job)
+        assert job.get("terminal_frame_recovered") is (True if mode == "retained" else None), mode
         if mode in ("old", "invalid"):
             assert not calls, calls
         else:
@@ -491,6 +494,7 @@ check("not-bash", [remote, bash, "❯ [Pasted text #1 $N chars]"], paste)
 check("disconnect", [remote, bash, collapsed], submit)
 # Only an empty read may be retried, once, while the original session is still idle.
 check("read-recovered", [remote, bash, collapsed], submit, 0)
+check("retained", [remote, bash, collapsed], submit, 23)
 for lost in ("read-present", "read-ambiguous", "read-lost", "read-partial",
              "read-error", "read-switched", "read-busy", "read-redraw"):
     check(lost, [remote, bash, collapsed], submit)

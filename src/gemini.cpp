@@ -441,9 +441,11 @@ Outcome run_gemini(const Job &job, const Save &save) {
         terminal.call({"paste-buffer", "-p", "-d"});
         if (!wait_ready(true, 4s, command))
             throw std::runtime_error("Could not verify the complete Gemini Bash paste");
-        // Keep the last screen in memory until our private server is closed.
-        // Older tmux versions lack the optional exit notice format.
-        terminal.call({"set-option", "-p", "remain-on-exit", "on", ";", "set-option", "-pq",
+        // Keep the last frame long enough to read it. If the worker also
+        // dies, tmux itself discards the dead pane and its private server.
+        // -C runs a fixed tmux command, and -q tolerates older notice formats.
+        terminal.call({"set-hook", "-g", "pane-died", "run-shell -b -d 30 -C kill-server", ";",
+                       "set-option", "-p", "remain-on-exit", "on", ";", "set-option", "-pq",
                        "remain-on-exit-format", ""});
         save({{"state", "submitting"}, {"remote_id", id}});
         if (cancelled()) return stopped;
@@ -499,7 +501,9 @@ Outcome run_gemini(const Job &job, const Save &save) {
                     }
                     if (auto receipt = receipts.read(view)) {
                         unconfirmed = "Could not verify or save Gemini receipt";
-                        return import_receipt(job, *receipt);
+                        auto outcome = import_receipt(job, *receipt);
+                        if (closed) save({{"terminal_frame_recovered", true}});
+                        return outcome;
                     }
                     if (!partial) delay = 125ms;
                     partial = true;

@@ -82,7 +82,7 @@ shift 5
 case "$1" in
     new-session) printf 'remote workspace\n' >pane ;;
     display-message) printf 'stratopass idle @SESSION@\n' ;;
-    set-option) : ;;
+    set-hook) : ;;
     capture-pane)
         /bin/cat pane
         if [ "$#" -gt 3 ]; then printf '0\n'; fi ;;
