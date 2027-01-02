@@ -80,6 +80,10 @@ struct Proc {
     fs::path stdin_dir;
     // Unix: seconds a cancelled or timed-out child gets after SIGTERM to clean up.
     int grace = 0;
+    // Unix: connect all three streams to a private pseudo-terminal and send
+    // no input. Its output arrives as stdout. Setting *stop ends the child early.
+    bool terminal = false;
+    const bool *stop = nullptr;
 };
 #ifdef _WIN32
 // Allow padding outside quotes, preserving spaces in names and unquoted relative paths.
@@ -171,6 +175,8 @@ struct CommandPreview {
     } script, input;
 };
 std::string remote_command(const Job &j, CommandPreview *preview = nullptr);
+// Print the receipt a Gemini job saved on its VM, or stratopass-lost-ID.
+std::string saved_receipt_command(const std::string &id, int seconds);
 // SSH can send these as separate binary frames after the wrapper.
 struct CaptureInputs {
     Script script, input;
@@ -205,6 +211,9 @@ Outcome run_colab(const Job &, const Save &);
 Outcome run_codex(const Job &, const Save &);
 Outcome run_claude(const Job &, const Save &);
 Outcome run_grok(const Job &, const Save &);
+#ifndef _WIN32
+void clear_abandoned_claude(const fs::path &job_dir);
+#endif
 Outcome unconfirmed_claude(const std::string &id, const std::string &reason);
 Outcome run_gemini(const Job &, const Save &);
 #ifndef _WIN32

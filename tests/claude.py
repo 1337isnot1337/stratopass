@@ -42,6 +42,9 @@ if sys.argv[1:] == ["--help"]:
 with open(os.environ["CALLS"], "a") as calls:
     print(Path.cwd(), file=calls)
 assert "--cloud" in sys.argv and "--safe-mode" in sys.argv
+# The real CLI refuses to create a session without a terminal.
+assert all(os.isatty(fd) for fd in (0, 1, 2)) and os.getsid(0) == os.getpid()
+assert os.environ["CLAUDE_CODE_ASK_BEFORE_CLOUD_UPLOAD"] == os.environ.get("EXPECT_ASK", "0")
 assert "--teleport" not in sys.argv and "-p" not in sys.argv
 prompt = sys.argv[sys.argv.index("--cloud") + 1]
 assert "python3 -I -B stratopass_job.py" in prompt
@@ -66,7 +69,9 @@ if os.environ.get("VERIFY_GUARD"):
     cloud = dict(os.environ, CLAUDE_CODE_REMOTE="true")
     receipt = subprocess.check_output(cmd, env=cloud, timeout=4)
     Path(os.environ["CALLS"]).with_name("receipt").write_bytes(receipt)
-print(os.environ["ACK"])
+print(os.environ["ACK"], flush=True)
+if "WAIT_FOR_ANSWER" in os.environ:
+    sys.stdin.read()
 if "PAD_ACK" in os.environ:
     # A different URL after a long progress line must invalidate the early ID.
     print("x" * (1024 * 1024 + 3), file=sys.stderr)
@@ -83,7 +88,7 @@ def receipt_digest(row):
 
 
 def check(ack, state, session=None, *, recover=False, missing_git=False, method="claude.ai", logged_in=True,
-          large=False, python_stdin=False, ambiguous=False, submit_exit=0, pad_ack=False):
+          large=False, python_stdin=False, ambiguous=False, submit_exit=0, pad_ack=False, question=None):
     with tempfile.TemporaryDirectory() as path:
         root = Path(path)
         tools = root / "bin"
@@ -142,6 +147,14 @@ print(literal.splitlines()[0])
             env["PAD_ACK"] = str(root / "ack-written")
         if session or recover:
             env["VERIFY_GUARD"] = "1"
+        if question:
+            env["WAIT_FOR_ANSWER"] = "1"
+            env["CLAUDE_CODE_ASK_BEFORE_CLOUD_UPLOAD"] = env["EXPECT_ASK"] = "1"
+            # Leftovers from an interrupted job must never reach the next upload.
+            shared = root / "state" / "claude-workspace"
+            shared.parent.mkdir(mode=0o700)
+            shared.mkdir(mode=0o700)
+            (shared / "leftover").write_text("caller-private")
         result = cli("run", "--provider", "claude", *args, data=data)
         assert result.returncode == 125 and not result.stdout, result
         listing = cli("list", "--json")
@@ -151,14 +164,20 @@ print(literal.splitlines()[0])
         if state == "unknown":
             assert "Do not resubmit" in job["message"] and job["message"] in result.stderr
             assert f"stratopass collect {job['id']} -" in job["message"]
-        if state == "blocked":
+        if question:
+            [workspace] = calls.read_text().splitlines()
+            assert Path(workspace).samefile(shared) and not any(shared.iterdir())
+            assert question in job["message"], job
+            if "trust" in question:
+                assert "cd '" + str(shared) + "' && 'claude'" in job["message"], job
+        elif state == "blocked":
             assert not calls.exists()
             if rejected:
                 events = [json.loads(line) for line in (root / "preflight").read_text().splitlines()]
                 assert events == [["claude", ["auth", "status", "--json"], False]], events
         else:
             [workspace] = calls.read_text().splitlines()
-            assert not Path(workspace).exists()
+            assert not any(Path(workspace).iterdir())
         if python_stdin:
             assert job["script"] is True and job["python_script"] is True
             directory = root / "state" / "jobs" / job["id"]
@@ -224,3 +243,12 @@ check("https://claude.ai/code/cse_0123456789abcdef", "unknown", "cse_0123456789a
 check("https://claude.ai/code/cse_0123456789abcdef", "unknown", submit_exit=1, pad_ack=True)
 check("Session ID: session_0123456789abcdef\nhttps://claude.ai/code/cse_0123456789abcdef",
       "unknown", submit_exit=1)
+# Claude draws the spaces in its questions as cursor movements and waits for an answer.
+check("\x1b7\x1b[r\x1b8\x1b[?25l\r\r\n\x1b[2G\x1b[1mTrust\x1b[8Gthis\x1b[13Gfolder?\x1b[m\r\n"
+      "\x1b]8;;https://code.claude.com/docs\x1b\\Learn more\x1b]8;;\x07", "blocked", question="trust")
+check("Upload this repository to Anthropic?", "blocked", question="CLAUDE_CODE_ASK_BEFORE_CLOUD_UPLOAD=0")
+check("Choose the text style that looks best with your terminal", "blocked", question="setup")
+check("\x1b[>4m\x1b[K\x1b[11ACreated cloud session: Run job\r\n"
+      "View:\x1b[7G\x1b]8;;https://claude.ai/code/session_0123456789abcdef?from=cli\x07"
+      "\x1b[2mhttps://claude.ai/code/session_0123456789abcdef\x1b[22m\x1b]8;;\x07\x1b(B\x0f\r\n"
+      "Resume with: claude --teleport session_0123456789abcdef", "awaiting_receipt", "session_0123456789abcdef")

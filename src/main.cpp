@@ -676,6 +676,9 @@ void finish(const fs::path &dir, json &m, const Outcome &o) {
             try {
                 if (read_file(marker, 64) == dir.filename().string()) {
                     fs::remove_all(dir / "claude-work", ignored);
+#ifndef _WIN32
+                    clear_abandoned_claude(dir);
+#endif
                     if (!ignored) fs::remove(marker, ignored);
                 }
             } catch (const std::exception &) {

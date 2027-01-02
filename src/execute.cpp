@@ -71,8 +71,33 @@ void watch_cancel(Fd& fd, const fs::path& flag) {
 
 struct Channel {
     Fd parent, child;
-    enum Kind { read_output, write_input, empty_input };
+    enum Kind { read_output, write_input, empty_input, pseudo_terminal };
     explicit Channel(Kind kind, const fs::path& spool = {}, std::string_view bytes = {}) {
+        if (kind == pseudo_terminal) {
+            parent.value = ::posix_openpt(O_RDWR | O_NOCTTY);
+            if (parent.value < 0) check(errno, "open pseudo-terminal");
+            if (::fcntl(parent.value, F_SETFD, FD_CLOEXEC) < 0) check(errno, "set close-on-exec");
+            parent.above_stdio();
+            if (::grantpt(parent.value) || ::unlockpt(parent.value)) check(errno, "unlock pseudo-terminal");
+            std::string name;
+            {
+                static std::mutex names; // ptsname may return shared storage.
+                const std::lock_guard guard(names);
+                const char* found = ::ptsname(parent.value);
+                if (!found) check(errno, "name pseudo-terminal");
+                name = found;
+            }
+            child.value = ::open(name.c_str(), O_RDWR | O_NOCTTY | O_CLOEXEC);
+            if (child.value < 0) check(errno, "open pseudo-terminal");
+            child.above_stdio();
+            // A wide screen keeps links on one line.
+            winsize size{};
+            size.ws_row = 50;
+            size.ws_col = 400;
+            if (::ioctl(child.value, TIOCSWINSZ, &size) < 0) check(errno, "size pseudo-terminal");
+            if (::fcntl(parent.value, F_SETFL, O_NONBLOCK) < 0) check(errno, "fcntl");
+            return;
+        }
         if (kind == write_input && !spool.empty()) {
             auto name = (spool / ".stdin-XXXXXX").string();
             child.value = ::mkstemp(name.data());
@@ -229,6 +254,10 @@ int launch(const Proc& p, int input, int out, int err, pid_t& pid) {
 
     SpawnSetup setup;
     short spawn_flags = POSIX_SPAWN_SETPGROUP;
+#ifdef POSIX_SPAWN_SETSID
+    // Keep a terminal client away from the caller's own terminal.
+    if (p.terminal) spawn_flags = POSIX_SPAWN_SETSID;
+#endif
 #ifdef __APPLE__
     // Only the dup2 destinations survive, including during another worker's
     // interval between creating its channels and setting FD_CLOEXEC.
@@ -415,9 +444,11 @@ Capture execute(const Proc& p, std::string_view stdin_bytes) {
                p.stderr_sink ? &p.stderr_sink : nullptr);
     Channel input(stdin_bytes.empty() && !p.next_input ? Channel::empty_input : Channel::write_input,
                   p.stdin_dir, stdin_bytes);
-    Channel output(Channel::read_output), error(Channel::read_output);
+    Channel output(p.terminal ? Channel::pseudo_terminal : Channel::read_output), error(Channel::read_output);
     pid_t pid = -1;
-    const int rc = launch(p, input.child.value, output.child.value, error.child.value, pid);
+    const int rc = p.terminal
+        ? launch(p, output.child.value, output.child.value, output.child.value, pid)
+        : launch(p, input.child.value, output.child.value, error.child.value, pid);
     if (rc) {
         switch (rc) {
         case ENOENT: case ENOTDIR: case EACCES: case ENOEXEC: case E2BIG: case ELOOP:
@@ -438,7 +469,8 @@ Capture execute(const Proc& p, std::string_view stdin_bytes) {
     // Keep both callbacks under the child guard so exceptions kill the group and reap the leader.
     Child child{pid};
     input.child.close();
-    output.child.close();
+    // macOS discards unread output when the last terminal descriptor closes.
+    if (!p.terminal) output.child.close();
     error.child.close();
     auto remaining = stdin_bytes;
 
@@ -449,7 +481,9 @@ Capture execute(const Proc& p, std::string_view stdin_bytes) {
         if (fd.value < 0) return;
         char buffer[64 * 1024];
         int pending = sizeof buffer;
-        if (drain) {
+        if (drain && p.terminal) {
+            pending = 4 * 1024 * 1024;
+        } else if (drain) {
             while (::ioctl(fd.value, FIONREAD, &pending) < 0)
                 if (errno != EINTR) check(errno, "pipe size");
         }
@@ -458,6 +492,10 @@ Capture execute(const Proc& p, std::string_view stdin_bytes) {
             const auto n = ::read(fd.value, buffer, size);
             if (n < 0 && errno == EINTR) continue;
             if (n < 0 && errno == EAGAIN) return;
+            if (n < 0 && errno == EIO && p.terminal) {
+                fd.close();
+                return;
+            }
             if (n < 0) check(errno, "read pipe");
             if (n == 0) {
                 fd.close();
@@ -469,7 +507,7 @@ Capture execute(const Proc& p, std::string_view stdin_bytes) {
         }
     };
     // With no cancellation marker the pipes themselves can wake us at EOF.
-    const auto fallback_wait = p.cancel_file.empty() ? std::chrono::milliseconds{INT_MAX} : 25ms;
+    const auto fallback_wait = p.cancel_file.empty() && !p.terminal ? std::chrono::milliseconds{INT_MAX} : 25ms;
     auto exit_delay = 1ms;
     std::optional<Fd> pidfd;
     Fd cancel_watch;
@@ -477,11 +515,17 @@ Capture execute(const Proc& p, std::string_view stdin_bytes) {
     bool can_watch = !p.cancel_file.empty();
 #endif
     for (;;) {
-        const bool outputs_closed = output.parent.value < 0 && error.parent.value < 0;
+        // The held terminal descriptor never reports EOF, so watch the child.
+        const bool outputs_closed = p.terminal || (output.parent.value < 0 && error.parent.value < 0);
         const bool refill = input.parent.value >= 0 && remaining.empty() && p.next_input;
         Clock::time_point now;
         const auto finished = [&] {
             if (cancelled()) {
+                result.cancelled = true;
+                result.code = 130;
+                return true;
+            }
+            if (p.stop && *p.stop) {
                 result.cancelled = true;
                 result.code = 130;
                 return true;
@@ -576,6 +620,11 @@ Capture execute(const Proc& p, std::string_view stdin_bytes) {
     }
     child.stop();
     receive(output.parent, out, true);
+    if (p.terminal) {
+        // Closing the last descriptor flushes anything Linux still buffers.
+        output.child.close();
+        receive(output.parent, out, true);
+    }
     receive(error.parent, err, true);
     out.finish();
     err.finish();

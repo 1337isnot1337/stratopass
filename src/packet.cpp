@@ -78,10 +78,14 @@ Script script_bytes(const Job& j) {
     return std::make_shared<const std::string>(read_file(j.script, 1024 * 1024));
 }
 
+bool gemini_id(const std::string& id) {
+    return id.size() == 16 && id.find_first_not_of("0123456789abcdef") == id.npos;
+}
+
 // These bytes are sent to a VM on every request. Encode inputs separately
 // from code and keep just the requested suffix of each pipe in memory.
 std::string program(const Job& j, const Script& bytes, CaptureInputs* frames, int level,
-                    CommandPreview* preview = nullptr) {
+                    CommandPreview* preview = nullptr, bool keep_receipt = false) {
     if (frames) *frames = {};
     if (j.script.empty() && (j.argv.empty() || j.argv.front().empty()))
         throw std::invalid_argument("Expected a command or script");
@@ -181,6 +185,25 @@ del body
             source += "data=memoryview(" + input + ")\n";
     }
     source += "end=now()+" + std::to_string(j.timeout) + "\n";
+    if (keep_receipt) {
+        // Direct Bash output is lost with the local client, while this program
+        // keeps running. Hold a lock on a private file that later receives the
+        // receipt for saved_receipt_command.
+        source += "J=" + json(j.id).dump() + R"py(
+L=None
+try:
+ import fcntl
+ u=os.getuid()
+ d='/tmp/stratopass-%d/'%u
+ os.makedirs(d,0o700,True)
+ m=os.lstat(d[:-1])
+ if m.st_uid==u and m.st_mode&0o170077==0o40000:
+  L=open(d+J,'w')
+  fcntl.flock(L,fcntl.LOCK_EX)
+  for o in sorted((d+o for o in os.listdir(d)),key=os.path.getmtime)[:-32]: os.remove(o)
+except OSError: pass
+)py";
+    }
     if (grok) {
         // Agents may repeat a command that moved to the background. A repeat
         // waits for the first run's receipt and never starts the program again.
@@ -306,7 +329,7 @@ except OSError as e:
     // The importer strips this trailer. The CLI requires room for it in the tail.
     if (!j.git_commit.empty())
         source += "keep(1,b'[stratopass-git:'+(h if len(h)==12 else b'-'*12)+b']')\n";
-    source += "r=dict(job=" + json(j.id).dump() + ",exit=rc if rc>=0 else 128-rc";
+    source += "r=dict(job=" + (keep_receipt ? std::string("J") : json(j.id).dump()) + ",exit=rc if rc>=0 else 128-rc";
     source += counts_only ? ",o='',od=s[0],e='',ed=s[1])\n" : ")\n";
     // Compact receipts bind both streams, counts, job and exit together.
     // Dict insertion order here is also the digest order in receipt.cpp.
@@ -347,12 +370,23 @@ print(r)
 )py";
         return source;
     }
+    if (keep_receipt) {
+        source += R"py(r=json.dumps(r,separators=(',',':'))
+try:
+ if L:
+  L.write(r)
+  L.close()
+except OSError: pass
+print(r)
+)py";
+        return source;
+    }
     source += "print(json.dumps(r,separators=(',',':')))\n";
     return source;
 }
 
 std::string encoded_command(const Job& j, const Script& bytes, int level, CommandPreview* preview) {
-    auto source = program(j, bytes, nullptr, level, preview);
+    auto source = program(j, bytes, nullptr, level, preview, j.provider == "gemini" && gemini_id(j.id));
     // Dock takes Python directly as one argument. Gemini and Raft take shell text.
     if (j.provider == "dock") return source;
     // Gemini and Raft need one printable shell command. Leave the encoded
@@ -410,6 +444,35 @@ std::string remote_command(const Job& j, CommandPreview* preview) {
     // Repack the same snapshot locally. Each transport checks the new
     // size before launching their client. No second dispatch is possible.
     return encoded_command(j, bytes, Z_BEST_COMPRESSION, preview);
+}
+
+std::string saved_receipt_command(const std::string& id, int seconds) {
+    if (!gemini_id(id)) throw std::invalid_argument("Invalid job ID");
+    // Wait while the original program holds its lock, then print its receipt once.
+    const std::string source = "import os,json,time,fcntl\nJ='" + id + "'\nend=time.monotonic()+" +
+        std::to_string(seconds) + R"py(
+u=os.getuid()
+d='/tmp/stratopass-%d/'%u
+out='stratopass-lost-'+J
+try:
+ m=os.lstat(d[:-1])
+ if m.st_uid==u and m.st_mode&0o170077==0o40000:
+  with open(d+J) as f:
+   while True:
+    try: fcntl.flock(f,fcntl.LOCK_SH|fcntl.LOCK_NB)
+    except OSError:
+     if time.monotonic()>end: break
+     time.sleep(1)
+     continue
+    r=f.read(4194304)
+    os.remove(d+J)
+    if json.loads(r).get('job')==J and r.isprintable(): out=r
+    break
+except Exception: pass
+print(out)
+)py";
+    // Base64 keeps the job ID and brackets out of the echoed command.
+    return "python3 -I -c 'import base64;exec(base64.b64decode(\"" + b64_encode(source) + "\"))'";
 }
 
 std::string make_prompt(const Job& j) {

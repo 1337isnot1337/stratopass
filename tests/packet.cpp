@@ -302,9 +302,17 @@ sys.stderr.buffer.write(os.getcwdb())
     if (wire.find(echoed.id) != std::string::npos)
         throw std::runtime_error("Gemini command echo contains the full receipt ID");
     check(echoed, 0, exact, j.cwd);
-    echoed.provider = ""; // Raft adds a SIGTERM handler.
-    if (wire.size() != sf::remote_command(echoed).size())
-        throw std::runtime_error("splitting the Gemini receipt ID changed command length");
+    const auto fetch = sf::saved_receipt_command(echoed.id, 5);
+    if (fetch.find(echoed.id) != std::string::npos)
+        throw std::runtime_error("Gemini recovery echo contains the full receipt ID");
+    sf::Proc reader;
+    reader.args = {"/bin/sh", "-c", fetch};
+    reader.timeout = 10;
+    const auto saved = sf::execute(reader);
+    if (saved.code || sf::import_receipt(echoed, saved.out).code != 0)
+        throw std::runtime_error("Gemini wrapper did not save its receipt");
+    if (sf::execute(reader).out != "stratopass-lost-" + echoed.id + "\n")
+        throw std::runtime_error("Gemini recovery kept a receipt it had returned");
 
     j.id = "packed";
     j.argv.push_back(std::string(4000, 'x'));

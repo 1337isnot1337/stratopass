@@ -188,8 +188,10 @@ def main():
             report[provider] = dict(baseline=old, candidate=new, fitted_bytes=fit["command_bytes"])
             continue
         short = [sample(cli, provider, workspace, b"print(7)\n", b"7\n") for cli in (baseline, candidate)]
-        # Raft later gained a handler that stops the program on cancellation.
-        assert 0 <= short[1]["command_bytes"] - short[0]["command_bytes"] <= (256 if provider == "raft" else 0)
+        # Raft later gained a handler that stops the program on cancellation,
+        # and Gemini saves its receipt on the VM for recovery.
+        assert 0 <= short[1]["command_bytes"] - short[0]["command_bytes"] <= (
+            256 if provider == "raft" else terminal["GROWTH"])
         old = sample(baseline, provider, workspace, script, None)
         new = sample(candidate, provider, workspace, script, expected)
         old_stdin = sample(baseline, provider, workspace, reader, None, stdin=script)

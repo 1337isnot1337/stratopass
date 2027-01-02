@@ -1,4 +1,4 @@
-"""Collect a final frame, a late reply or a clipped reply in a private tmux."""
+"""Collect a final frame, a saved reply or a clipped reply in a private tmux."""
 from hashlib import shake_256
 import json
 import os
@@ -24,7 +24,9 @@ if sys.argv[1:] == ["--version"]:
 assert sys.argv[-3:] == ["--remote-agent", "--resume", conversation]
 assert json.loads(sys.argv[sys.argv.index("--settings") + 1])["runningLightSpeed"] == "off"
 tty.setraw(0)
-(root / "columns").write_text(str(os.get_terminal_size(0).columns))
+recovery = (root / "clients").exists()
+if not recovery:
+    (root / "columns").write_text(str(os.get_terminal_size(0).columns))
 with (root / "clients").open("a") as log:
     print(conversation, file=log)
 
@@ -34,24 +36,14 @@ def draw(body):
     sys.stdout.flush()
 
 receipt = root / "receipt"
-if receipt.exists():
+if recovery:
     assert not retained, "The final frame was already visible"
-    # Loading a long conversation can outlast a ten-second reconnect.
-    sys.stdout.write("Loading conversation")
-    sys.stdout.flush()
-    if select.select([0], [], [], 10.5)[0]:
-        (root / "unexpected_key").touch()
-        sys.exit(1)
-    # An idle title and the prompt can arrive before the conversation redraw.
-    draw("Ready\r\nremote workspace")
-    if select.select([0], [], [], 0.8)[0]:
-        (root / "unexpected_key").touch()
-        sys.exit(1)
-    draw(receipt.read_text().strip() + "\r\nremote workspace")
-    if select.select([0], [], [], 8)[0] and os.read(0, 1):
-        (root / "unexpected_key").touch()
-    sys.exit()
-
+    if fetch == "switched":
+        conversation = conversation[:-1] + "9"
+        draw("Ready\r\nremote workspace")
+        if select.select([0], [], [], 5)[0] and os.read(0, 1):
+            (root / "unexpected_key").touch()
+        sys.exit()
 if resize:
     # As in agy's full-screen UI, clearing the alternate screen must
     # not leave prompt rows in tmux scrollback.
@@ -69,6 +61,32 @@ while True:
     draw(f"! [Pasted text #1 {len(payload)} chars]\r\nactivated bash mode")
 args = shlex.split(payload.decode("ascii"))
 assert len(args) == 4 and args[:3] == ["python3", "-I", "-c"]
+if recovery:
+    # Current clients forget earlier output. Only a lookup may follow.
+    job, = (root / "state" / "jobs").iterdir()
+    assert job.name.encode() not in payload
+    (root / "go").touch()
+    reply = subprocess.check_output(args, stdin=subprocess.DEVNULL, timeout=10).decode().strip()
+    width, height = os.get_terminal_size(0)
+    if fetch == "clipped":
+        draw(reply[-3000:] + "\r\nremote workspace")
+        deadline = time.monotonic() + 6
+        while os.get_terminal_size(0).columns == width:
+            assert time.monotonic() < deadline
+            time.sleep(0.02)
+    draw(payload.decode() + "\r\n" + reply + "\r\nremote workspace")
+    if select.select([0], [], [], 8)[0] and os.read(0, 1):
+        (root / "unexpected_key").touch()
+    sys.exit()
+if fetch == "running":
+    # The remote program outlives this client.
+    subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, start_new_session=True)
+    while not (root / "runs").exists():
+        time.sleep(0.02)
+    sys.exit()
+if fetch == "missing":
+    (root / "runs").write_bytes(b"x")
+    sys.exit()
 receipt.write_bytes(subprocess.check_output(args, stdin=subprocess.DEVNULL, timeout=5))
 if resize:
     # This client retains only the visible tail. Redrawing the *same*
@@ -102,19 +120,20 @@ elif retained:
 '''
 
 
-def check(root, retained, resize=None, *, tail=4500):
+def check(root, retained, resize=None, *, tail=4500, fetch=None):
     tmp = str(root)
     agy = root / "agy"
     agy.write_text(f"#!{sys.executable} -IS\nconversation={conversation!r}\n"
-                   f"retained={retained!r}\nresize={resize!r}\n" + driver)
+                   f"retained={retained!r}\nresize={resize!r}\nfetch={fetch!r}\n" + driver)
     agy.chmod(0o700)
     env = dict(PATH=tmp + os.pathsep + os.environ["PATH"], HOME=tmp,
                STRATO_STATE=str(root / "state"), LANG="C.UTF-8")
     # Use incompressible bytes so the resize test still has to redraw.
     out = shake_256(b"out").digest(tail + 300)
     err = b"" if resize == "stdout-only" else shake_256(b"err").digest(tail + 500)
-    program = ("from pathlib import Path; import hashlib, sys; "
+    program = ("from pathlib import Path; import hashlib, sys, time; "
                "Path.home().joinpath('runs').open('ab').write(b'x'); "
+               + ("[time.sleep(0.05) for _ in iter(Path.home().joinpath('go').exists, True)]; " if fetch == "running" else "") +
                f"sys.stdout.buffer.write(hashlib.shake_256(b'out').digest({len(out)})); "
                f"sys.stderr.buffer.write(hashlib.shake_256(b'err').digest({len(err)})); sys.exit(23)")
     result = subprocess.run([cli, "run", "--provider", "gemini", "-w", conversation,
@@ -136,6 +155,11 @@ def check(root, retained, resize=None, *, tail=4500):
             assert job["state"] == "unknown" and result.returncode == 125 and not result.stdout, job
             assert ("Conflicting" if resize == "conflict" else "session changed") in job["message"]
             return
+    if fetch in ("missing", "switched"):
+        assert job["state"] == "unknown" and result.returncode == 125 and not result.stdout, job
+        assert ("disconnected" if fetch == "missing" else "session changed") in job["message"], job
+        assert job["terminal_reopened"] is True and job["terminal_loss"] == "client_exit", job
+        return
     expected = (23, out[-tail:], err[-tail:])
     assert (result.returncode, result.stdout, result.stderr) == expected, (
         result.returncode, len(result.stdout), len(result.stderr), job.get("message"))
@@ -154,9 +178,13 @@ def check(root, retained, resize=None, *, tail=4500):
 with tempfile.TemporaryDirectory() as tmp:
     check(Path(tmp), True, tail=44500)
 
-for retained in (True, False):
+with tempfile.TemporaryDirectory() as tmp:
+    check(Path(tmp), True)
+
+# After losing the client, read the receipt saved on the VM without rerunning the job.
+for fetch in ("saved", "running", "clipped", "missing", "switched"):
     with tempfile.TemporaryDirectory() as tmp:
-        check(Path(tmp), retained)
+        check(Path(tmp), False, fetch=fetch)
 
 # Exercise the original tmux pane under a small CPU allowance. Only this
 # test process and its children inherit the lowered soft limit.

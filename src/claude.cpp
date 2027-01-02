@@ -16,6 +16,7 @@
 #include <cwchar>
 #include <memory>
 #else
+#include "accounts.hpp"
 #include "terminal.hpp"
 #include <unistd.h>
 #ifdef __APPLE__
@@ -25,6 +26,7 @@
 
 namespace sf {
 namespace {
+#ifdef _WIN32
 struct Workspace {
     fs::path path;
     ~Workspace() {
@@ -32,6 +34,33 @@ struct Workspace {
         fs::remove_all(path, ignored);
     }
 };
+#else
+fs::path workspace_path(const fs::path& job_dir) {
+    return fs::absolute(job_dir).parent_path().parent_path() / "claude-workspace";
+}
+
+void clear_workspace(const fs::path& path) {
+    for (const auto& entry : fs::directory_iterator(path)) fs::remove_all(entry.path());
+}
+
+// Claude remembers trust by path, so every job rebuilds its repository in
+// the same private directory. The lock covers preparation and submission.
+struct Workspace {
+    fs::path path;
+    Lock lock{path.string() + ".lock"};
+    bool owned = false;
+    ~Workspace() { release(); }
+    void release() {
+        if (!owned) return;
+        owned = false;
+        try {
+            clear_workspace(path);
+        } catch (const std::exception&) {
+        }
+        ::flock(lock.fd, LOCK_UN);
+    }
+};
+#endif
 
 #ifdef _WIN32
 std::string env_utf8(std::wstring_view text) {
@@ -130,6 +159,7 @@ struct SessionIds {
     }
 };
 
+#ifdef _WIN32
 std::pair<int, std::string> submit_claude(Proc p) {
     // Windows pumps the streams concurrently. Keep the sinks local to this
     // invocation so the later help and terminal calls use normal captures.
@@ -148,6 +178,102 @@ std::pair<int, std::string> submit_claude(Proc p) {
         return {result.code, {}};
     return {result.code, out.id.empty() ? err.id : out.id};
 }
+#else
+enum class Question { none, trust, upload, setup };
+
+struct Submission {
+    int code;
+    std::string id;
+    Question question = Question::none;
+};
+
+// Reduce terminal output to plain text. Claude can draw the spaces between
+// words as cursor movements and wrap links in invisible hyperlink codes.
+struct LaunchScreen {
+    SessionIds ids;
+    Question question = Question::none;
+    bool stop = false;
+    enum { text, escape, csi, osc, osc_escape, charset } mode = text;
+    std::string seen; // Recent lowercase text without spaces, for recognizing questions.
+    bool created = false;
+
+    void emit(char c, std::string& plain) {
+        plain += c;
+        if (!created && c != ' ' && c != '\t' && c != '\r' && c != '\n')
+            seen += c >= 'A' && c <= 'Z' ? static_cast<char>(c + ('a' - 'A')) : c;
+    }
+
+    void append(std::string_view bytes) {
+        std::string plain;
+        plain.reserve(bytes.size());
+        for (const char c : bytes) {
+            const auto byte = static_cast<unsigned char>(c);
+            switch (mode) {
+            case text:
+                if (c == '\x1b') mode = escape;
+                else if (byte >= 32 || c == '\t' || c == '\r' || c == '\n') emit(c, plain);
+                break;
+            case escape:
+                mode = c == '[' ? csi : c == ']' ? osc : (c == '(' || c == ')') ? charset : text;
+                break;
+            case charset:
+                mode = text;
+                break;
+            case csi:
+                if (byte < 0x40 || byte > 0x7e) break;
+                mode = text;
+                if (c == 'C' || c == 'G') emit(' ', plain);
+                else if (std::string_view("ABEFfH").find(c) != std::string_view::npos) emit('\n', plain);
+                break;
+            case osc:
+                if (c == '\a') mode = text;
+                else if (c == '\x1b') mode = osc_escape;
+                break;
+            case osc_escape:
+                mode = text;
+                break;
+            }
+        }
+        ids.append(plain);
+        if (stop || created) return;
+        const auto shows = [&](const char* marker) { return seen.find(marker) != seen.npos; };
+        // These questions come before Claude creates a session.
+        if (!ids.id.empty() || ids.conflict || shows("createdcloudsession")) {
+            created = true;
+            return;
+        }
+        if (shows("trustthisfolder?") || shows("itrustthisfolder") || shows("doyoutrust"))
+            question = Question::trust;
+        else if (shows("uploadthisrepositorytoanthropic")) question = Question::upload;
+        else if (shows("choosethetextstyle") || shows("selectloginmethod")) question = Question::setup;
+        stop = question != Question::none;
+        if (seen.size() > 4096) seen.erase(0, seen.size() - 64);
+    }
+};
+
+// claude --cloud refuses to create a session without a terminal.
+Submission submit_claude(Proc p) {
+    LaunchScreen screen;
+    p.terminal = true;
+    p.stop = &screen.stop;
+    p.stdout_sink = [&](std::string_view bytes) { screen.append(bytes); };
+    p.limit = std::numeric_limits<size_t>::max();
+    p.environment["TERM"] = "xterm-256color";
+    p.unset.push_back("CLAUDECODE");
+    // The repository holds only the job the caller asked to send.
+    if (!std::getenv("CLAUDE_CODE_ASK_BEFORE_CLOUD_UPLOAD"))
+        p.environment["CLAUDE_CODE_ASK_BEFORE_CLOUD_UPLOAD"] = "0";
+    const auto result = execute(p);
+    auto& ids = screen.ids;
+    if (screen.question != Question::none && ids.id.empty() && !ids.conflict)
+        return {result.code, {}, screen.question};
+    if (result.timed_out || result.cancelled || result.truncated || result.launch_failed)
+        return {result.code, {}};
+    // Only a complete capture can terminate a final line without a newline.
+    ids.append("\n");
+    return {result.code, ids.conflict ? std::string{} : ids.id};
+}
+#endif
 
 Outcome manual_collection(const Job& j, const std::string& reason) {
     return {"awaiting_receipt", {},
@@ -279,6 +405,17 @@ Outcome unconfirmed_claude(const std::string& id, const std::string& reason) {
                 "stratopass collect " + id + " -"};
 }
 
+#ifndef _WIN32
+void clear_abandoned_claude(const fs::path& job_dir) {
+    const auto path = workspace_path(job_dir);
+    struct stat st{};
+    if (::lstat(path.c_str(), &st) || !S_ISDIR(st.st_mode)) return;
+    // Another job holding the lock has already cleared this one's leftovers.
+    const Lock lock(path.string() + ".lock");
+    if (lock.held) clear_workspace(path);
+}
+#endif
+
 Outcome run_claude(const Job& j, const Save& save) {
     const auto unknown = unconfirmed_claude(j.id, "Claude submission unconfirmed.");
     const Outcome cancelled{"cancelled", {}, "Cancelled before Claude submission."};
@@ -289,10 +426,30 @@ Outcome run_claude(const Job& j, const Save& save) {
         if (fs::exists(j.dir / "cancel")) return cancelled;
         // --cloud may upload every branch, tracked edit and commit. Never run
         // it from the caller's repository or inherit that repository's Git env.
+#ifdef _WIN32
         const auto path = fs::absolute(j.dir / "claude-work");
         if (!create_private_directory(path))
             return {"blocked", {}, "Claude requires a fresh Git workspace."};
         Workspace workspace{path};
+#else
+        const auto path = workspace_path(j.dir);
+        Workspace workspace{path};
+        const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(150);
+        while (!workspace.lock.held) {
+            if (fs::exists(j.dir / "cancel")) return cancelled;
+            if (std::chrono::steady_clock::now() >= until)
+                return {"blocked", {}, "Another Claude submission is using " + path.string()};
+            std::this_thread::sleep_for(std::chrono::milliseconds(200));
+            workspace.lock.held = ::flock(workspace.lock.fd, LOCK_EX | LOCK_NB) == 0;
+        }
+        create_private_directory(path);
+        struct stat st{};
+        if (::lstat(path.c_str(), &st) || !S_ISDIR(st.st_mode) || st.st_uid != ::geteuid() ||
+            (st.st_mode & 0077))
+            return {"blocked", {}, "Claude requires a private directory at " + path.string()};
+        clear_workspace(path);
+        workspace.owned = true;
+#endif
         atomic_write(j.dir / "claude.owner", j.id);
         Proc p;
         p.cwd = path;
@@ -334,7 +491,22 @@ Outcome run_claude(const Job& j, const Save& save) {
         if (fs::exists(p.cancel_file)) return cancelled;
         save({{"state", "submitting"}});
         submitting = true;
+#ifdef _WIN32
         const auto [code, id] = submit_claude(p);
+#else
+        const auto [code, id, question] = submit_claude(p);
+        workspace.release();
+        const auto setup = "cd " + shell_quote(path.string()) + " && " + shell_quote(cli.string());
+        if (question == Question::trust)
+            return {"blocked", {}, "Claude needs you to trust its workspace once. Run `" + setup +
+                                       "`, accept the trust prompt, exit Claude and try again."};
+        if (question == Question::setup)
+            return {"blocked", {}, "Claude needs setup or sign-in. Run `" + setup +
+                                       "`, finish it, exit Claude and try again."};
+        if (question == Question::upload)
+            return {"blocked", {}, "Claude asked whether to upload the generated job repository. "
+                                   "Set CLAUDE_CODE_ASK_BEFORE_CLOUD_UPLOAD=0 to allow it."};
+#endif
         if (id.empty()) return unknown;
 
         const auto url = "https://claude.ai/code/" + id;

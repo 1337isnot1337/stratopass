@@ -603,6 +603,111 @@ std::optional<std::string> reopen_receipt(const Terminal &terminal, const Args &
     }
     return std::nullopt;
 }
+
+// Current clients discard direct Bash output when they exit, but the remote
+// program keeps running and saves its receipt on the VM. Reopen the original
+// UUID and send one fixed command that only waits for and prints that receipt.
+template <class Launch>
+std::optional<std::string> fetch_receipt(const Terminal &terminal, const Launch &launch,
+                                         const Job &job, const Save &save, const std::string &id,
+                                         GeminiReceipts &receipts, Clock::time_point deadline,
+                                         bool limited) {
+    auto until = std::min(deadline, Clock::now() + 30s);
+    auto stopped = [&] { return Clock::now() >= until || fs::exists(job.dir / "cancel"); };
+    if (stopped() || launcher(job) != terminal.directory()) return std::nullopt;
+    const auto left = std::chrono::duration_cast<std::chrono::seconds>(deadline - Clock::now()).count();
+    const auto command = saved_receipt_command(job.id, static_cast<int>(left));
+    const auto [initial, rows, full] = pane_size(command.size(), job.tail, true, limited);
+    terminal.call(launch(initial, rows));
+    save({{"terminal_reopened", true}});
+
+    bool compact = false;
+    size_t hints = 0;
+    std::optional<std::string> shown;
+    auto wait_ready = [&](bool bash, std::string_view paste, Clock::duration limit) {
+        const auto end = std::min(until, Clock::now() + limit);
+        for (auto delay = 100ms; Clock::now() < end && !stopped(); delay = std::min(2 * delay, 500ms)) {
+            const auto screen = terminal.screen();
+            bool next = compact;
+            if (ready(screen, terminal.directory(), bash, paste, next)) {
+                const auto active = idle_conversation(terminal).id;
+                if (!active.empty() && active != id) throw SessionChanged{};
+                if (!active.empty()) {
+                    const auto view = unwrap(screen);
+                    if (view.find(job.id) != view.npos) {
+                        if (!bash) shown = receipts.read(view);
+                        return false;
+                    }
+                    hints = std::max(hints, expansion_count(view));
+                    compact = next;
+                    return !stopped();
+                }
+            }
+            std::this_thread::sleep_until(std::min(end, Clock::now() + delay));
+        }
+        return false;
+    };
+    if (!wait_ready(false, {}, 30s)) return shown;
+    terminal.call({"send-keys", "-l", "!"});
+    if (!wait_ready(true, {}, 5s)) return std::nullopt;
+    terminal.call({"load-buffer", "-"}, command);
+    terminal.call({"paste-buffer", "-p", "-d"});
+    if (!wait_ready(true, command, 4s)) return std::nullopt;
+    terminal.call({"send-keys", "Enter"});
+
+    until = deadline + 30s;
+    const auto lost = "stratopass-lost-" + job.id;
+    std::string previous;
+    bool expanded = false, widened = false, can_expand = false, rejected = false;
+    std::optional<std::string> clipped;
+    for (auto delay = 125ms; !stopped(); delay = std::min(delay * 2, 2000ms)) {
+        std::this_thread::sleep_until(std::min(until, Clock::now() + delay));
+        if (stopped()) break;
+        auto screen = terminal.screen();
+        if (screen != previous) {
+            previous = std::move(screen);
+            clipped.reset();
+            shown.reset();
+            auto view = unwrap(previous);
+            if (view.find(lost) != view.npos) return std::nullopt;
+            const auto pos = view.find(receipts.marker);
+            if (pos != view.npos) {
+                const auto before = std::string_view(view).substr(0, pos);
+                if (before.find(job.id) == before.npos && before.find("\\u") == before.npos)
+                    view.erase(0, pos);
+                shown = receipts.read(view);
+            }
+            const auto failure = last_wrapped(view, "sending command to remote terminal: failed_precondition:");
+            rejected = pos == view.npos && failure != view.npos &&
+                       wrapped_start(view, failure, command) != view.npos;
+            can_expand = pos == view.npos ? expansion_count(view) > hints
+                                          : view.find(expand_hint) != view.npos;
+            if (pos == view.npos && !widened && !can_expand && clipped_receipt(view))
+                clipped.emplace(std::move(view));
+        }
+        if (!(shown || rejected || (can_expand && !expanded) || clipped)) continue;
+        // The title can lag behind the reply.
+        const auto active = idle_conversation(terminal).id;
+        if (active.empty()) continue;
+        if (active != id) throw SessionChanged{};
+        if (shown) return shown;
+        if (rejected) return std::nullopt;
+        if (clipped) {
+            const auto suffix = clipped->substr(0, clipped->find('}') + 1);
+            const auto cells = redraw_cells(command.size(), job.tail, suffix);
+            const size_t height = full == 4096 ? std::max<size_t>(80, 20 + (cells + 4079) / 4080) : 80;
+            terminal.call({"resize-window", "-x", std::to_string(full), "-y", std::to_string(height)});
+            widened = true;
+            clipped.reset();
+            until = std::min(until, Clock::now() + 15s);
+        } else {
+            terminal.call({"send-keys", "C-o"});
+            expanded = true;
+        }
+        delay = 125ms;
+    }
+    return std::nullopt;
+}
 } // namespace
 
 // agy supplies session JSON on stdin. Only a validated ID may reach the title.
@@ -913,7 +1018,18 @@ Outcome run_gemini(const Job &job, const Save &save) {
                 // Preserve the original client's exit even if launching recovery fails.
                 save(terminal_loss(terminal, screen.has_value()));
                 Terminal resumed(p);
-                auto packet = reopen_receipt(resumed, launch(full), job, save, id, receipts, until);
+                std::optional<std::string> packet;
+                if (!modern) {
+                    packet = reopen_receipt(resumed, launch(full), job, save, id, receipts, until);
+                } else {
+                    try {
+                        packet = fetch_receipt(resumed, launch, job, save, id, receipts, until, limited);
+                    } catch (const Terminal::Cancelled &) {
+                        throw;
+                    } catch (const std::exception &) {
+                        // A failed recovery leaves the original loss to report.
+                    }
+                }
                 if (!packet) break;
                 return finish_receipt(*packet, false);
             }

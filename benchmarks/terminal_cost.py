@@ -231,6 +231,17 @@ def sample(binary, provider, workspace, args, tail, *, viewport=False, streams=N
         return len(wire)
 
 
+# Later Gemini commands also save their receipt on the VM for recovery.
+GROWTH = 640
+
+
+def same_command(old, new):
+    """Check the bounded growth and return the sample with the old length."""
+    if not 0 <= new["paste_bytes"] - old["paste_bytes"] <= GROWTH:
+        raise ValueError("different command bytes")
+    return dict(new, paste_bytes=old["paste_bytes"])
+
+
 def receipts(builds):
     reference = (Path(__file__).resolve().parents[1] / "docs" / "reference.md").read_bytes()
     noise = shake_256(b"terminal-incompressible").digest(44500 + 64)
@@ -249,7 +260,7 @@ def receipts(builds):
             raise ValueError("unexpected stream encoding")
         saved = old["total_bytes"] - new["total_bytes"]
         if ((expected and saved <= 0) or (not expected and old["reply_bytes"] != new["reply_bytes"]) or
-                (name == "default" and saved != 0) or saved < -256):
+                (name == "default" and not -GROWTH <= saved <= 0) or saved < -256 - GROWTH):
             raise ValueError("command and reply size regression")
         report[name] = dict(v0311=old, candidate=new, saved_bytes=saved)
     return report
@@ -284,7 +295,8 @@ def compact(builds, mode):
         streams = noise[:size], noise[-size:]
         old, new = (sample(path, "gemini", SESSION, args, tail, viewport=True, streams=streams)
                     for path in builds)
-        if (new["paste_bytes"] != old["paste_bytes"] or new["cells"] > old["cells"] or
+        comparable = same_command(old, new)
+        if (new["cells"] > old["cells"] or
                 new["final_cells"] > old["final_cells"] or new["rows"] < 40 or new["columns"] < 160):
             raise ValueError("unexpected pane dimensions for " + name)
         if (mode != "--compact" or name in ("short", "brief", "large_limit")) and new["cells"] >= old["cells"]:
@@ -297,7 +309,7 @@ def compact(builds, mode):
             capacity = (new["columns"] - 16) * (new["rows"] - 20)
             if new["paste_bytes"] + 8 * ((size + 2) // 3) <= capacity:
                 raise ValueError("probe does not scroll the command")
-        if name == "scrollback" and new != old:
+        if name == "scrollback" and comparable != old:
             raise ValueError("the widest view must retain its full scrollback capacity")
         report[name] = dict(baseline=old, candidate=new, tail=tail, stream_bytes=size)
     return report
@@ -311,13 +323,14 @@ def redraw(builds):
         streams = out, shake_256(b"redraw stderr").digest(size)
         old, new = (sample(path, "gemini", SESSION, ARGS, tail, viewport=True, streams=streams)
                     for path in builds)
-        for key in ("columns", "rows", "paste_bytes"):
+        comparable = same_command(old, new)
+        for key in ("columns", "rows"):
             if old[key] != new[key]:
                 raise ValueError("initial view changed for " + name)
         if new["final_cells"] <= new["cells"]:
             raise ValueError("missing redraw for " + name)
         if name == "both":
-            if new != old:
+            if comparable != old:
                 raise ValueError("full streams lost redraw capacity")
         elif new["final_cells"] * 4 > old["final_cells"] * 3:
             raise ValueError("expected a smaller redraw for " + name)
@@ -335,10 +348,11 @@ def pastes(builds):
         streams = (shake_256(b"out").digest(size), shake_256(b"err").digest(size))
         old, new = (sample(cli, "gemini", SESSION, [*ARGS, arg], tail, viewport=True,
                            streams=streams, folded=True) for cli in builds)
-        if old["paste_bytes"] != new["paste_bytes"] or old["paste_bytes"] < 90000:
+        comparable = same_command(old, new)
+        if old["paste_bytes"] < 90000:
             raise ValueError("different command bytes")
         if name == "scrollback":
-            if new != old:
+            if comparable != old:
                 raise ValueError("changed the widest view")
         elif new["cells"] * 6 > old["cells"]:
             raise ValueError("large paste kept a wide starting view")
@@ -368,10 +382,9 @@ def constrained(builds):
         streams = (shake_256(b"out").digest(size), shake_256(b"err").digest(size))
         old, new = (sample(cli, "gemini", SESSION, args, tail, viewport=True,
                            streams=streams, folded=folded) for cli in builds)
-        if new["paste_bytes"] != old["paste_bytes"]:
-            raise ValueError("different command bytes")
+        comparable = same_command(old, new)
         if name == "scrollback":
-            if new != old:
+            if comparable != old:
                 raise ValueError("lost scrollback capacity")
         elif new["cells"] * 2 >= old["cells"]:
             raise ValueError("expected a smaller initial terminal for " + name)
