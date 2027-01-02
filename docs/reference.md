@@ -400,7 +400,7 @@ A new VM starts without your local environment variables. Use `--pass-env NAME` 
 stratopass run --account NAME --pass-env RUST_LOG --pass-env APP_MODE=test -- cargo test
 ```
 
-The option works with commands, scripts, `--file` inputs and batch rows. Names use ASCII letters, digits and underscores. Values must be UTF-8 and can total 16 KiB per job. Job metadata records only the count in `env_vars`.
+The option works with commands, scripts, `--file` inputs and batch rows. Start each name with an ASCII letter or underscore. Later characters can also be digits. Values must be valid UTF-8. Names and values together can use up to 16 KiB per job. Job metadata records only the count in `env_vars`.
 
 Values travel with the command. They can appear in process listings, provider history and, on `codex-agent` and `grok`, the model prompt. Keep secrets in the provider’s own secret settings.
 

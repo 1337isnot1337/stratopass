@@ -391,21 +391,24 @@ CancelOnSignal::CancelOnSignal(const fs::path& cancel_file) {
     });
     const auto& path = cancel_file.native();
     if (path.size() >= PATH_MAX) return;
-    for (int i = 0; i < 10; ++i) {
+    for (int i = 0; i < 10 && !interrupted(); ++i) {
         auto& entry = signal_slots[i];
         if (entry.used.exchange(true)) continue;
         std::memcpy(entry.path, path.c_str(), path.size() + 1);
         entry.armed = true;
         slot = i;
-        if (interrupted()) raise_cancel(entry.path);
-        return;
+        break;
     }
+    // A worker can be past the batch check when the signal arrives.
+    if (interrupted()) raise_cancel(path.c_str());
 }
 
 CancelOnSignal::~CancelOnSignal() {
     if (slot < 0) return;
     signal_slots[slot].armed = false;
-    signal_slots[slot].used = false;
+    // The handler sets signal_seen before reading armed. If it may have
+    // observed this slot, keep its path intact for the rest of the run.
+    if (!interrupted()) signal_slots[slot].used = false;
 }
 
 Capture execute(const Proc& p, std::string_view stdin_bytes) {

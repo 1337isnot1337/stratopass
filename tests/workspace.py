@@ -76,6 +76,11 @@ with tempfile.TemporaryDirectory() as tmp:
     invoke("run", "-w", "vm", "--check-git", "--", "true", code=125, cwd=plain)
     assert not (root / "state").exists()
 
+    # The limit includes the name and counts UTF-8 bytes.
+    limit = "X=" + "é" * 8191 + "a"
+    invoke("run", "--provider", "local", "--pass-env", limit, "--dry-run", "--", "true")
+    invoke("run", "--provider", "local", "--pass-env", limit + "a", "--dry-run", "--", "true", code=125)
+
     flags = ["--pass-env", "COPIED", "--pass-env", "MODE=a=b", "--pass-env", "EMPTY="]
     show = "import json, os, sys; print(json.dumps([os.environ.get(k) for k in ('COPIED', 'MODE', 'EMPTY')]))"
     expected = [value, "a=b", ""]
