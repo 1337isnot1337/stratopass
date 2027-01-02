@@ -97,6 +97,10 @@ with tempfile.TemporaryDirectory() as tmp:
             check(shell, action + " --stdin sample.bin --script - --provider local --",
                   {"--timeout"}, {"--stdin", "--python", "--script", "--wait-slot"})
             check(shell, action + " --account edge --wait-slot ", (), {"--stdin", "--python", "--wait-slot"})
+            check(shell, action + " --provider ssh --", {"--cache"})
+            check(shell, action + " --cache drive:key:target --", {"--stdin"},
+                  {"--file", "--files0-from", "--script", "--python", "--cache"})
+            check(shell, action + " --provider claude --", (), {"--cache"})
             check(shell, action + " --file ", {"sample.bin"}, {"-"})
             check(shell, action + " --files0-from ", {"sample.bin", "-"})
             check(shell, action + " --files0-from - --", {"--file", "--timeout"},

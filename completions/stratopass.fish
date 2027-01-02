@@ -89,15 +89,17 @@ function __stratopass_options
                 set -a used workspace
             case --bin
                 set -a used bin
+            case --cache
+                set -a used cache source file file-list
             case --file --files0-from
-                set -a used source stdin
+                set -a used source stdin cache
                 test "$words[1]" = --files0-from; and set -a used file-list
             case --script --python --stdin
                 set -a used file file-list
                 if test "$words[1]" = --stdin
                     set -a used stdin
                 else
-                    set -a used source
+                    set -a used source cache
                 end
                 test "$words[2]" = -; and set -a used pipe
             case --wait-slot
@@ -121,6 +123,8 @@ function __stratopass_options
             not contains -- wait-slot $used; and not contains -- env $used; and not contains -- "$provider" --account colab codex-agent claude local
         case env
             test "$provider" = codex-agent
+        case cache
+            not contains -- env $used; and contains -- "$provider" '' codex ssh local --account --profile
         case capture
             # Without a selector the provider defaults to Codex over SSH.
             not contains -- tail $used; and not contains -- env $used; and contains -- "$provider" '' codex ssh
@@ -137,6 +141,9 @@ function __stratopass_options
                 echo codex-agent
             else if contains -- capture $used
                 printf '%s\n' codex ssh
+            else if contains -- cache $used
+                printf '%s\n' codex ssh
+                contains -- workspace $used; or echo local
             else
                 printf '%s\n' codex ssh dock raft gemini colab-ssh
                 if not contains -- workspace $used
@@ -154,6 +161,7 @@ complete -c stratopass -n "$run; and __stratopass_options workspace" -s w -l wor
 complete -c stratopass -n "$provider" -l profile -x -d 'Configuration profile'
 complete -c stratopass -n "$run; and __stratopass_options account" -l account -x -d 'Account name'
 complete -c stratopass -n "$run; and __stratopass_options env" -l env -x -d 'Codex agent environment ID'
+complete -c stratopass -n "$run; and __stratopass_options cache" -l cache -x -d 'Cache a build directory with rclone (REMOTE:KEY:DIR)'
 complete -c stratopass -n "$run; and __stratopass_options capture" -l capture -x -d 'Limit SSH output capture in bytes'
 complete -c stratopass -n "$run" -l timeout -x -d 'Timeout in seconds'
 complete -c stratopass -n "$run; and __stratopass_options tail" -l tail -x -d 'Bytes to retain per output stream'

@@ -401,6 +401,52 @@ With a C++ compiler on the VM, build and run in one job. Here `--cwd .` keeps th
 stratopass run --account NAME --file main.cpp --cwd . -- sh -c 'c++ -std=c++17 main.cpp -o app && exec ./app "$@"' app 'two words'
 ```
 
+### Keep a build cache across VM resets
+
+Use `--cache REMOTE:KEY:DIR` with a command on Codex SSH, SSH or Unix `--provider local`. For example, keep Cargo’s `target` directory in Google Drive or OneDrive. Choose one line and replace the account, checkout, remote and key.
+
+```sh
+stratopass run --account build --cwd /repo --cache gdrive:app-linux-x64-rust-v1:target -- cargo test
+stratopass run --account build --cwd /repo --cache onedrive:app-linux-x64-rust-v1:target -- cargo test
+```
+
+The **execution host** needs Python 3, rclone, network access and a named [Google Drive](https://rclone.org/drive/) or [OneDrive](https://rclone.org/onedrive/) remote. Run `rclone config` on that host and verify the name with `rclone listremotes --long`. For disposable VMs, provision this configuration separately at startup. Keep credentials out of the checkout, arguments and job inputs. On SSH the archive moves directly between the VM and storage. Only the wrapper, command, optional stdin and job results cross SSH.
+
+- `REMOTE` is an existing rclone name. `KEY` identifies compatible builds. Include the project, target platform, compiler and a dependency version or lockfile hash. Change the key when these change. Each key maps to `StratoPass/cache-v1/KEY.tar.gz` in that remote.
+- `DIR` is one top-level directory relative to the job’s working directory. Each field starts with an ASCII letter or digit and accepts up to 128 letters, digits, dots, underscores or hyphens. Use lowercase letters in the key.
+- An absent or empty directory is eligible for restore. StratoPass downloads into temporary storage in the checkout, checks the archive and renames the staged directory into place. A nonempty directory takes priority. A successful command saves a nonempty directory. A failed command never publishes its changes.
+- A missing object starts a cold build. Other restore failures skip both restore and save. Transfer errors appear on stderr and preserve the program exit code. The job timeout covers transfers and execution. Inspect `stratopass logs JOB_ID` for cache messages. A dry run only checks the request.
+- Use `-- PROGRAM` with optional `--stdin`. Script and file-staging options are incompatible. The limit is 200,000 entries and 4 GiB each for the archive and file contents. Allow room for both on the host. The helper skips links to other paths and special files, stores hard-linked files independently and preserves file timestamps and executable bits. It repacks the full directory and asks rclone to compare checksums before copying.
+
+**Trust and concurrency.** Cache only disposable build products. Archives can contain executable code and private data. Use a private remote and run trusted builds only. Anyone able to change a cached file can influence later builds. A build on the host can also access its rclone configuration. Use a dedicated account with limited permissions. Avoid simultaneous writers to a checkout or key. Use separate directories or clean the existing directory when changing keys.
+
+#### Trigger a cached job through MCP
+
+The optional [stdio server](../scripts/cache_mcp.py) exposes one tool, `run_cached_build()`. The operator fixes the command and destination at startup. The tool takes no arguments and returns only the job ID, state and exit code. For SSH it keeps the last 4 KiB of each log stream. Use the job ID to inspect the logs separately.
+
+Set your MCP client to launch the following command using absolute paths. Use `--local` in place of `--account build` for a Unix job on this machine. The server requires Python 3.10+ and the MCP Python SDK. `uv run` reads the dependency from the script.
+
+```sh
+uv run --script /path/to/stratopass/scripts/cache_mcp.py \
+  --cli /path/to/stratopass/build/stratopass --account build --cwd /repo \
+  --cache gdrive:app-linux-x64-rust-v1:target -- cargo test
+```
+
+The normal CTest suite uses fake SSH and rclone executables. To try the MCP flow locally with rclone, Make and a C compiler, run the following from the source checkout. It compiles a tiny program, removes the build directory and checks that the next build runs the restored executable without recompiling.
+
+```sh
+uv run --script tests/fixtures/cache_mcp_smoke.py build/stratopass
+```
+
+For **live** tests, use a remote configured on this machine. Each test uploads synthetic data under a random key and deletes that object after the check. The first test verifies the restored bytes after a failed build. The MCP test uploads a small executable. Use only a destination where this is allowed.
+
+```sh
+python3 -I tests/fixtures/cache_roundtrip.py build/stratopass gdrive --mib 17
+python3 -I tests/fixtures/cache_roundtrip.py build/stratopass onedrive --mib 17
+uv run --script tests/fixtures/cache_mcp_smoke.py build/stratopass --remote gdrive
+uv run --script tests/fixtures/cache_mcp_smoke.py build/stratopass --remote onedrive
+```
+
 ### SSH file transfers
 
 Use `push` to upload one regular file or `pull` to download one. The limit is 16 MiB in either direction. Linux, macOS and Windows clients can connect to a Unix host with Python 3. The SSH process has a five-minute timeout.
