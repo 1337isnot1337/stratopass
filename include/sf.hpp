@@ -160,6 +160,7 @@ Outcome run_ssh(const Job &, const Save &);
 Outcome run_colab(const Job &, const Save &);
 Outcome run_codex(const Job &, const Save &);
 Outcome run_claude(const Job &, const Save &);
+Outcome run_grok(const Job &, const Save &);
 Outcome unconfirmed_claude(const std::string &id, const std::string &reason);
 Outcome run_gemini(const Job &, const Save &);
 #ifndef _WIN32
@@ -202,6 +203,7 @@ using LockedJobVisitor = std::function<void(const fs::path &, json)>;
 using ScanLockedJobs = void (*)(const LockedJobVisitor &);
 int prune(const Args &args, ScanLockedJobs scan, bool as_json);
 fs::path accounts_path();
+fs::path grok_key_path();
 json read_accounts(const fs::path &path);
 Job account_job(const std::string &name, const json &record);
 void check_environment(const Job &job);

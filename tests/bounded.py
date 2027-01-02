@@ -144,7 +144,7 @@ def check(provider, limit, code=0, mode="capture", *, payload=program, expected=
 
 with tempfile.TemporaryDirectory() as tmp:
     env = dict(HOME=tmp, PATH=tmp, STRATO_STATE=str(Path(tmp) / "state"))
-    for provider in ("local", "claude", "codex-agent", "colab", "colab-ssh", "dock", "raft", "gemini"):
+    for provider in ("local", "claude", "codex-agent", "grok", "colab", "colab-ssh", "dock", "raft", "gemini"):
         args = [cli, "run", "--dry-run", "--provider", provider]
         if provider in ("colab-ssh", "dock", "raft", "gemini"):
             args += ["-w", "build"]

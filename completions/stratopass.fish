@@ -120,9 +120,9 @@ function __stratopass_options
         case account
             test -z "$provider"; and not contains -- workspace $used
         case workspace
-            not contains -- wait-slot $used; and not contains -- env $used; and not contains -- "$provider" --account colab codex-agent claude local
+            not contains -- wait-slot $used; and not contains -- env $used; and not contains -- "$provider" --account colab codex-agent claude grok local
         case env
-            test "$provider" = codex-agent
+            contains -- "$provider" codex-agent grok
         case cache
             not contains -- env $used; and contains -- "$provider" '' codex ssh local --account --profile
         case capture
@@ -138,7 +138,7 @@ function __stratopass_options
             return 0
         case providers
             if contains -- env $used
-                echo codex-agent
+                printf '%s\n' codex-agent grok
             else if contains -- capture $used
                 printf '%s\n' codex ssh
             else if contains -- cache $used
@@ -147,7 +147,7 @@ function __stratopass_options
             else
                 printf '%s\n' codex ssh dock raft gemini colab-ssh
                 if not contains -- workspace $used
-                    printf '%s\n' colab codex-agent claude
+                    printf '%s\n' colab codex-agent claude grok
                     test "$command" = accounts; or echo local
                 end
             end
@@ -160,7 +160,7 @@ complete -c stratopass -n "$provider" -l provider -x -a '(__stratopass_options p
 complete -c stratopass -n "$run; and __stratopass_options workspace" -s w -l workspace -x -d 'Provider workspace'
 complete -c stratopass -n "$provider" -l profile -x -d 'Configuration profile'
 complete -c stratopass -n "$run; and __stratopass_options account" -l account -x -d 'Account name'
-complete -c stratopass -n "$run; and __stratopass_options env" -l env -x -d 'Codex agent environment ID'
+complete -c stratopass -n "$run; and __stratopass_options env" -l env -x -d 'Codex or Grok agent environment'
 complete -c stratopass -n "$run; and __stratopass_options cache" -l cache -x -d 'Cache a build directory with rclone (REMOTE:KEY:DIR)'
 complete -c stratopass -n "$run; and __stratopass_options capture" -l capture -x -d 'Limit SSH output capture in bytes'
 complete -c stratopass -n "$run" -l timeout -x -d 'Timeout in seconds'

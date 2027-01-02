@@ -83,9 +83,10 @@ For `run` and `submit`, put `--dry-run` and `--json` before the program separato
 | `raft` | Existing `location:box-id` | Direct [CloudSSH](https://github.com/Microck/cloudssh) execution |
 | `codex-agent` | Omit | One Codex Cloud request per job, with automatic receipt capture |
 | `claude` | Omit | One [Claude Code cloud](https://code.claude.com/docs/en/claude-code-on-the-web) request. Experimental automatic capture on Linux and macOS, with manual recovery |
+| `grok` | Omit | One [Grok Build cloud agent](https://docs.grok.com/build/agents-window/cloud-agent/api/endpoints) per job. Experimental automatic receipt capture |
 | `local` | Omit | Explicit local test run |
 
-Install and sign into the CLI for each provider you use. SSH needs a verified host key, a noninteractive login, `/bin/sh` and GNU `timeout` on the target. Use `--cwd` to select a checkout. StratoPass suppresses an SSH profile's interactive startup command.
+Install and sign into the CLI for each provider you use. Grok uses curl and an API key, as described under [Grok results](#grok-results). SSH needs a verified host key, a noninteractive login, `/bin/sh` and GNU `timeout` on the target. Use `--cwd` to select a checkout. StratoPass suppresses an SSH profile's interactive startup command.
 
 For [Antigravity](https://antigravity.google/docs/remote-agents/?tab=cli), install agy 1.6.4 or later and tmux on your laptop. The remote VM needs Python 3. Pass the full UUID of an initialized remote session with `-w`. StratoPass resumes it without sending another message. The experimental `-w new` requests a fresh remote Bash workspace. It stops before dispatch if the provider requires a first message or trust confirmation. Verify the workspace yourself if agy requests trust. `STRATO_GEMINI_DIR` can point to an existing empty, owner-only directory. The adapter reads the terminal, so UI changes can block it.
 
@@ -117,7 +118,7 @@ On Linux, the first job in line can recheck the lock as soon as the holder close
 
 You can cancel a queued job by ID. Each job waiting on an account lock occupies one batch worker. Use `stratopass batch FILE --one-per-account` to keep rows in the same batch from competing for that lock.
 
-Use `--bin` with an absolute path to select a trusted provider executable. Native Windows requires an .exe or .com file. A Codex agent account can save `--env ID`. A Gemini account can save `--launcher-dir DIR` for an existing, trusted, private empty directory. Keep aliases short and non-sensitive. Job history records them. Do not put credentials in the registry.
+Use `--bin` with an absolute path to select a trusted provider executable. Native Windows requires an .exe or .com file. A Codex agent or Grok account can save `--env ID`. A Gemini account can save `--launcher-dir DIR` for an existing, trusted, private empty directory. Keep aliases short and non-sensitive. Job history records them. Do not put credentials in the registry.
 
 If an account is unavailable, check `stratopass accounts --json`. A `missing` list names tools the account needs. If you see `--bin`, check the configured program’s path and execute permissions. The report omits the path.
 
@@ -192,7 +193,7 @@ When the check passes, the CLI returns the program’s exit code. A timeout can 
 
 Starting with v0.3.32, StratoPass saves a SHA-256 checksum when a receipt reports no dropped bytes. `--require-complete` checks both streams before printing either one and returns 125 if the bytes changed. It buffers up to 1 MiB per stream for this check. Older jobs and direct streams without receipts keep the checks above. Anyone who can edit both logs and metadata can replace the checksum.
 
-`run --json` prints metadata and still returns the program status. A nonzero program exit is `failed`. A deadline normally returns 124. The Codex agent adapter allows up to 120 extra seconds for VM startup and receipt delivery. Status 125 can also indicate a CLI problem. Check the JSON state to distinguish a program that exited 125 from an unconfirmed run. A `blocked` run stopped before dispatch. An `unknown` run may have executed. Check the original workspace before retrying. When Codex explicitly reports a decline, health shows `reason=provider_declined`. The `health --json` field `reason_counts.provider_declined` includes all such jobs in the reporting window, even those outside the ten most recent failures. The job stays `unknown` without a verified result. Honor refusals and do not retry automatically. For Gemini, `reason_counts.remote_precondition_failed` counts remote terminal precondition failures. These jobs also stay `unknown`. Check the original session before deciding what to do next.
+`run --json` prints metadata and still returns the program status. A nonzero program exit is `failed`. A deadline normally returns 124. The Codex agent adapter allows up to 120 extra seconds for VM startup and receipt delivery, and the Grok adapter allows 180. Status 125 can also indicate a CLI problem. Check the JSON state to distinguish a program that exited 125 from an unconfirmed run. A `blocked` run stopped before dispatch. An `unknown` run may have executed. Check the original workspace before retrying. When Codex explicitly reports a decline, health shows `reason=provider_declined`. The `health --json` field `reason_counts.provider_declined` includes all such jobs in the reporting window, even those outside the ten most recent failures. The job stays `unknown` without a verified result. Honor refusals and do not retry automatically. For Gemini, `reason_counts.remote_precondition_failed` counts remote terminal precondition failures. These jobs also stay `unknown`. Check the original session before deciding what to do next.
 
 ### Claude results
 
@@ -211,6 +212,23 @@ stratopass run --provider claude --tail 128 -- python3 -c 'print(6*7)'
 stratopass list
 stratopass collect JOB_ID receipt.json
 ```
+
+### Grok results
+
+Starting with v0.3.38, `--provider grok` runs jobs on Grok Build cloud VMs. Install curl and create an API key that can run agents at [Grok Dashboard → API Keys](https://grok.com/dashboard/api-keys). Your plan must include Cloud Agents. Set `CURSOR_API_KEY`, or save only the key in `grok-api-key` beside the profile configuration (default `~/.config/stratopass/grok-api-key`). On Unix the file must be owned by you with mode 600. `CURSOR_API_KEY` takes precedence. Every Grok account alias uses the same key. StratoPass sends it only to `api.cursor.com` and keeps it out of process arguments and job records.
+
+Each job starts one cloud agent and asks it to run the generated Python wrapper. The command, script and input travel in the prompt. The VM needs Python 3. Jobs use `composer-2.5` with Fast mode off. Set `STRATO_GROK_MODEL` to another model ID from `GET /v1/models` to change it. A third-party model can bill prepaid credit.
+
+Without `--env`, Grok starts an agent with no repository, which must be enabled for your account. Pass `--env https://github.com/OWNER/REPO` to run in a connected repository, or `--env NAME` to use a saved cloud environment. StratoPass tells the agent not to edit, commit or push files and turns off automatic pull requests. The agent still has its usual access to that repository.
+
+```sh
+stratopass run --provider grok -- python3 -c 'print(6*7)'
+stratopass accounts add grok --provider grok --env https://github.com/OWNER/REPO
+```
+
+StratoPass reads the receipt from the agent’s final reply. If that reply has no valid receipt or the run ends in an error, it looks for one in the output of the run’s completed tool calls. When Grok reports token usage, `status JOB_ID --json` shows it under `usage`. `input_tokens` includes cached tokens. `stratopass stats` includes these counts. After the run ends, StratoPass archives the agent to free its concurrency slot. Archived agents stay readable.
+
+StratoPass allows 180 seconds beyond `--timeout` for VM startup and delivery, then cancels the run. `stratopass cancel JOB_ID` also cancels it. If the agent repeats the command, the wrapper returns the first receipt without running the program again. A rejected request, such as a bad key or a full concurrency limit, is `blocked`. If a finished run has no valid receipt, health counts it as `receipt_unconfirmed`. For an `unknown` job, open the link from `stratopass status JOB_ID` and import the receipt with `stratopass collect JOB_ID receipt.json`.
 
 ### Gemini session setup
 
@@ -303,13 +321,13 @@ Pruning previews how many bytes old successful logs occupy. Add `--apply` to rem
 
 ## Output, files and privacy
 
-SSH and local jobs spool full output by default, even when `run` or `submit` includes `--tail`. With SSH or Codex SSH, add `--capture N` to retain the last 0 to 1,048,576 bytes of each stream on the VM before transfer. Earlier bytes are discarded. This option uses Python 3 on the VM and cannot be combined with `--tail`. Other remote adapters already use a Python 3 wrapper. Codex agent requests require UTF-8 arguments and scripts and show them as quoted text for inspection. Repetitive inputs may cost more tokens. Other Python adapters use zlib for long arguments and scripts when it saves space. Use `status JOB_ID --json` to check `stdout_dropped` and `stderr_dropped` before relying on complete logs. The default per-stream tail is 512 bytes for agent requests and 4,096 for other receipts. `--tail 0` keeps the status and byte counts.
+SSH and local jobs spool full output by default, even when `run` or `submit` includes `--tail`. With SSH or Codex SSH, add `--capture N` to retain the last 0 to 1,048,576 bytes of each stream on the VM before transfer. Earlier bytes are discarded. This option uses Python 3 on the VM and cannot be combined with `--tail`. Other remote adapters already use a Python 3 wrapper. Codex agent and Grok requests require UTF-8 arguments and scripts and show them as quoted text for inspection. Repetitive inputs may cost more tokens. Other Python adapters use zlib for long arguments and scripts when it saves space. Use `status JOB_ID --json` to check `stdout_dropped` and `stderr_dropped` before relying on complete logs. The default per-stream tail is 512 bytes for agent requests and 4,096 for other receipts. `--tail 0` keeps the status and byte counts.
 
 StratoPass stores the dropped-byte counts with the exit code in the job record. If you read the old `receipt.json` file in a job directory, switch to `stratopass status JOB_ID --json`. Existing jobs stay intact. You can still pass a saved reply to `stratopass collect`.
 
 With `--capture`, SSH sends scripts, stdin and `--file` data as binary streams. StratoPass compresses each input when that saves space. The VM checks the lengths and rejects extra bytes before starting your program. If the upload breaks, StratoPass reports `unknown` and leaves the exit code empty.
 
-Receipts carry the job ID, exit status, Base64 output and dropped-byte counts. Codex agent and Claude jobs use one SHA-256 digest for all six values, including the exit status and counts. The fields `job`, `exit`, `o`, `od`, `e` and `ed` represent the ID, exit, stdout, bytes dropped from stdout, stderr and bytes dropped from stderr. The digest in `h` is standard padded Base64 of SHA-256 over those ASCII values in that order, separated by LF with no final separator. Numbers use decimal notation. Older receipts with a separate SHA-256 for each retained stream remain valid. Other providers use that original format.
+Receipts carry the job ID, exit status, Base64 output and dropped-byte counts. Codex agent, Claude and Grok jobs use one SHA-256 digest for all six values, including the exit status and counts. The fields `job`, `exit`, `o`, `od`, `e` and `ed` represent the ID, exit, stdout, bytes dropped from stdout, stderr and bytes dropped from stderr. The digest in `h` is standard padded Base64 of SHA-256 over those ASCII values in that order, separated by LF with no final separator. Numbers use decimal notation. Older receipts with a separate SHA-256 for each retained stream remain valid. Other providers use that original format.
 
 For Codex Cloud and other SSH hosts with `--capture 8192` or more, and Gemini with `--tail 8192` or more, the VM can compress stdout and stderr separately before Base64 encoding. It skips compression if Python lacks zlib or the compressed stream would save 128 bytes or less. A compressed stream uses `stdout_zlib` or `stderr_zlib` in place of its usual field. StratoPass limits decompression to the requested number of bytes, then checks the digest of the original bytes. The terminal output, saved logs and dropped-byte counts stay the same.
 
@@ -358,7 +376,7 @@ if ($LASTEXITCODE -ne 0 -or $actual -ne $expected) { throw 'Binary input check f
 $actual
 ```
 
-The selected provider receives the input. On `codex-agent` it becomes part of the prompt and counts toward the context limit. Prefer direct SSH for large inputs. Direct SSH with `--stdin` needs Python 3 on the host.
+The selected provider receives the input. On `codex-agent` and `grok` it becomes part of the prompt and counts toward the context limit. Prefer direct SSH for large inputs. Direct SSH with `--stdin` needs Python 3 on the host.
 
 Direct SSH scripts also need `/bin/sh` and `/bin/cat` on the host. An incomplete transfer reports `unknown` with no exit code. A verified script that returns 125 reports `failed` with exit 125.
 
@@ -391,7 +409,7 @@ Use relative paths to regular files. Prefix names starting with `-` with `./`. A
 
 Each job accepts up to 1 MiB including names and framing, subject to the transport limits above. A batch reads up to 4 MiB across distinct `--file`, `--files0-from` and `--stdin` paths before starting any jobs. Dry runs read the files locally.
 
-Job metadata records the count in `files`. Providers receive both names and contents. On `codex-agent` they’re part of the prompt. Anything your program prints can appear in job logs.
+Job metadata records the count in `files`. Providers receive both names and contents. On `codex-agent` and `grok` they’re part of the prompt. Anything your program prints can appear in job logs.
 
 ### Compile and run a single file
 

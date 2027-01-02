@@ -53,9 +53,10 @@ const std::map<std::string, Provider> providers{{"ssh", {"ssh", "direct", true, 
                                                 {"codex", {"ssh", "direct", true, run_ssh}},
                                                 {"codex-agent", {"codex", "agent", false, run_codex}},
                                                 {"claude", {"claude", "agent", false, run_claude}},
+                                                {"grok", {"curl", "agent", false, run_grok}},
                                                 {"local", {"", "local", false, run_local}}};
 
-constexpr auto usage = R"(StratoPass 0.3.37  |  Run programs on cloud workspaces in your subscription
+constexpr auto usage = R"(StratoPass 0.3.38  |  Run programs on cloud workspaces in your subscription
 
   stratopass run     [options] -- PROGRAM [ARG ...]
   stratopass submit  [options] -- PROGRAM [ARG ...]
@@ -85,13 +86,14 @@ constexpr auto usage = R"(StratoPass 0.3.37  |  Run programs on cloud workspaces
   stratopass prune --older-than SECONDS [--apply] [--json]
 
   --provider NAME     codex (default), ssh, dock, raft, gemini, colab, colab-ssh
-                      codex-agent and claude use agent turns, claude may need collect
+                      codex-agent, claude and grok use agent turns, claude may need collect
                       local runs on this machine only when explicitly selected
   -w, --workspace ID  SSH alias, Dock portal, Raft box, Gemini remote conversation
                       UUID, or existing Colab session for colab-ssh
   --account NAME      use one registered remote account
   --wait-slot SEC     wait for that account's local lock, 0..86400 (default 0)
-  --env ID            select a saved environment for codex-agent
+  --env ID            select a saved environment for codex-agent or grok
+                      grok also takes an https repository URL
   --capture BYTES     retain only each stream's suffix on SSH (needs Python 3)
   --cache REMOTE:KEY:DIR
                       restore and save a build directory with rclone on SSH or Unix local
@@ -104,7 +106,7 @@ constexpr auto usage = R"(StratoPass 0.3.37  |  Run programs on cloud workspaces
                       1 MiB total including names and framing
   --stdin FILE        up to 1 MiB of binary input (- reads stdin)
                       batch requires files, 4 MiB total across distinct paths
-                      input goes to the provider (in the prompt on codex-agent)
+                      input goes to the provider (in the prompt on codex-agent and grok)
   --cwd DIR           working directory on the execution host
   --timeout SEC       program deadline, 1..86400 (default 900)
   --tail BYTES        per-stream receipt limit, 0..1048576
@@ -400,7 +402,7 @@ Request parse(const Args &args, std::string_view action, json *preflight = nullp
         j = cache ? cache->profile(name, preflight != nullptr) : load_profile(name);
     } else {
         j.provider = options.contains("--provider") ? options.at("--provider") : "codex";
-        if (j.provider == "codex-agent" || j.provider == "claude") j.tail = 512;
+        if (j.provider == "codex-agent" || j.provider == "claude" || j.provider == "grok") j.tail = 512;
     }
     if (!providers.contains(j.provider)) throw Error("unknown provider");
     const auto &p = providers.at(j.provider);
@@ -460,7 +462,7 @@ Request parse(const Args &args, std::string_view action, json *preflight = nullp
         }
     }
     if (it != args.end()) j.argv.assign(it + 1, args.end());
-    if (j.provider == "codex-agent") {
+    if (j.provider == "codex-agent" || j.provider == "grok") {
         // Reject invalid text before creating a job or contacting the provider.
         try {
             if (j.script_body && (!cache || !cache->validated.contains(j.script_body))) {
@@ -471,7 +473,8 @@ Request parse(const Args &args, std::string_view action, json *preflight = nullp
             }
             (void)json(j.argv).dump();
         } catch (const json::type_error&) {
-            throw Error("Codex agent scripts and arguments require UTF-8 text");
+            throw Error(std::string(j.provider == "grok" ? "Grok" : "Codex") +
+                        " agent scripts and arguments require UTF-8 text");
         }
     }
     if (j.script.empty() && (j.argv.empty() || j.argv.front().empty()))
@@ -1404,7 +1407,7 @@ int command(const std::string &action, Args args) {
         return 0;
     }
     if (action == "--version") {
-        std::cout << "stratopass 0.3.37\n";
+        std::cout << "stratopass 0.3.38\n";
         return 0;
     }
     if (action == "completion") {

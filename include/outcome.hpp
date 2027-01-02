@@ -6,7 +6,7 @@
 namespace sf {
 // Only these providers publish results through a verified receipt.
 inline bool receipt_provider(std::string_view name) {
-    return name == "codex-agent" || name == "claude" || name == "gemini" || name == "colab" ||
+    return name == "codex-agent" || name == "claude" || name == "grok" || name == "gemini" || name == "colab" ||
            name == "colab-ssh" || name == "raft" || name == "dock";
 }
 

@@ -335,7 +335,7 @@ void test_compact_receipts() {
     // The tail is full, so only the digest distinguishes these two valid counts.
     changed = valid;
     changed["od"] = dropped - 1;
-    for (const auto* provider : {"codex-agent", "claude"}) {
+    for (const auto* provider : {"codex-agent", "claude", "grok"}) {
         job.provider = provider;
         job.dir = temp.path / provider;
         fs::create_directory(job.dir);

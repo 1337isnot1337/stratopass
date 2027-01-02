@@ -143,10 +143,10 @@ Job profile_job(const std::string& name, const json& fields) {
             else throw std::invalid_argument("unknown profile field");
         }
     }
-    static const std::set<std::string> providers{"dock", "raft", "ssh", "colab", "colab-ssh", "codex", "codex-agent", "claude", "gemini"};
+    static const std::set<std::string> providers{"dock", "raft", "ssh", "colab", "colab-ssh", "codex", "codex-agent", "claude", "grok", "gemini"};
     if (!providers.contains(job.provider))
         throw std::invalid_argument("profile requires a supported remote provider");
-    if ((job.provider=="codex-agent" || job.provider=="claude") && !fields.contains("tail")) job.tail=512;
+    if ((job.provider=="codex-agent" || job.provider=="claude" || job.provider=="grok") && !fields.contains("tail")) job.tail=512;
     return job;
 }
 } // namespace
@@ -197,7 +197,32 @@ fs::path accounts_path() {
     return path;
 }
 
+fs::path grok_key_path() {
+    const auto config = config_path(false);
+    return config.empty() ? config : fs::absolute(config).parent_path() / "grok-api-key";
+}
+
 void check_environment(const Job &job) {
+    if (job.provider == "grok") {
+        // An https URL selects a repository. Anything else names a saved environment.
+        const std::string_view env = job.env;
+        constexpr auto url_chars = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_.~%/-";
+        bool valid = !env.empty() && env.size() <= 255 && env.front() != '-' && env.front() != ' ' &&
+                     env.back() != ' ';
+        for (unsigned char c : env) valid = valid && c >= 32 && c != 127;
+        if (env.find("://") != env.npos) {
+            const auto slash = env.find('/', 8);
+            valid = valid && env.starts_with("https://") && slash != env.npos && slash > 8 &&
+                    slash + 1 < env.size() && env.find_first_not_of(url_chars, 8) == env.npos;
+        }
+        try {
+            (void)json(job.env).dump();
+        } catch (const json::type_error&) {
+            valid = false;
+        }
+        if (!valid) throw std::invalid_argument("expected a saved environment name or https repository URL for grok --env");
+        return;
+    }
     constexpr auto allowed = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_.-";
     if (job.provider!="codex-agent" || job.env.empty() || job.env.size()>255 ||
         job.env.find_first_of("_.-")==0 || job.env.find_first_not_of(allowed)!=std::string::npos)
@@ -234,7 +259,8 @@ Job account_job(const std::string& name, const json& record) {
         job.env = record.at("env").get<std::string>();
         check_environment(job);
     }
-    if (job.provider == "codex-agent" || job.provider == "claude" || job.provider == "colab") {
+    if (job.provider == "codex-agent" || job.provider == "claude" || job.provider == "grok" ||
+        job.provider == "colab") {
         if (record.contains("workspace"))
             throw std::invalid_argument("account provider does not take a workspace");
     } else {

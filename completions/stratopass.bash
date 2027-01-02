@@ -98,11 +98,11 @@ _stratopass() {
                             words='codex ssh'
                             (( workspace )) || words+=' local'
                         elif (( have_env )); then
-                            words='codex-agent'
+                            words='codex-agent grok'
                         else
                             words='codex ssh dock raft gemini colab-ssh'
                             if (( !workspace )); then
-                                words+=' colab codex-agent claude'
+                                words+=' colab codex-agent claude grok'
                                 [[ $cmd == accounts ]] || words+=' local'
                             fi
                         fi
@@ -149,12 +149,12 @@ _stratopass() {
                                     words+=' --capture'
                                 fi
                             fi
-                            if [[ $provider == codex-agent ]] && (( !have_env )); then
+                            if [[ $provider == codex-agent || $provider == grok ]] && (( !have_env )); then
                                 words+=' --env'
                             fi
                         fi
                         case ${provider:-codex} in
-                            --account|colab|codex-agent|claude|local) ;;
+                            --account|colab|codex-agent|claude|grok|local) ;;
                             *)
                                 (( workspace || have_env || wait_slot )) || words+=' -w --workspace'
                                 ;;
@@ -211,7 +211,7 @@ _stratopass() {
                         --provider)
                             [[ $cmd != prune ]] || return 0
                             if (( ++i >= COMP_CWORD )); then
-                                words='codex ssh dock raft gemini colab-ssh colab codex-agent claude local'
+                                words='codex ssh dock raft gemini colab-ssh colab codex-agent claude grok local'
                                 break
                             fi
                             ;;

@@ -184,7 +184,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary", help="path to stratopass")
     target = parser.add_mutually_exclusive_group(required=True)
-    target.add_argument("--provider", choices=DIRECT + ("codex-agent", "claude"))
+    target.add_argument("--provider", choices=DIRECT + ("codex-agent", "claude", "grok"))
     target.add_argument("--account", help="use exactly one configured remote alias")
     parser.add_argument("-w", "--workspace")
     parser.add_argument("--extended", action="store_true", help="add 40 edge cases")

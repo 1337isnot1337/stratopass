@@ -79,7 +79,7 @@ with tempfile.TemporaryDirectory() as tmp:
             check(shell, command + " --account lab --", {"--provider"})
             check(shell, command + " --provider codex-agent --", {"--account"}, {"--provider"})
             check(shell, command + " --account lab --provider ",
-                  {"codex", "codex-agent", "claude", "gemini", "colab", "colab-ssh",
+                  {"codex", "codex-agent", "claude", "grok", "gemini", "colab", "colab-ssh",
                    "local", "ssh", "raft", "dock"}, {"--account", "--json"})
         check(shell, "health --account lab --", {"--since", "--brief", "--json"}, {"--account"})
         check(shell, "run --", {"--brief", "--json", "--dry-run", "--require-complete"})
@@ -111,6 +111,7 @@ with tempfile.TemporaryDirectory() as tmp:
             check(shell, action + " --script sample.bin --", {"--stdin"}, {"--file", "--files0-from"})
             check(shell, action + " --stdin ", {"-", "sample.bin"})
             check(shell, action + " --stdin - --python ", {"sample.bin"}, {"-"})
+        check(shell, "run --provider grok --", {"--env"}, {"--workspace", "--capture", "--cache"})
         check(shell, "batch sample.bin --", {"--check", "--json", "--dry-run", "--brief", "--jobs", "--one-per-account"})
         check(shell, "batch sample.bin --brief --", {"--jobs", "--one-per-account"},
               {"--brief", "--check", "--json", "--dry-run"})
