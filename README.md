@@ -63,6 +63,10 @@ StratoPass also works with Colab and other SSH hosts. Support for Claude Code, G
   <a href="https://github.com/1337isnot1337/stratopass/blob/main/benchmarks/README.md">Benchmarks</a>
 </p>
 
+## License
+
+StratoPass is available under the [MIT License](https://github.com/1337isnot1337/stratopass/blob/main/LICENSE).
+
 ## GitHub Sponsors
 
 <!-- SPONSORS:START -->

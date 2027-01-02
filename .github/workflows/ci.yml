@@ -97,6 +97,7 @@ jobs:
         run: |
           cmake --install build --prefix stage --strip
           mkdir -p stage/share/doc/stratopass
+          cp LICENSE stage/share/doc/stratopass/LICENSE
           if [[ "$(uname)" == Darwin ]]; then
             cp "$(brew --prefix nlohmann-json)/LICENSE.MIT" stage/share/doc/stratopass/nlohmann-json.copyright
             cp "$(brew --prefix openssl@3)/LICENSE.txt" stage/share/doc/stratopass/openssl.copyright
@@ -141,10 +142,11 @@ jobs:
       - name: Package and verify
         run: |
           cmake --install build --config Release --prefix stage
+          Copy-Item LICENSE stage/LICENSE
           Copy-Item "$env:VCPKG_INSTALLATION_ROOT/installed/${{ matrix.triplet }}/share/nlohmann-json/copyright" stage/nlohmann-json.copyright
           Copy-Item "$env:VCPKG_INSTALLATION_ROOT/installed/${{ matrix.triplet }}/share/zlib/copyright" stage/zlib.copyright
           $archive = 'stratopass-${{ matrix.target }}.zip'
-          Compress-Archive -Path stage/bin,stage/nlohmann-json.copyright,stage/zlib.copyright -DestinationPath $archive
+          Compress-Archive -Path stage/bin,stage/LICENSE,stage/nlohmann-json.copyright,stage/zlib.copyright -DestinationPath $archive
           $hash = (Get-FileHash $archive -Algorithm SHA256).Hash.ToLowerInvariant()
           [IO.File]::WriteAllText("$PWD/SHA256SUMS", "$hash  $archive`n")
           ./tests/install.ps1 -ArchiveDir "$PWD"
