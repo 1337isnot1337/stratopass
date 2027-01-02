@@ -449,7 +449,7 @@ std::string remote_command(const Job& j, CommandPreview* preview) {
 std::string saved_receipt_command(const std::string& id, int seconds) {
     if (!gemini_id(id)) throw std::invalid_argument("Invalid job ID");
     // Wait while the original program holds its lock, then print its receipt once.
-    const std::string source = "import os,json,time,fcntl\nJ='" + id + "'\nend=time.monotonic()+" +
+    std::string source = "import os,json,time,fcntl\nJ='" + id + "'\nend=time.monotonic()+" +
         std::to_string(seconds) + R"py(
 u=os.getuid()
 d='/tmp/stratopass-%d/'%u
@@ -471,6 +471,9 @@ try:
 except Exception: pass
 print(out)
 )py";
+    // agy shows pastes of up to 1000 characters inline, wrapped across rows.
+    // Pad this one so it folds like an ordinary command and can be verified.
+    source.resize(std::max<size_t>(source.size(), 1536), '\n');
     // Base64 keeps the job ID and brackets out of the echoed command.
     return "python3 -I -c 'import base64;exec(base64.b64decode(\"" + b64_encode(source) + "\"))'";
 }

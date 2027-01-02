@@ -58,7 +58,12 @@ while True:
     if chunk == b"\r":
         break
     payload.extend(chunk)
-    draw(f"! [Pasted text #1 {len(payload)} chars]\r\nactivated bash mode")
+    if len(payload) > 1000:
+        draw(f"! [Pasted text #1 {len(payload)} chars]\r\nactivated bash mode")
+    else:
+        # agy shows shorter pastes inline and wraps them itself.
+        text, width = "! " + payload.decode(), os.get_terminal_size(0).columns - 4
+        draw("\r\n".join(text[i:i + width] for i in range(0, len(text), width)) + "\r\nactivated bash mode")
 args = shlex.split(payload.decode("ascii"))
 assert len(args) == 4 and args[:3] == ["python3", "-I", "-c"]
 if recovery:
