@@ -24,6 +24,7 @@ Outcome run_local(const Job& j, const Save& save) {
     if (j.python_script) p.args.insert(p.args.begin() + 1, {"-X", "utf8"});
     p.args.insert(p.args.end(), j.argv.begin(), j.argv.end());
     p.cwd = j.cwd;
+    p.environment = j.vars;
     p.timeout = j.timeout;
     p.cancel_file = j.dir / "cancel";
     p.out_file = j.dir / "stdout";
@@ -39,6 +40,7 @@ Outcome run_local(const Job& j, const Save& save) {
         atomic_write(p.err_file, message + "\n");
         return {"failed", 126, message};
     }
+    p.stdin_dir = j.dir;
     const Capture result = j.stdin_body ? execute(p, *j.stdin_body) : execute(p);
     if (result.cancelled) return {"cancelled", 130, "Local job cancelled"};
     if (result.timed_out) return {"failed", 124, "Local job timed out"};

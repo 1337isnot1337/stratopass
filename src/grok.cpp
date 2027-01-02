@@ -4,6 +4,7 @@
 #include <charconv>
 #include <chrono>
 #include <cstdlib>
+#include <iterator>
 #include <string_view>
 #include <thread>
 #include <utility>
@@ -93,6 +94,7 @@ struct Reply {
     json doc;
 
     bool ok() const { return status >= 200 && status < 300; }
+    bool transient() const { return status == 0 || status == 408 || status == 429 || status >= 500; }
 };
 
 int leading_number(std::string_view s) {
@@ -130,7 +132,7 @@ struct Client {
     fs::path dir;
 
     Reply call(const std::string &path, bool post = false, const std::string &body = {},
-               bool cancellable = false, int timeout = 30) const {
+               bool cancellable = false, int timeout = 30, const char *base = api) const {
         Proc p;
         p.args = {bin, "-q", "--silent", "--globoff", "--proto", "=https", "--include",
                   "--suppress-connect-headers", "--connect-timeout", "15", "--max-time",
@@ -155,8 +157,14 @@ struct Client {
             if (body.empty()) {
                 p.args.insert(p.args.end(), {"--header", "Content-Length: 0"});
             } else {
-                staged.path = fs::absolute(dir / "script");
-                atomic_write(staged.path, body);
+                try {
+                    staged.path = fs::absolute(dir / "script");
+                    atomic_write(staged.path, body);
+                } catch (const std::exception &) {
+                    Reply reply;
+                    reply.unsent = true;
+                    return reply;
+                }
                 const auto file = staged.path.u8string();
                 p.args.insert(p.args.end(), {"--header", "Content-Type: application/json",
                                              "--header", "Expect:", "--data-binary",
@@ -165,13 +173,16 @@ struct Client {
         } else if (path.ends_with("/stream")) {
             p.args.insert(p.args.end(), {"--header", "Accept: text/event-stream"});
         }
-        p.args.push_back(api + path);
+        p.args.push_back(base + path);
 
         Reply reply;
         const auto c = execute(p);
         reply.cancelled = c.cancelled;
-        // 5, 6 and 7: curl could not resolve or connect.
-        reply.unsent = c.launch_failed || (!c.timed_out && (c.code == 5 || c.code == 6 || c.code == 7));
+        // curl could not start, resolve, connect, read the body or complete the TLS handshake.
+        static constexpr int before_send[] = {2, 5, 6, 7, 26, 35, 60, 77};
+        reply.unsent = c.launch_failed ||
+                       (!c.timed_out && !c.cancelled &&
+                        std::find(std::begin(before_send), std::end(before_send), c.code) != std::end(before_send));
         if (c.code != 0 || c.timed_out || c.cancelled || c.truncated) return reply;
         parse_reply(c.out, reply);
         if (!path.ends_with("/stream")) reply.doc = json::parse(reply.body, nullptr, false);
@@ -316,9 +327,15 @@ Outcome watch(const Job &j, const Client &client, const std::string &agent, json
     // Allow for VM startup and delivery beyond the program's own deadline.
     auto deadline = Clock::now() + std::chrono::seconds(j.timeout) + 180s;
     auto delay = 500ms;
-    bool stopping = false, expired = false;
-    int failures = 0;
+    bool stopping = false, expired = false, unstopped = false;
     auto status = text(run, "status");
+    const auto stop = [&] {
+        const auto r = client.call(path + "/cancel", true, {}, false, 15);
+        // A run that has not started yet can also refuse cancellation.
+        unstopped = r.transient() || (r.status == 409 && status == "CREATING");
+        return r;
+    };
+    int failures = 0;
     // The create response carries no result, so always read a finished run.
     bool fresh = false;
 
@@ -326,8 +343,7 @@ Outcome watch(const Job &j, const Client &client, const std::string &agent, json
         if (!stopping && (fs::exists(cancel) || Clock::now() >= deadline)) {
             stopping = true;
             expired = !fs::exists(cancel);
-            client.call(path + "/cancel", true, {}, false, 15);
-            deadline = Clock::now() + 20s;
+            deadline = Clock::now() + (stop().transient() ? 60s : 20s);
             delay = 500ms;
         } else if (stopping && Clock::now() >= deadline) {
             break;
@@ -336,6 +352,7 @@ Outcome watch(const Job &j, const Client &client, const std::string &agent, json
             for (auto now = Clock::now(); now < until && (stopping || !fs::exists(cancel)); now = Clock::now())
                 std::this_thread::sleep_for(std::min<Clock::duration>(100ms, until - now));
             if (!stopping && fs::exists(cancel)) continue;
+            if (unstopped && !stop().transient()) deadline = std::max(deadline, Clock::now() + 20s);
         }
         auto r = client.call(path, false, {}, !stopping);
         if (r.cancelled) continue;
@@ -349,13 +366,17 @@ Outcome watch(const Job &j, const Client &client, const std::string &agent, json
             delay = std::min<std::chrono::milliseconds>(delay * 3 / 2, 5000ms);
             continue;
         }
-        if (r.ok() || r.status == 401 || r.status == 403 || ++failures > 12) break;
-        delay = r.status == 429 ? std::chrono::milliseconds(std::clamp(r.retry_after, 5, 60) * 1000)
-                                : std::min<std::chrono::milliseconds>(std::max(delay * 2, 1000ms), 15000ms);
+        // Outages and rate limits can outlast any fixed number of retries. The deadline bounds them.
+        if (r.ok() || r.status == 401 || r.status == 403 || (!r.transient() && ++failures > 12)) break;
+        delay = r.status == 429
+                    ? std::chrono::milliseconds(std::clamp(r.retry_after, 5, stopping ? 10 : 3600) * 1000)
+                    : std::min<std::chrono::milliseconds>(std::max(delay * 2, 1000ms), 15000ms);
     }
 
-    if (!(fresh && ended_run(status)))
+    if (!(fresh && ended_run(status))) {
+        if (!stopping || unstopped) client.call(path + "/cancel", true, {}, false, 15);
         return {"unknown", {}, "Lost track of the Grok run. Check the original agent before retrying"};
+    }
 
     std::optional<Outcome> outcome;
     if (status == "FINISHED") outcome = import_answer(j, text(run, "result"));
@@ -371,6 +392,60 @@ Outcome watch(const Job &j, const Client &client, const std::string &agent, json
         return {"cancelled", 130, "Grok cancelled the run. The program may have started"};
     if (expired) return {"unknown", {}, "Grok run exceeded its deadline and was stopped"};
     return {"unknown", {}, "Grok run ended with " + status + ". Check the original agent before retrying"};
+}
+// Accepts ID or ID,PARAM=VALUE,... and returns null for malformed input.
+json parse_model(std::string_view spec) {
+    const auto take = [&] {
+        const auto comma = spec.find(',');
+        std::string part(spec.substr(0, comma));
+        spec.remove_prefix(comma == spec.npos ? spec.size() : comma + 1);
+        return part;
+    };
+    if (spec.ends_with(',')) return nullptr;
+    json model = {{"id", take()}};
+    if (!valid_id(text(model, "id"))) return nullptr;
+    while (!spec.empty()) {
+        const auto part = take();
+        const auto eq = part.find('=');
+        if (eq == part.npos || !valid_id(part.substr(0, eq)) || !valid_id(part.substr(eq + 1))) return nullptr;
+        model["params"].push_back({{"id", part.substr(0, eq)}, {"value", part.substr(eq + 1)}});
+    }
+    return model;
+}
+
+// Without parameters the API picks the default variant, which often enables the costlier Fast mode.
+void disable_fast(const json &catalog, json &model) {
+    const auto id = text(model, "id");
+    const auto &items = field(catalog, "items");
+    if (!items.is_array()) return;
+    for (const auto &item : items) {
+        const auto &aliases = field(item, "aliases");
+        if (text(item, "id") != id &&
+            !(aliases.is_array() && std::find(aliases.begin(), aliases.end(), json(id)) != aliases.end()))
+            continue;
+        const auto &variants = field(item, "variants");
+        if (!variants.is_array()) return;
+        for (const auto &variant : variants) {
+            if (field(variant, "isDefault") != true || !field(variant, "params").is_array()) continue;
+            auto wanted = field(variant, "params");
+            bool fast = false;
+            for (auto &param : wanted) {
+                if (text(param, "id") == "fast" && text(param, "value") == "true") {
+                    param["value"] = "false";
+                    fast = true;
+                }
+            }
+            if (!fast) return;
+            for (const auto &other : variants) {
+                if (field(other, "params") == wanted) {
+                    model["params"] = std::move(wanted);
+                    return;
+                }
+            }
+            return;
+        }
+        return;
+    }
 }
 } // namespace
 
@@ -395,8 +470,19 @@ Outcome run_grok(const Job &j, const Save &save) {
         // Omitting the model would use the account default, which may bill prepaid credit.
         json model = {{"id", "composer-2.5"}, {"params", {{{"id", "fast"}, {"value", "false"}}}}};
         if (const char *chosen = std::getenv("STRATO_GROK_MODEL"); chosen && *chosen) {
-            if (!valid_id(chosen)) return {"blocked", {}, "Invalid STRATO_GROK_MODEL"};
-            model = {{"id", chosen}};
+            auto custom = parse_model(chosen);
+            if (custom.is_null()) return {"blocked", {}, "Invalid STRATO_GROK_MODEL"};
+            if (custom != json{{"id", "composer-2.5"}}) {
+                model = std::move(custom);
+                if (!model.contains("params")) {
+                    const auto catalog = client.call("", false, {}, true, 30, "https://api.cursor.com/v1/models");
+                    if (catalog.cancelled) return stopped;
+                    if (catalog.unsent) return {"blocked", {}, "Could not reach the Grok API"};
+                    if (catalog.transient())
+                        return {"blocked", {}, "Could not read the Grok model list. Retry, or give STRATO_GROK_MODEL explicit parameters"};
+                    if (catalog.ok()) disable_fast(catalog.doc, model);
+                }
+            }
         }
 
         const auto agent = agent_id(j.id);
@@ -436,7 +522,11 @@ Outcome run_grok(const Job &j, const Save &save) {
         };
         if (!confirmed()) {
             // The agent may exist even though the acknowledgement was lost.
-            const auto found = client.call("/" + agent);
+            auto found = client.call("/" + agent);
+            for (auto wait = 1s; found.transient() && wait <= 16s; wait *= 2) {
+                std::this_thread::sleep_for(std::max(wait, std::chrono::seconds(std::min(found.retry_after, 15))));
+                found = client.call("/" + agent);
+            }
             info = found.ok() ? found.doc : json();
             run = {{"id", text(info, "latestRunId")}, {"agentId", agent}};
             if (!confirmed()) {

@@ -6,6 +6,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import time
 
 
 cli = Path(sys.argv[1]).resolve()
@@ -40,6 +41,15 @@ if args == ["info", box]:
                           phase=phase, health=dict(status=health.get(mode, "reachable")))))
     sys.exit(0)
 assert len(args) == 6 and args[:5] == ["exec", box, "--", "sh", "-c"]
+if mode == "cancel":
+    child = subprocess.Popen(args[3:], start_new_session=True)
+    def stop(*_):
+        os.killpg(child.pid, signal.SIGTERM)
+        # Popen.wait() would deadlock on the lock held by the interrupted call.
+        (root / "stopped").write_text(str(os.waitstatus_to_exitcode(os.waitpid(child.pid, 0)[1])))
+        sys.exit(143)
+    signal.signal(signal.SIGTERM, stop)
+    child.wait()
 receipt = json.loads(subprocess.check_output(args[3:], env=dict(os.environ, ON_RAFT="yes")))
 if mode == "interrupted":
     os.kill(os.getpid(), signal.SIGTERM)
@@ -88,6 +98,7 @@ def check(mode, state, *, target=box, code=0):
             assert "stdout_dropped" not in job and "stderr_dropped" not in job
             return
         assert result.returncode == code, result
+        assert job["timeout"] == 540, job
         [out] = store.rglob("stdout")
         assert job["stdout_dropped"] == job["stderr_dropped"] == 0
         assert not out.with_name("receipt.json").exists()
@@ -138,3 +149,39 @@ with tempfile.TemporaryDirectory() as tmp:
     for i, (job, output) in enumerate(zip(jobs, expected)):
         assert job["exit"] == 0 and job["state"] == "done" and job["timeout"] == 20 + i // 2
         assert (store / "jobs" / job["id"] / "stdout").read_bytes() == output
+
+# Cancellation reaches Raft as SIGTERM, and the wrapper stops the program.
+with tempfile.TemporaryDirectory() as tmp:
+    root = Path(tmp)
+    (root / "raft").write_text(fake)
+    (root / "raft").chmod(0o700)
+    (root / "python3").symlink_to(sys.executable)
+    (root / "sh").symlink_to("/bin/sh")
+    env = dict(HOME=tmp, PATH=tmp, STRATO_STATE=str(root / "state"), MODE="cancel", BOX=box)
+
+    def invoke(*command):
+        return subprocess.run([cli, *command], cwd=root, env=env, timeout=15,
+                              stdin=subprocess.DEVNULL, capture_output=True)
+
+    def await_file(name):
+        deadline = time.monotonic() + 10
+        while not ((root / name).exists() and (root / name).read_text()):
+            assert time.monotonic() < deadline, name
+            time.sleep(0.05)
+        return int((root / name).read_text())
+
+    sleeper = "import os,time\nopen('pid','w').write(str(os.getpid()))\ntime.sleep(30)"
+    job = json.loads(invoke("submit", "--json", "--provider", "raft", "-w", box, "--",
+                            sys.executable, "-c", sleeper).stdout)
+    pid = await_file("pid")
+    assert invoke("cancel", job["id"]).returncode == 0
+    assert invoke("wait", job["id"]).returncode == 125
+    assert await_file("stopped") in (143, -15)  # Some shells stay in front of the wrapper.
+    deadline = time.monotonic() + 5
+    while True:
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            break
+        assert time.monotonic() < deadline, "program survived cancellation"
+        time.sleep(0.05)

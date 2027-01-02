@@ -155,6 +155,9 @@ with tempfile.TemporaryDirectory(prefix="stratopass accounts ") as tmp:
         invoke("run", *options, *dry, code=125)
         env["STRATO_ACCOUNTS"] = str(accounts)
 
+    before = accounts.read_bytes()
+    invoke("accounts", "enable", "builder")
+    assert accounts.read_bytes() == before
     invoke("accounts", "disable", "builder")
     inventory(builder="disabled", spare="unavailable")
     assert invoke("accounts", "--ready") == b""

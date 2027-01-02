@@ -3,6 +3,7 @@
 #include <climits>
 #include <cstdlib>
 #include <sstream>
+#include <string_view>
 #ifdef _WIN32
 #ifndef NOMINMAX
 #define NOMINMAX
@@ -25,7 +26,7 @@ std::string colab_binary(const std::string& bin) {
     if (bin.empty() || bin.find('\0') != std::string::npos) return {};
 #ifdef _WIN32
     fs::path name(std::u8string(bin.begin(), bin.end()));
-    if (!name.has_extension()) name += L".exe";
+    add_exe_extension(name);
     const auto ext = name.extension().native();
     if (::CompareStringOrdinal(ext.c_str(), -1, L".exe", -1, TRUE) != CSTR_EQUAL &&
         ::CompareStringOrdinal(ext.c_str(), -1, L".com", -1, TRUE) != CSTR_EQUAL)
@@ -58,6 +59,26 @@ std::string colab_binary(const std::string& bin) {
         if (executable(fs::path(dir) / bin)) return bin;
 #endif
     return {};
+}
+// Killing colab run skips its own teardown. It announces the generated
+// session name before the script can print anything.
+void release_session(const std::string& bin, std::string_view err) {
+    constexpr std::string_view marker = "[colab] Creating session '";
+    const auto at = err.find(marker);
+    if (at == err.npos) return;
+    const auto name = err.substr(at + marker.size(), 11);
+    if (name.size() != 11 || !name.starts_with("run-") || name.back() != '\'' ||
+        name.substr(4, 6).find_first_not_of("0123456789abcdef") != name.npos)
+        return;
+    Proc stop;
+    stop.args = {bin, "stop", "-s", std::string(name.substr(0, 10))};
+    stop.timeout = 30;
+    stop.limit = 0;
+    try {
+        execute(stop);
+    } catch (const std::exception&) {
+        // The caller still reports that cleanup is unconfirmed.
+    }
 }
 } // namespace
 
@@ -102,6 +123,7 @@ Outcome run_colab(const Job& j, const Save& save) {
         save({{"state", "submitting"}});
         submitting = true;
         const auto result = execute(p);
+        if (result.cancelled || result.timed_out) release_session(bin, result.err);
         if (result.truncated)
             return {"unknown", {}, "Colab output truncated. Check colab sessions before retrying"};
         if (auto receipt = find_receipt(result.out, j.id)) {

@@ -229,7 +229,9 @@ def check(mode, args, state, code, *, script=None, stdin_script=None, stdout=b""
             assert b"private-script" not in invalid_text.stderr and not (root / "calls").exists()
             invalid = run("run", "--provider", "codex-agent", "--env", "--model", "--", *args)
             assert invalid.returncode == 125 and not (root / "calls").exists(), invalid
-            env["EXPECTED_ENV_ID"] = "env_0123456789abcdef0123456789abcdef"
+            invalid = run("run", "--provider", "codex-agent", "--env", "~env", "--", *args)
+            assert invalid.returncode == 125 and not (root / "calls").exists(), invalid
+            env["EXPECTED_ENV_ID"] = "0123abcd-0123-4567-89ab-0123456789ab~asenvcfg_0123456789abcdef"
             options.extend(["--env", env["EXPECTED_ENV_ID"]])
 
         if account:

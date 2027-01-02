@@ -24,6 +24,7 @@
 constexpr int STDOUT_FILENO = 1, STDERR_FILENO = 2;
 #else
 #include <csignal>
+#include <poll.h>
 #include <sys/file.h>
 #ifndef __APPLE__
 #include <sys/random.h>
@@ -108,7 +109,10 @@ constexpr auto usage = R"(StratoPass 0.3.38  |  Run programs on cloud workspaces
                       batch requires files, 4 MiB total across distinct paths
                       input goes to the provider (in the prompt on codex-agent and grok)
   --cwd DIR           working directory on the execution host
-  --timeout SEC       program deadline, 1..86400 (default 900)
+  --pass-env NAME[=VALUE]
+                      copy or set an environment variable for the program (repeatable)
+  --check-git         warn if the remote checkout lacks local commits or edits
+  --timeout SEC       program deadline, 1..86400 (default 900, raft 540)
   --tail BYTES        per-stream receipt limit, 0..1048576
   --dry-run           check the request offline without creating a job
   --check             validate a batch offline and print only the planned count
@@ -139,7 +143,7 @@ bool executable(const std::string &name, std::string_view provider) {
 #ifdef _WIN32
     auto check = [](fs::path path) {
         std::error_code ec;
-        if (!path.has_extension()) path += ".exe";
+        add_exe_extension(path);
         const auto ext = path.extension().native();
         if (_wcsicmp(ext.c_str(), L".exe") && _wcsicmp(ext.c_str(), L".com")) return false;
         return fs::is_regular_file(path, ec);
@@ -233,7 +237,7 @@ int number(const std::string &s, int lo, int hi) {
 struct Request {
     Job job;
     std::string cache_spec;
-    bool dry = false, machine = false, compact = false, strict = false;
+    bool dry = false, machine = false, compact = false, strict = false, check_git = false;
 };
 
 // Read once before submit detaches. Probe one extra byte to distinguish
@@ -245,12 +249,26 @@ std::string read_input(const std::string &path, size_t limit, const char *error)
     for (;;) {
         const auto remaining = limit - data.size();
         const auto count = std::min(buffer.size(), remaining + 1);
+#ifdef _WIN32
         std::cin.read(buffer.data(), static_cast<std::streamsize>(count));
         const auto got = static_cast<size_t>(std::cin.gcount());
         if (std::cin.bad() || got > remaining || (!std::cin && !std::cin.eof()))
             throw Error(error);
         data.append(buffer.data(), got);
         if (std::cin.eof()) return data;
+#else
+        // std::cin reports a failed read as end of input.
+        const auto n = ::read(STDIN_FILENO, buffer.data(), count);
+        if (n < 0 && errno == EINTR) continue;
+        if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
+            pollfd wait{STDIN_FILENO, POLLIN, 0};
+            ::poll(&wait, 1, -1);
+            continue;
+        }
+        if (n < 0 || static_cast<size_t>(n) > remaining) throw Error(error);
+        if (n == 0) return data;
+        data.append(buffer.data(), static_cast<size_t>(n));
+#endif
     }
 }
 
@@ -346,12 +364,12 @@ void check_cache(const std::string &spec) {
 Request parse(const Args &args, std::string_view action, json *preflight = nullptr,
               Script body = {}, BatchCache *cache = nullptr) {
     Request r;
-    Args files;
+    Args files, vars;
     std::map<std::string, std::string> options;
     static const std::set<std::string> allowed{
         "--account",  "--env",       "--capture", "--profile", "--provider", "--workspace",
         "--timeout",  "--tail",      "--script",  "--python",  "--cwd",      "--stdin",
-        "--wait-slot", "--file",      "--files0-from", "--cache"};
+        "--wait-slot", "--file",      "--files0-from", "--cache", "--pass-env"};
     auto it = args.begin();
     for (; it != args.end() && *it != "--"; ++it) {
         auto key = *it == "-w" ? "--workspace" : *it;
@@ -371,13 +389,18 @@ Request parse(const Args &args, std::string_view action, json *preflight = nullp
             r.strict = true;
             continue;
         }
+        if (key == "--check-git" && action != "batch" && !r.check_git) {
+            r.check_git = true;
+            continue;
+        }
         if (!allowed.contains(key)) throw Error("unknown option or missing -- before program");
         // A missing value must never turn a dry run into a live dispatch.
         if (++it == args.end() || it->empty() || *it == "--" || *it == "--dry-run" ||
-            *it == "--check" || *it == "--require-complete" || (action == "run" && *it == "--brief") ||
+            *it == "--check" || *it == "--require-complete" || *it == "--check-git" || (action == "run" && *it == "--brief") ||
             options.contains(key))
             throw Error("missing or duplicate option value");
         if (key == "--file") files.push_back(*it);
+        else if (key == "--pass-env") vars.push_back(*it);
         else options[key] = *it;
     }
     if (r.strict && (r.compact || r.dry || r.machine))
@@ -441,7 +464,16 @@ Request parse(const Args &args, std::string_view action, json *preflight = nullp
         j.wait_slot = number(options.at("--wait-slot"), 0, 86400);
     }
     if (options.contains("--timeout")) j.timeout = number(options.at("--timeout"), 1, 86400);
+    else if (j.provider == "raft" && j.profile.empty()) j.timeout = raft_timeout;
     if (options.contains("--tail")) j.tail = number(options.at("--tail"), 0, 1048576);
+    for (const auto &spec : vars) add_variable(j, spec);
+    if (r.check_git) {
+        if (staging || j.provider == "local" || j.provider == "claude")
+            throw Error("--check-git compares a remote checkout and excludes --file, local and claude");
+        if ((j.capture || receipt_provider(j.provider)) && j.tail < 128)
+            throw Error("--check-git needs at least 128 bytes of captured output");
+        read_local_git(j);
+    }
     j.python_script = options.contains("--python");
     if (j.python_script || options.contains("--script"))
         j.script = options.at(j.python_script ? "--python" : "--script");
@@ -644,6 +676,9 @@ void finish(const fs::path &dir, json &m, const Outcome &o) {
             try {
                 if (read_file(marker, 64) == dir.filename().string()) {
                     fs::remove_all(dir / "claude-work", ignored);
+#ifndef _WIN32
+                    clear_abandoned_claude(dir);
+#endif
                     if (!ignored) fs::remove(marker, ignored);
                 }
             } catch (const std::exception &) {
@@ -1023,6 +1058,33 @@ void check_capture(const json &m) {
                     " stdout bytes and " + std::to_string(err) + " stderr bytes)");
 }
 
+void load_git_check(Job &j, const json &m) {
+    if (const auto check = m.find("git_check"); check != m.end()) {
+        j.git_commit = check->at("commit").get<std::string>();
+        j.git_changes = check->at("changes").get<size_t>();
+    }
+}
+
+void record_git_check(const Job &j, json &m, const Outcome &o) {
+    if (j.git_commit.empty() || (o.state != "done" && o.state != "failed")) return;
+    const auto remote = o.receipt ? o.receipt->git_commit : take_git_commit(j.dir / "stderr");
+    auto &check = m["git_check"];
+    if (!remote.empty()) check["remote_commit"] = remote;
+    if (auto warning = git_warning(j, remote); !warning.empty()) check["warning"] = std::move(warning);
+}
+
+void show_warnings(const json &m) {
+    // A Colab receipt carries no message of its own, so one here reports unconfirmed cleanup.
+    if (m.contains("message") && m.contains("provider") && m.at("provider") == "colab" &&
+        (m.at("state") == "done" || m.at("state") == "failed") && m.at("message").is_string())
+        std::cerr << "stratopass: " << job_message(m) << '\n';
+    const auto check = m.find("git_check");
+    if (check == m.end() || !check->is_object()) return;
+    const auto warning = check->find("warning");
+    if (warning != check->end() && warning->is_string())
+        std::cerr << "stratopass: warning: " << warning->get_ref<const std::string &>() << '\n';
+}
+
 int report(const fs::path &dir, const json &m, bool machine, const std::string &action = {},
            int tail = -1, bool strict = false, const fs::path &destination = {}) {
     const bool previous = !action.empty();
@@ -1034,6 +1096,7 @@ int report(const fs::path &dir, const json &m, bool machine, const std::string &
         }
         throw Error("invalid job metadata");
     }
+    if (!machine && !logs) show_warnings(m);
     if (strict && m.at("state") != "done" && m.at("state") != "failed")
         throw Error("complete job output unavailable (" + m.at("state").get<std::string>() + ")");
     if (machine)
@@ -1144,6 +1207,11 @@ void work(Job &j, json &m, const CommandPreview *planned = nullptr) {
         o = m.at("state") == "queued" ? Outcome{"blocked", {}, "could not prepare job"}
                                       : Outcome{"unknown", {}, "transport error; check before retrying"};
     }
+    try {
+        record_git_check(j, m, o);
+    } catch (const std::exception &) {
+        // A failed comparison must not hide the outcome.
+    }
     finish(j.dir, m, o);
 }
 
@@ -1243,6 +1311,8 @@ int worker(const Args &args) {
     j.account_revision = request.at("revision");
     j.argv = request.at("argv").get<Args>();
     j.cwd = request.at("cwd");
+    j.vars = request.value("vars", j.vars);
+    load_git_check(j, m);
     j.workspace = request.at("workspace");
     j.timeout = m.at("timeout");
     j.wait_slot = m.value("wait_slot", 0);
@@ -1264,6 +1334,8 @@ int start(Request r, bool submit, json *result = nullptr, const CommandPreview *
     if (!r.cache_spec.empty()) m["cache"] = true;
     if (j.python_script) m["python_script"] = true;
     if (j.files) m["files"] = j.files;
+    if (!j.vars.empty()) m["env_vars"] = j.vars.size();
+    if (!j.git_commit.empty()) m["git_check"] = {{"commit", j.git_commit}, {"changes", j.git_changes}};
     if (r.dry) {
         if (!j.prepared_command.empty()) m["command_bytes"] = j.prepared_command.size();
         if (result)
@@ -1318,6 +1390,7 @@ int start(Request r, bool submit, json *result = nullptr, const CommandPreview *
             if (detached) {
                 std::cout << (r.machine ? m.dump() : j.id) << '\n';
             } else if (r.compact) {
+                show_warnings(m);
                 std::cout << brief_summary(m);
                 code = job_exit(m);
             } else {
@@ -1348,7 +1421,15 @@ int start(Request r, bool submit, json *result = nullptr, const CommandPreview *
         }
     }
     if (!submit) {
-        work(j, m, planned);
+        try {
+#ifndef _WIN32
+            CancelOnSignal guard(j.dir / "cancel");
+#endif
+            work(j, m, planned);
+        } catch (...) {
+            if (!result) std::cerr << "Do not resubmit. Check stratopass status " << j.id << " --json\n";
+            throw;
+        }
         return deliver();
     }
 #ifdef _WIN32
@@ -1369,6 +1450,7 @@ int start(Request r, bool submit, json *result = nullptr, const CommandPreview *
                                              {"env", j.env},
                                              {"revision", j.account_revision},
                                              {"cwd", j.cwd},
+                                             {"vars", j.vars},
                                              {"workspace", j.workspace}}
                                             .dump());
         if (!launch_worker(j, owner.handle)) throw Error("cannot create worker");
@@ -1442,6 +1524,12 @@ int command(const std::string &action, Args args) {
         return batch(args, [&registry, &cache](const Args &row, BatchPass pass, json &output,
                                                std::string &revision, Script body) {
             const bool dry = pass != BatchPass::execute;
+#ifndef _WIN32
+            if (!dry && interrupted()) {
+                output = {{"state", "cancelled"}, {"exit", 130}, {"message", "batch interrupted"}};
+                return 130;
+            }
+#endif
             Request req;
             try {
                 req = parse(row, "batch", dry ? &registry : nullptr, std::move(body), &cache);
@@ -1533,6 +1621,7 @@ int command(const std::string &action, Args args) {
     auto dir = job_root() / args[0];
     auto m = read_job(dir, action == "wait");
     if (compact) {
+        if (action != "status") show_warnings(m);
         write_brief(std::cout, m);
         return delivered(action == "status" ? 0 : job_exit(m));
     }
@@ -1569,7 +1658,9 @@ int command(const std::string &action, Args args) {
         j.dir = dir;
         j.provider = m.at("provider").get<std::string>();
         j.tail = m.at("tail").get<int>();
+        load_git_check(j, m);
         auto outcome = import_receipt(j, receipt);
+        record_git_check(j, m, outcome);
         m["manual"] = true;
         finish(dir, m, outcome);
     }

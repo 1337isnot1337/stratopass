@@ -255,10 +255,11 @@ elif args[:3] == ["capture-pane", "-p", "-J"]:
         if (root / "buffer").exists():
             data = (root / "buffer").read_text()
             screen = screen.replace("$N", str(len(data))).replace("$COMMAND", data)
+            screen = screen.replace("$WRAPPED", data.replace(" ", "\n    "))
         print(screen)
 elif args == ["display-message", "-p", "#{pane_dead_signal}"]:
     assert starts == 1 and mode.startswith("reopen-client")
-    print("9private-terminal-canary" if mode == "reopen-client-invalid" else "9")
+    print("9private-terminal-canary" if mode == "reopen-client-invalid" else "kill" if mode == "reopen-client-failed" else "9")
 elif args == ["display-message", "-p", "#{pane_title}"]:
     title = (root / "title").read_text().strip()
     if mode == "fresh-suffix":
@@ -673,6 +674,8 @@ check("scrollback-conflict", [remote, bash, collapsed], submit)
 error = "\n  ⎿  sending command to remote terminal: failed_precondition: canary"
 rejected = "● ! $COMMAND" + error
 check("precondition", [remote, bash, collapsed, "● ! older command" + error, rejected], submit)
+check("precondition-wrapped", [remote, bash, collapsed,
+                               "● ! $WRAPPED\n  ⎿  sending command to\n     remote terminal:\n     failed_precondition: canary"], submit)
 check("precondition-wrong-id", [remote, bash, collapsed, rejected], submit)
 # The pane stays unchanged while the conversation title goes from busy to idle.
 check("precondition-busy", [remote, bash, collapsed, rejected, rejected], submit)

@@ -5,6 +5,7 @@
 #include <cerrno>
 #include <charconv>
 #include <chrono>
+#include <csignal>
 #include <cstdio>
 #include <cstdlib>
 #include <fcntl.h>
@@ -42,14 +43,18 @@ size_t pane_columns(size_t cells) {
     return 16 + (cells + 59) / 60;
 }
 
-size_t redraw_columns(size_t command, size_t tail, std::string_view suffix = {}) {
+size_t redraw_cells(size_t command, size_t tail, std::string_view suffix = {}) {
     // The wrapper writes stdout, its counts and digest, then stderr. If the
     // count is visible, the suffix already contains the entire encoded stderr.
     // Use its length only to size the screen. We still need one complete reply.
     const auto stream = 4 * ((tail + 2) / 3);
     const auto count = suffix.find(",\"stdout_dropped\":");
     const auto err = count == suffix.npos ? stream : std::min(stream, suffix.size() - count);
-    const auto width = pane_columns(command + 512 + stream + err);
+    return command + 512 + stream + err;
+}
+
+size_t redraw_columns(size_t command, size_t tail, std::string_view suffix = {}) {
+    const auto width = pane_columns(redraw_cells(command, tail, suffix));
     return std::clamp<size_t>((width + 127) / 128 * 128, 256, 4096);
 }
 
@@ -246,7 +251,7 @@ class TitleUpdates {
 #ifdef __linux__
         cancel_file = flag;
         cancel_fd = ::inotify_init1(IN_NONBLOCK | IN_CLOEXEC);
-        constexpr auto mask = IN_ONLYDIR | IN_DONT_FOLLOW | IN_MOVED_TO;
+        constexpr auto mask = IN_ONLYDIR | IN_DONT_FOLLOW | IN_CREATE | IN_MOVED_TO;
         if (cancel_fd >= 0 && (cancel_fd <= STDERR_FILENO ||
                                ::inotify_add_watch(cancel_fd, flag.parent_path().c_str(), mask) < 0)) {
             ::close(cancel_fd);
@@ -384,6 +389,30 @@ std::string unwrap(std::string_view screen) {
     return text;
 }
 
+// agy wraps long lines at spaces, which unwrap() drops. Returns where the
+// text ending at `end` starts, or npos when it does not match.
+size_t wrapped_start(std::string_view view, size_t end, std::string_view text) {
+    while (!text.empty()) {
+        if (text.back() == ' ') {
+            text.remove_suffix(1);
+        } else if (!end) {
+            return view.npos;
+        } else if (view[--end] != ' ') {
+            if (view[end] != text.back()) return view.npos;
+            text.remove_suffix(1);
+        }
+    }
+    return end;
+}
+
+size_t last_wrapped(std::string_view view, std::string_view text) {
+    for (auto end = view.rfind(text.back()); end != view.npos; end = view.rfind(text.back(), end - 1)) {
+        if (const auto start = wrapped_start(view, end + 1, text); start != view.npos) return start;
+        if (!end) break;
+    }
+    return view.npos;
+}
+
 constexpr std::string_view expand_hint = "ctrl+o to expand";
 
 size_t expansion_count(std::string_view pane) {
@@ -515,8 +544,19 @@ json terminal_loss(const Terminal &original, bool has_frame) {
         unsigned signal = 0;
         const auto end = value.data() + value.size();
         const auto [ptr, ec] = std::from_chars(value.data(), end, signal);
-        if (ec == std::errc{} && ptr == end && signal && signal < 128)
+        if (ec == std::errc{} && ptr == end && signal && signal < 128) {
             loss["terminal_signal"] = signal;
+        } else {
+            // tmux prints names on macOS and the BSDs.
+            static constexpr std::pair<std::string_view, int> names[] = {
+                {"hup", SIGHUP},   {"int", SIGINT},   {"quit", SIGQUIT}, {"ill", SIGILL},
+                {"trap", SIGTRAP}, {"abrt", SIGABRT}, {"fpe", SIGFPE},   {"kill", SIGKILL},
+                {"bus", SIGBUS},   {"segv", SIGSEGV}, {"sys", SIGSYS},   {"pipe", SIGPIPE},
+                {"alrm", SIGALRM}, {"term", SIGTERM}, {"usr1", SIGUSR1}, {"usr2", SIGUSR2},
+                {"xcpu", SIGXCPU}, {"xfsz", SIGXFSZ}};
+            for (const auto &[name, number] : names)
+                if (value == name) loss["terminal_signal"] = number;
+        }
     } catch (const Terminal::CaptureError &) {
         // A missing diagnostic must not stop read-only recovery.
     }
@@ -560,6 +600,111 @@ std::optional<std::string> reopen_receipt(const Terminal &terminal, const Args &
         }
         std::this_thread::sleep_until(std::min(until, Clock::now() + delay));
         delay = std::min(2 * delay, 500ms);
+    }
+    return std::nullopt;
+}
+
+// Current clients discard direct Bash output when they exit, but the remote
+// program keeps running and saves its receipt on the VM. Reopen the original
+// UUID and send one fixed command that only waits for and prints that receipt.
+template <class Launch>
+std::optional<std::string> fetch_receipt(const Terminal &terminal, const Launch &launch,
+                                         const Job &job, const Save &save, const std::string &id,
+                                         GeminiReceipts &receipts, Clock::time_point deadline,
+                                         bool limited) {
+    auto until = std::min(deadline, Clock::now() + 30s);
+    auto stopped = [&] { return Clock::now() >= until || fs::exists(job.dir / "cancel"); };
+    if (stopped() || launcher(job) != terminal.directory()) return std::nullopt;
+    const auto left = std::chrono::duration_cast<std::chrono::seconds>(deadline - Clock::now()).count();
+    const auto command = saved_receipt_command(job.id, static_cast<int>(left));
+    const auto [initial, rows, full] = pane_size(command.size(), job.tail, true, limited);
+    terminal.call(launch(initial, rows));
+    save({{"terminal_reopened", true}});
+
+    bool compact = false;
+    size_t hints = 0;
+    std::optional<std::string> shown;
+    auto wait_ready = [&](bool bash, std::string_view paste, Clock::duration limit) {
+        const auto end = std::min(until, Clock::now() + limit);
+        for (auto delay = 100ms; Clock::now() < end && !stopped(); delay = std::min(2 * delay, 500ms)) {
+            const auto screen = terminal.screen();
+            bool next = compact;
+            if (ready(screen, terminal.directory(), bash, paste, next)) {
+                const auto active = idle_conversation(terminal).id;
+                if (!active.empty() && active != id) throw SessionChanged{};
+                if (!active.empty()) {
+                    const auto view = unwrap(screen);
+                    if (view.find(job.id) != view.npos) {
+                        if (!bash) shown = receipts.read(view);
+                        return false;
+                    }
+                    hints = std::max(hints, expansion_count(view));
+                    compact = next;
+                    return !stopped();
+                }
+            }
+            std::this_thread::sleep_until(std::min(end, Clock::now() + delay));
+        }
+        return false;
+    };
+    if (!wait_ready(false, {}, 30s)) return shown;
+    terminal.call({"send-keys", "-l", "!"});
+    if (!wait_ready(true, {}, 5s)) return std::nullopt;
+    terminal.call({"load-buffer", "-"}, command);
+    terminal.call({"paste-buffer", "-p", "-d"});
+    if (!wait_ready(true, command, 4s)) return std::nullopt;
+    terminal.call({"send-keys", "Enter"});
+
+    until = deadline + 30s;
+    const auto lost = "stratopass-lost-" + job.id;
+    std::string previous;
+    bool expanded = false, widened = false, can_expand = false, rejected = false;
+    std::optional<std::string> clipped;
+    for (auto delay = 125ms; !stopped(); delay = std::min(delay * 2, 2000ms)) {
+        std::this_thread::sleep_until(std::min(until, Clock::now() + delay));
+        if (stopped()) break;
+        auto screen = terminal.screen();
+        if (screen != previous) {
+            previous = std::move(screen);
+            clipped.reset();
+            shown.reset();
+            auto view = unwrap(previous);
+            if (view.find(lost) != view.npos) return std::nullopt;
+            const auto pos = view.find(receipts.marker);
+            if (pos != view.npos) {
+                const auto before = std::string_view(view).substr(0, pos);
+                if (before.find(job.id) == before.npos && before.find("\\u") == before.npos)
+                    view.erase(0, pos);
+                shown = receipts.read(view);
+            }
+            const auto failure = last_wrapped(view, "sending command to remote terminal: failed_precondition:");
+            rejected = pos == view.npos && failure != view.npos &&
+                       wrapped_start(view, failure, command) != view.npos;
+            can_expand = pos == view.npos ? expansion_count(view) > hints
+                                          : view.find(expand_hint) != view.npos;
+            if (pos == view.npos && !widened && !can_expand && clipped_receipt(view))
+                clipped.emplace(std::move(view));
+        }
+        if (!(shown || rejected || (can_expand && !expanded) || clipped)) continue;
+        // The title can lag behind the reply.
+        const auto active = idle_conversation(terminal).id;
+        if (active.empty()) continue;
+        if (active != id) throw SessionChanged{};
+        if (shown) return shown;
+        if (rejected) return std::nullopt;
+        if (clipped) {
+            const auto suffix = clipped->substr(0, clipped->find('}') + 1);
+            const auto cells = redraw_cells(command.size(), job.tail, suffix);
+            const size_t height = full == 4096 ? std::max<size_t>(80, 20 + (cells + 4079) / 4080) : 80;
+            terminal.call({"resize-window", "-x", std::to_string(full), "-y", std::to_string(height)});
+            widened = true;
+            clipped.reset();
+            until = std::min(until, Clock::now() + 15s);
+        } else {
+            terminal.call({"send-keys", "C-o"});
+            expanded = true;
+        }
+        delay = 125ms;
     }
     return std::nullopt;
 }
@@ -807,14 +952,16 @@ Outcome run_gemini(const Job &job, const Save &save) {
                 // no longer accepts commands. Ignore errors in previous turns.
                 constexpr std::string_view error =
                     "sending command to remote terminal: failed_precondition:";
-                const auto failure = view.rfind(error);
-                const auto echo = std::string_view(view).substr(0, failure);
-                rejected = pos == view.npos && failure != view.npos && echo.ends_with(command);
+                const auto failure = last_wrapped(view, error);
+                const auto echoes = [&](std::string_view text) {
+                    return failure != view.npos && wrapped_start(view, failure, text) != view.npos;
+                };
+                rejected = pos == view.npos && echoes(command);
                 // A clipped echo only justifies a wider read. Require the
                 // whole command next to the error before reporting rejection.
-                if (narrow && !widened && !closed && !partial && resized_suffix.empty() &&
-                    receipts.observed.empty() && failure != view.npos && !rejected &&
-                    echo.ends_with(std::string_view(command).substr(command.size() - 1024)) &&
+                if (initial < full && !widened && !closed && !partial && resized_suffix.empty() &&
+                    receipts.observed.empty() && !rejected &&
+                    echoes(std::string_view(command).substr(command.size() > 1024 ? command.size() - 1024 : 0)) &&
                     reads.idle()) {
                     widen();
                     delay = 125ms;
@@ -843,17 +990,22 @@ Outcome run_gemini(const Job &job, const Save &save) {
                 if (auto receipt = recover_receipt(reads, receipts, *clipped, pane_only))
                     return finish_receipt(*receipt, closed);
                 if (closed) break;
-                if (pane_only && initial < full && !widened && !partial && receipts.observed.empty() &&
+                auto suffix = clipped->substr(0, clipped->find('}') + 1);
+                const auto width = redraw_columns(command.size(), job.tail, suffix);
+                // Beyond the widest pane, add rows.
+                const auto cells = redraw_cells(command.size(), job.tail, suffix);
+                const size_t height = width == 4096 ? std::max<size_t>(80, 20 + (cells + 4079) / 4080) : 80;
+                if (pane_only && (initial < full || (modern && height > 80)) && !widened && !partial &&
+                    receipts.observed.empty() &&
                     clipped->find(job.id) == clipped->npos && clipped->find("\\u") == clipped->npos &&
                     !cancelled() && Clock::now() < until) {
                     // The client kept no scrollback. Require the entire visible
                     // suffix in a single new packet, never join two captures.
-                    resized_suffix = clipped->substr(0, clipped->find('}') + 1);
-                    const auto width = redraw_columns(command.size(), job.tail, resized_suffix);
+                    resized_suffix = std::move(suffix);
                     terminal.call({"resize-window", "-x", std::to_string(width > initial ? width : full),
-                                   "-y", "80"});
+                                   "-y", std::to_string(height)});
                     save({{"terminal_resized", true}});
-                    until = std::min(until, Clock::now() + 5s);
+                    until = std::min(until, Clock::now() + (height > 80 ? 15s : 5s));
                     delay = 125ms;
                 }
                 clipped.reset();
@@ -866,7 +1018,18 @@ Outcome run_gemini(const Job &job, const Save &save) {
                 // Preserve the original client's exit even if launching recovery fails.
                 save(terminal_loss(terminal, screen.has_value()));
                 Terminal resumed(p);
-                auto packet = reopen_receipt(resumed, launch(full), job, save, id, receipts, until);
+                std::optional<std::string> packet;
+                if (!modern) {
+                    packet = reopen_receipt(resumed, launch(full), job, save, id, receipts, until);
+                } else {
+                    try {
+                        packet = fetch_receipt(resumed, launch, job, save, id, receipts, until, limited);
+                    } catch (const Terminal::Cancelled &) {
+                        throw;
+                    } catch (const std::exception &) {
+                        // A failed recovery leaves the original loss to report.
+                    }
+                }
                 if (!packet) break;
                 return finish_receipt(*packet, false);
             }

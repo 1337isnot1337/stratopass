@@ -14,6 +14,8 @@ script = b"#" + data + b"\nraise SystemExit(9)\n"
 
 for provider, workspace in (("gemini", "1638d27f-21fe-49b3-89ce-ec8fa85aed61"),
                             ("raft", "build:" + "ab" * 16)):
+    limit = 120 if provider == "raft" else 128
+    message = f"Encoded {'Raft ' if provider == 'raft' else ''}command must be under {limit} KiB. Split the input or use SSH."
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp).resolve()
         env = dict(HOME=str(root), PATH=str(root), STRATO_STATE=str(root / "state"))
@@ -32,7 +34,7 @@ for provider, workspace in (("gemini", "1638d27f-21fe-49b3-89ce-ec8fa85aed61"),
             p = subprocess.run([binary, *args], cwd=root, env=env, input=source,
                                capture_output=True, timeout=10)
             assert p.returncode == 125 and not p.stdout, args
-            assert b"Encoded command must be under 128 KiB" in p.stderr, p.stderr
+            assert message.encode() in p.stderr, p.stderr
             if args[0] == "batch":
                 assert b"batch entry 2" in p.stderr
 
@@ -84,8 +86,8 @@ for provider, workspace in (("gemini", "1638d27f-21fe-49b3-89ce-ec8fa85aed61"),
         job = cli("run", "--provider", provider, "-w", workspace, "--python", "-", source=script, code=125)
         assert not (root / "contacted").exists()
         assert job["state"] == "blocked" and job["exit"] is None
-        assert job["provider"] == provider and job["command_bytes"] >= 128 * 1024
-        assert job["message"] == "Encoded command must be under 128 KiB. Split the input or use SSH."
+        assert job["provider"] == provider and job["command_bytes"] >= limit * 1024
+        assert job["message"] == message
         assert cli("status", job["id"]) == job
         health = cli("health")
         assert health["reason_counts"]["command_too_large"] == 1

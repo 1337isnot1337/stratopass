@@ -54,6 +54,14 @@ check(["two words", "", "$HOME"], 0, "done", options=["--script", "-"],
       stdin='cat\nprintf "café\r\n"\nprintf "<%s>" "$@"\n'.encode(),
       stdout="café\r\n<two words><><$HOME>".encode())
 
+# A symlink loop fails in posix_spawn, before anything runs.
+with tempfile.TemporaryDirectory() as tmp:
+    loop = Path(tmp) / "loop"
+    loop.symlink_to(loop)
+    result = subprocess.run([cli, "run", "--provider", "local", "--", loop], capture_output=True,
+                            env=dict(os.environ, HOME=tmp, STRATO_STATE=tmp + "/state"), timeout=10)
+    assert result.returncode == 126 and b"cannot execute" in result.stderr, result
+
 check(["/bin/sleep", "5"], 124, "failed", options=["--timeout", "1"])
 
 # Signal cancellation from inside the job so the marker cannot race startup.

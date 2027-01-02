@@ -90,7 +90,9 @@ Install and sign into the CLI for each provider you use. Grok uses curl and an A
 
 For [Antigravity](https://antigravity.google/docs/remote-agents/?tab=cli), install agy 1.6.4 or later and tmux on your laptop. The remote VM needs Python 3. Pass the full UUID of an initialized remote session with `-w`. StratoPass resumes it without sending another message. The experimental `-w new` requests a fresh remote Bash workspace. It stops before dispatch if the provider requires a first message or trust confirmation. Verify the workspace yourself if agy requests trust. `STRATO_GEMINI_DIR` can point to an existing empty, owner-only directory. The adapter reads the terminal, so UI changes can block it.
 
-[Colab](https://github.com/googlecolab/google-colab-cli) uses compute units. Check `colab usage` and `colab sessions` before allocation and after interruption. A direct job can still consume plan capacity. StratoPass does not determine entitlements, provision Codex workspaces, pool accounts or switch providers automatically.
+Raft jobs default to a 540-second timeout because CloudSSH stops each `raft exec` after 600 seconds. For a longer `--timeout`, raise `operationTimeoutMs` in the Raft location options first.
+
+[Colab](https://github.com/googlecolab/google-colab-cli) uses compute units. StratoPass tries to stop the session when a job is cancelled or interrupted. Check `colab usage` and `colab sessions` before allocation and after interruption. A direct job can still consume plan capacity. StratoPass does not determine entitlements, provision Codex workspaces, pool accounts or switch providers automatically.
 
 ## Accounts
 
@@ -199,9 +201,11 @@ Starting with v0.3.32, StratoPass saves a SHA-256 checksum when a receipt report
 
 Install Git and the Claude CLI. Sign in with a Claude account and enable cloud repository uploads. An API key alone is insufficient. StratoPass submits a temporary Git repository containing only the generated Python runner and its inputs. Claude’s submission reply can identify the session. The program’s output comes from the session receipt.
 
+On Linux and macOS, StratoPass starts `claude --cloud` in a private pseudo-terminal, because the CLI creates sessions only from a terminal. Each job rebuilds its repository in `claude-workspace` inside the state directory (default `~/.local/state/stratopass/claude-workspace`) and empties that directory after submission. Claude asks once whether you trust this directory. Until you answer, jobs are `blocked` and show the command to run. Open Claude there yourself, accept the prompt and exit. StratoPass never answers Claude’s prompts. Because the repository holds only the generated job, StratoPass sets `CLAUDE_CODE_ASK_BEFORE_CLOUD_UPLOAD=0` for the launch unless you set that variable yourself. Submissions from concurrent jobs take turns.
+
 On Linux and macOS, install tmux to enable automatic capture. When the Claude CLI advertises session attachment, StratoPass opens the existing session in a private terminal and reads its output. It sends no keystrokes or follow-up prompt. It checks the job ID, exit status, retained byte limits and digests before accepting a receipt. Account restrictions can still prevent attachment.
 
-On native Windows, StratoPass checks the CLI’s advertised options and tries one attachment to the confirmed session with standard input closed. It waits up to ten seconds for a clean exit and a single verified JSON receipt on standard output. A CLI that requires an interactive terminal still needs manual collection.
+On native Windows, StratoPass submits without a terminal, which current versions of the Claude CLI refuse. It checks the CLI’s advertised options and tries one attachment to the confirmed session with standard input closed. It waits up to ten seconds for a clean exit and a single verified JSON receipt on standard output. A CLI that requires an interactive terminal still needs manual collection.
 
 If attachment is disabled, the CLI needs interaction, or a verified receipt is unavailable, the job can return `awaiting_receipt` with status 125.
 
@@ -217,7 +221,7 @@ stratopass collect JOB_ID receipt.json
 
 Starting with v0.3.38, `--provider grok` runs jobs on Grok Build cloud VMs. Install curl and create an API key that can run agents at [Grok Dashboard → API Keys](https://grok.com/dashboard/api-keys). Your plan must include Cloud Agents. Set `CURSOR_API_KEY`, or save only the key in `grok-api-key` beside the profile configuration (default `~/.config/stratopass/grok-api-key`). On Unix the file must be owned by you with mode 600. `CURSOR_API_KEY` takes precedence. Every Grok account alias uses the same key. StratoPass sends it only to `api.cursor.com` and keeps it out of process arguments and job records.
 
-Each job starts one cloud agent and asks it to run the generated Python wrapper. The command, script and input travel in the prompt. The VM needs Python 3. Jobs use `composer-2.5` with Fast mode off. Set `STRATO_GROK_MODEL` to another model ID from `GET /v1/models` to change it. A third-party model can bill prepaid credit.
+Each job starts one cloud agent and asks it to run the generated Python wrapper. The command, script and input travel in the prompt. The VM needs Python 3. Jobs use `composer-2.5` with Fast mode off. Set `STRATO_GROK_MODEL` to another model ID from `GET /v1/models` to change it. StratoPass then uses that model’s default variant with Fast mode off, when one exists. To choose parameters yourself, append them, as in `STRATO_GROK_MODEL=composer-2.5,fast=true`. A third-party model can bill prepaid credit.
 
 Without `--env`, Grok starts an agent with no repository, which must be enabled for your account. Pass `--env https://github.com/OWNER/REPO` to run in a connected repository, or `--env NAME` to use a saved cloud environment. StratoPass tells the agent not to edit, commit or push files and turns off automatic pull requests. The agent still has its usual access to that repository.
 
@@ -228,7 +232,7 @@ stratopass accounts add grok --provider grok --env https://github.com/OWNER/REPO
 
 StratoPass reads the receipt from the agent’s final reply. If that reply has no valid receipt or the run ends in an error, it looks for one in the output of the run’s completed tool calls. When Grok reports token usage, `status JOB_ID --json` shows it under `usage`. `input_tokens` includes cached tokens. `stratopass stats` includes these counts. After the run ends, StratoPass archives the agent to free its concurrency slot. Archived agents stay readable.
 
-StratoPass allows 180 seconds beyond `--timeout` for VM startup and delivery, then cancels the run. `stratopass cancel JOB_ID` also cancels it. If the agent repeats the command, the wrapper returns the first receipt without running the program again. A rejected request, such as a bad key or a full concurrency limit, is `blocked`. If a finished run has no valid receipt, health counts it as `receipt_unconfirmed`. For an `unknown` job, open the link from `stratopass status JOB_ID` and import the receipt with `stratopass collect JOB_ID receipt.json`.
+StratoPass allows 180 seconds beyond `--timeout` for VM startup and delivery, then cancels the run. `stratopass cancel JOB_ID` also cancels it, and so does Ctrl-C during a foreground `run` on Linux and macOS. StratoPass retries failed status checks until that deadline. If the agent repeats the command, the wrapper returns the first receipt without running the program again. A rejected request, such as a bad key or a full concurrency limit, is `blocked`. If a finished run has no valid receipt, health counts it as `receipt_unconfirmed`. For an `unknown` job, open the link from `stratopass status JOB_ID` and import the receipt with `stratopass collect JOB_ID receipt.json`.
 
 ### Gemini session setup
 
@@ -257,7 +261,7 @@ To see how long jobs on one account took over the past hour, run `stratopass sta
 
 Use `stratopass stats --timings --by-account --since 3600` to compare typical and long waits. Each row gives the sample count, p50 and p95 in milliseconds for the start delay, runtime and recorded account slot wait. Add `--json` for `start_delay_ms`, `wall_ms` and `slot_wait_ms`. Omit `--by-account` to group by provider.
 
-Percentiles use the nearest rank. For 20 samples, p50 is the tenth shortest and p95 is the nineteenth. StratoPass skips missing or reversed timestamps for each measurement separately. A dash (`null` in JSON) means no samples. Slot waits can overlap the start delay. Neither measures CPU load on the VM.
+Percentiles use the nearest rank. For 20 samples, p50 is the tenth shortest and p95 is the nineteenth. StratoPass skips missing or reversed timestamps for each measurement separately, and the runtime of jobs finished with `collect`. A dash (`null` in JSON) means no samples. Slot waits can overlap the start delay. Neither measures CPU load on the VM.
 
 For jobs with a positive `--wait-slot`, `status ID --json` reports `slot_wait_ms` once the wait ends. Zero means the job didn’t have to wait. The timer excludes quota checks, provider startup and program execution. A busy account slot alone tells you nothing about CPU load on the VM.
 
@@ -287,13 +291,15 @@ StratoPass saves the first verified Codex thread ID while the CLI is running. If
 
 Codex event limits are 32 MiB per stream, 16 MiB per line and 8 MiB for the events after subtracting decoded command output. Only output from a completed command in an active turn before the answer qualifies. The receipt itself is limited to 4 MiB.
 
-For Codex agent jobs, `cli_launch_failed` means the local client could not start and the job was `blocked`. Other CLI diagnostics leave the job `unknown`. Check the original session before retrying. `health --json` counts empty, malformed, incomplete and truncated event streams under `cli_no_events`, `cli_invalid_event`, `cli_incomplete_turn` and `cli_output_truncated`. A cancelled or timed-out wait is `cli_interrupted`. A nonzero client exit is `cli_exit_error` when no earlier event explains the failure. A completed turn with no final answer counts as `receipt_unconfirmed`. For Gemini, `terminal_input_unconfirmed` means the local terminal did not confirm sending Enter. The remote command may have run.
+For Codex agent jobs, `cli_launch_failed` means the local client could not start and the job was `blocked`. Other CLI diagnostics leave the job `unknown`. Check the original session before retrying. `health --json` counts empty, malformed, incomplete and truncated event streams under `cli_no_events`, `cli_invalid_event`, `cli_incomplete_turn` and `cli_output_truncated`. A cancelled or timed-out wait is `cli_interrupted`. Any other nonzero client exit is `cli_exit_error`. A completed turn with no final answer counts as `receipt_unconfirmed`. For Gemini, `terminal_input_unconfirmed` means the local terminal did not confirm sending Enter. The remote command may have run.
 
-StratoPass retains the last screen in its private tmux session for up to 30 seconds after the Gemini client exits. If the reply starts above the visible screen, StratoPass checks the original pane and its scrollback together. It accepts only a complete reply that extends into the visible screen and passes both output checks. If a read fails without returning any bytes, StratoPass can repeat it once. The pane, its history and the session title share that single retry. If the terminal has closed and no part of the result appeared, StratoPass can reopen the original conversation once by its full UUID and wait up to 30 seconds for it to load. This recovery sends no input. It checks the idle conversation ID before and after reading the visible reply, then verifies the job ID, exit code and both streams. It never runs the command again.
+StratoPass retains the last screen in its private tmux session for up to 30 seconds after the Gemini client exits. If the reply starts above the visible screen, StratoPass checks the original pane and its scrollback together. It accepts only a complete reply that extends into the visible screen and passes both output checks. If a read fails without returning any bytes, StratoPass can repeat it once. The pane, its history and the session title share that single retry. If the terminal has closed and no part of the result appeared, StratoPass can reopen the original conversation once by its full UUID and wait up to 30 seconds for it to load. It verifies the job ID, exit code and both streams, and never runs the command again.
 
-If the idle prompt appears before the reply, StratoPass allows up to two seconds for the conversation to redraw within the same 30-second limit. It stops if the session changes or shows a partial result.
+agy 1.6.7 does not restore direct Bash output after the client exits, although the remote program can keep running. Each Gemini job therefore saves its receipt, including retained output, on the VM in `/tmp/stratopass-UID`. Only the VM user can read that directory, and later jobs prune it to the 32 newest entries. With agy 1.6.7 or later, the reopened terminal sends one fixed command in the same conversation. That command waits for the original program until the job’s deadline, prints the saved receipt and deletes it. If the program never started or ended without a receipt, the job stays `unknown`. If `/tmp` is not writable, the job still runs without this recovery.
 
-With agy 1.6.7 or later, StratoPass starts with a smaller terminal for typical commands. For large pastes, it checks the character count shown by the client. If the command scrolls out of view before that check, StratoPass widens the same terminal and checks again without pasting twice. The initial size does not change your `--tail` limit. If only the end of the reply fits and there is no scrollback, it widens the same terminal once. If all of stderr is visible, StratoPass can reserve less space for that stream. `terminal_resized: true` records the attempt. The complete reply must match the visible bytes, the original session and job IDs, and both output digests. StratoPass never joins fragments from different screens.
+With earlier clients, recovery sends no input. It checks the idle conversation ID before and after reading the visible reply. If the idle prompt appears before the reply, StratoPass allows up to two seconds for the conversation to redraw within the same 30-second limit. It stops if the session changes or shows a partial result.
+
+With agy 1.6.7 or later, StratoPass starts with a smaller terminal for typical commands. For large pastes, it checks the character count shown by the client. If the command scrolls out of view before that check, StratoPass widens the same terminal and checks again without pasting twice. The initial size does not change your `--tail` limit. If only the end of the reply fits and there is no scrollback, it widens the same terminal once, and adds rows when the reply is too large for the widest terminal. If all of stderr is visible, StratoPass can reserve less space for that stream. `terminal_resized: true` records the attempt. The complete reply must match the visible bytes, the original session and job IDs, and both output digests. StratoPass never joins fragments from different screens.
 
 `stratopass status JOB_ID --json` includes `terminal_frame_recovered: true` for a result verified from the retained terminal, or `terminal_reopened: true` when the recovery terminal started. Before trying to reconnect, StratoPass records whether the local client exited (`terminal_loss: client_exit`) or the tmux server disappeared (`terminal_loss: server_missing`). If tmux reports a signal, `terminal_signal` records its number even when the recovery terminal fails to start.
 
@@ -382,9 +388,33 @@ Direct SSH scripts also need `/bin/sh` and `/bin/cat` on the host. An incomplete
 
 Both script options accept up to 1 MiB before transport-specific limits. Dock accepts scripts up to 96 KiB.
 
-The encoded command, including any input files, must be under 112 KiB for Dock and under 128 KiB for Gemini or Raft. If the command is too large, StratoPass tries stronger compression locally on the same input. If it still won’t fit, the job is `blocked` without sending the command. Check `command_bytes` in `stratopass status ID --json` for the final size and `reason_counts.command_too_large` in `stratopass health --json` for the count. Split the input or use an SSH workspace.
+The encoded command, including any input files, must be under 112 KiB for Dock, under 120 KiB for Raft and under 128 KiB for Gemini. On Windows clients the limit for Dock and Raft is 28 KiB. If the command is too large, StratoPass tries stronger compression locally on the same input. If it still won’t fit, the job is `blocked` without sending the command. Check `command_bytes` in `stratopass status ID --json` for the final size and `reason_counts.command_too_large` in `stratopass health --json` for the count. Split the input or use an SSH workspace.
 
 For all three providers, `--dry-run --json` reports the encoded size in `command_bytes` when the command fits. Oversized commands fail before the account wait begins. In a batch, StratoPass reports the first oversized row before starting any jobs. You can check the same limit offline with `batch FILE --check`.
+
+### Pass environment variables
+
+A new VM starts without your local environment variables. Use `--pass-env NAME` to copy one variable from your shell, or `--pass-env NAME=VALUE` to set a value for this job. Repeat the option for each variable. StratoPass copies only the variables you name and fails before dispatch if `NAME` is unset.
+
+```sh
+stratopass run --account NAME --pass-env RUST_LOG --pass-env APP_MODE=test -- cargo test
+```
+
+The option works with commands, scripts, `--file` inputs and batch rows. Start each name with an ASCII letter or underscore. Later characters can also be digits. Values must be valid UTF-8. Names and values together can use up to 16 KiB per job. Job metadata records only the count in `env_vars`.
+
+Values travel with the command. They can appear in process listings, provider history and, on `codex-agent` and `grok`, the model prompt. Keep secrets in the provider’s own secret settings.
+
+### Check for local edits the VM doesn’t have
+
+Add `--check-git` to `run` or `submit` when you test a checkout that already exists on the VM. StratoPass reads the commit and the number of uncommitted changes, including untracked files, in your current Git repository. On the VM it reads the commit in the job’s working directory before starting the program. Use `--cwd` to select the remote checkout.
+
+```sh
+stratopass run --account NAME --cwd /repo --check-git -- pytest
+```
+
+The program runs either way. StratoPass then prints a warning on stderr if the commits differ, if they match but you have uncommitted local changes, or if it can’t find a commit on the VM. The warning also appears with `--brief` and on `wait` and `result`. It stays out of the saved logs. `status JOB_ID --json` shows both commits, the change count and any warning under `git_check`.
+
+StratoPass sends nothing about your local repository to the VM. The check doesn’t compare uncommitted edits on the VM. It is unavailable in batches, with `--file` inputs, and on `local` and `claude`. Receipt providers and `--capture` need at least 128 bytes per stream, and the check uses 29 of them for stderr.
 
 ### Run a command with local files
 

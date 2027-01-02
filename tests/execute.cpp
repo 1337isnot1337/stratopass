@@ -1,5 +1,6 @@
 #include "sf.hpp"
 
+#include <array>
 #include <cerrno>
 #include <chrono>
 #include <csignal>
@@ -296,6 +297,22 @@ void stop(const fs::path& dir, bool cancel) {
     check(r.cancelled == cancel && r.timed_out != cancel && r.code == (cancel ? 130 : 124),
           "wrong cancellation or timeout result");
 }
+void cancel_during_launch(const fs::path& dir) {
+    SignalScope term(SIGTERM, SIG_DFL);
+    std::array<std::optional<sf::CancelOnSignal>, 10> active;
+    for (size_t i = 0; i < active.size(); ++i)
+        active[i].emplace(dir / ("cancel-" + std::to_string(i)));
+    check(std::raise(SIGTERM) == 0 && sf::interrupted(), "foreground interrupt");
+    for (size_t i = 0; i < active.size(); ++i)
+        check(fs::exists(dir / ("cancel-" + std::to_string(i))), "active job missed cancellation");
+
+    // A late worker still needs its marker while the handler owns every slot.
+    sf::CancelOnSignal late(dir / "late");
+    check(fs::exists(dir / "late"), "late job missed cancellation");
+    active[0].reset();
+    sf::CancelOnSignal next(dir / "next");
+    check(next.slot == -1 && fs::exists(dir / "next"), "interrupted worker reused a signal path");
+}
 } // namespace
 
 int main(int argc, char** argv) try {
@@ -351,6 +368,7 @@ int main(int argc, char** argv) try {
 #endif
     stop(dir.path, false);
     stop(dir.path, true);
+    cancel_during_launch(dir.path);
     return 0;
 } catch (const std::exception& e) {
     std::cerr << "execute test failed: " << e.what() << '\n';

@@ -1,6 +1,6 @@
 # StratoPass 0.3.38 agent setup
 
-Preserve files and settings. Never guess hosts, sign in automatically, copy credentials or accept trust prompts. Get explicit approval for charges or new Colab runtimes. Use `codex-agent`, `claude` or `grok` only for requested model calls. Claude requires Git, sign-in and cloud uploads. Grok requires curl and a user-supplied API key.
+Preserve files and settings. Never guess hosts, sign in automatically, copy credentials or accept trust prompts. Get explicit approval for charges or new Colab runtimes. Use `codex-agent`, `claude` or `grok` only for requested model calls. Claude requires Git, sign-in, cloud uploads and a one-time manual trust approval for its workspace directory. Grok requires curl and a user-supplied API key.
 
 ## Install if needed
 

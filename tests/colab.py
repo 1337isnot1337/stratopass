@@ -12,6 +12,9 @@ fake = r'''#!/usr/bin/env python3
 import json, os, subprocess, sys, time
 from pathlib import Path
 
+if sys.argv[1:] == ["stop", "-s", "run-abcdef"]:
+    (Path.home() / "stopped").touch()
+    sys.exit(0)
 assert sys.argv[1:4] == ["run", "--timeout", "0"]
 assert sys.stdin.buffer.read(1) == b""  # Only the private packet carries the program input.
 [packet] = map(Path, sys.argv[4:])
@@ -22,6 +25,7 @@ assert packet.parent.stat().st_mode & 0o077 == 0
 assert packet.stat().st_mode & 0o077 == 0
 
 mode = os.environ["CASE"]
+print("[colab] Creating session 'run-abcdef'...", file=sys.stderr)
 print(f"[colab] Session READY (run-abcdef). Executing {packet}...", file=sys.stderr)
 output = subprocess.check_output([sys.executable, "-I", packet], timeout=8)
 if mode == "corrupt":
@@ -119,6 +123,7 @@ if sys.stdin.buffer.read() != b"private-colab-input\r\n\0" + bytes(range(256)) *
             assert job["mode"] == "direct" and "usage" not in job
             assert (result.stdout, result.stderr) == (b"OUT\0", b"\xffERR")
             assert (job["stdout_dropped"], job["stderr_dropped"]) == (3, 5)
+        assert (root / "stopped").exists() == (mode == "interrupt"), mode
         assert not (job_dir / "receipt.json").exists()
         out, err = job_dir / "stdout", job_dir / "stderr"
         if state == "unknown":
@@ -127,6 +132,11 @@ if sys.stdin.buffer.read() != b"private-colab-input\r\n\0" + bytes(range(256)) *
             assert not any(p.read_bytes() for p in (out, err) if p.exists())
             return
         assert result.returncode == code, (mode, result)
+        assert (b"cleanup unconfirmed" in result.stderr) == (mode in ("teardown", "late_failure")), result
+        if mode == "teardown":
+            brief = subprocess.run([cli, "result", job["id"], "--brief"], cwd=root, env=env,
+                                   capture_output=True, check=True, timeout=5)
+            assert b"cleanup unconfirmed" in brief.stderr, brief
         timed_out = mode == "timeout"
         assert out.read_bytes() == (b"" if timed_out else b"OUT\0")
         assert err.read_bytes() == (b"" if timed_out else b"\xffERR")

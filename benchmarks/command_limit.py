@@ -99,7 +99,7 @@ def busy(binary, provider, workspace):
         assert plan.returncode == check.returncode
         if plan.returncode:
             assert plan.returncode == 125 and not plan.stdout and not check.stdout
-            limit = 112 if provider == "dock" else 128
+            limit = {"dock": 112, "raft": 120}.get(provider, 128)
             size = f"{limit} KiB".encode()
             assert size in plan.stderr and size in check.stderr
             assert job["command_bytes"] >= limit * 1024 and job["slot_wait_ms"] == 0
@@ -188,7 +188,10 @@ def main():
             report[provider] = dict(baseline=old, candidate=new, fitted_bytes=fit["command_bytes"])
             continue
         short = [sample(cli, provider, workspace, b"print(7)\n", b"7\n") for cli in (baseline, candidate)]
-        assert short[0] == short[1]
+        # Raft later gained a handler that stops the program on cancellation,
+        # and Gemini saves its receipt on the VM for recovery.
+        assert 0 <= short[1]["command_bytes"] - short[0]["command_bytes"] <= (
+            256 if provider == "raft" else terminal["GROWTH"])
         old = sample(baseline, provider, workspace, script, None)
         new = sample(candidate, provider, workspace, script, expected)
         old_stdin = sample(baseline, provider, workspace, reader, None, stdin=script)

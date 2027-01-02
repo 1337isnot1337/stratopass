@@ -1,4 +1,5 @@
 """Offline CLI coverage. Only the fake execution host has an rclone executable."""
+import fcntl
 import io
 import json
 import os
@@ -26,6 +27,8 @@ blob = Path.home() / remote.split(":")[0]
 with (Path.home() / "calls").open("a") as log:
     print("get" if download else "put", file=log)
 print("secret provider diagnostics", file=sys.stderr)
+if os.environ.get("FAIL") == "hang":
+    __import__("time").sleep(30)
 if os.environ.get("FAIL") == ("get" if download else "put"):
     sys.exit(7)
 if download and not blob.exists():
@@ -87,7 +90,7 @@ exec /bin/sh -c "$3"
                         "assert sys.argv[1:] == [\"a'b $HOME\", '']; " + program,
                         "a'b $HOME", "", fail=fail, stdin=b"input")
         assert result.returncode == status and b"secret" not in result.stderr, result
-        assert not list(work.glob("tmp*"))
+        assert not list(work.glob(".stratopass-cache-*"))
         return result
 
     create = ("p=Path('target/bin'); p.parent.mkdir(); p.write_bytes(b'build' * 32768); "
@@ -109,6 +112,21 @@ exec /bin/sh -c "$3"
         result = build(work, "print('warm')", remote=remote, fail="put")
         assert result.stdout == b"warm\n" and b"save failed" in result.stderr
         assert calls.read_text() == "put\n" and archive.read_bytes() == initial
+
+    # A killed transfer leaves scratch data that the next run removes.
+    work = root / "killed"
+    (work / "target").mkdir(parents=True)
+    (work / "target/f").write_text("x")
+    result = invoke("run", "-w", "vm", "--cwd", work, "--timeout", "3", "--cache", spec, "--", "true", fail="hang")
+    assert result.returncode == 124 and list(work.glob(".stratopass-cache-*")), result
+    live = work / ".stratopass-cache-live"
+    live.mkdir()
+    fd = os.open(live, os.O_RDONLY)
+    fcntl.flock(fd, fcntl.LOCK_EX)
+    assert invoke("run", "-w", "vm", "--cwd", work, "--cache", spec, "--", "true").returncode == 0
+    assert list(work.glob(".stratopass-cache-*")) == [live]
+    os.close(fd)
+    build(work, "pass")
 
     # Bad downloads never overwrite the last good remote, or partially restore.
     work = root / "bad"
@@ -137,3 +155,19 @@ exec /bin/sh -c "$3"
     result = build(work, "print('skip')")
     assert b"restore failed" in result.stderr and not calls.read_text()
     assert all(b"linux-v1" not in path.read_bytes() for path in (root / "state/jobs").glob("*/meta.json"))
+
+    # A build started by the MCP server must not inherit uv's private environment.
+    stub = root / "stub/mcp/server"
+    stub.mkdir(parents=True)
+    (stub / "fastmcp.py").write_text(
+        "class FastMCP:\n    def __init__(self, name): pass\n"
+        "    def tool(self):\n        return lambda f: setattr(self, 'f', f) or f\n"
+        "    def run(self, transport): print(self.f())\n")
+    executable(root / "fakecli", '#!/bin/sh\n[ -z "$VIRTUAL_ENV" ] && [ "$PATH" = /nonexistent ] || exit 1\n'
+                                 'echo \'{"id":"1","state":"done","exit":0}\'\n')
+    server = Path(__file__).resolve().parents[1] / "scripts/cache_mcp.py"
+    result = subprocess.run([sys.executable, "-S", server, "--cli", root / "fakecli", "--local", "--cwd", ".",
+                             "--cache", spec, "--", "true"], capture_output=True, timeout=10,
+                            env=dict(PYTHONPATH=str(root / "stub"), VIRTUAL_ENV=sys.base_prefix,
+                                     UV_RUN_RECURSION_DEPTH="1", PATH=sys.base_prefix + "/bin:/nonexistent"))
+    assert b"'done'" in result.stdout, result
