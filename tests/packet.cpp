@@ -302,7 +302,7 @@ sys.stderr.buffer.write(os.getcwdb())
     if (wire.find(echoed.id) != std::string::npos)
         throw std::runtime_error("Gemini command echo contains the full receipt ID");
     check(echoed, 0, exact, j.cwd);
-    echoed.provider = "raft";
+    echoed.provider = ""; // Raft adds a SIGTERM handler.
     if (wire.size() != sf::remote_command(echoed).size())
         throw std::runtime_error("splitting the Gemini receipt ID changed command length");
 

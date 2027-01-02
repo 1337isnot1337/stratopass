@@ -1,4 +1,6 @@
 """Embedded in StratoPass. Run on the execution host, under the job deadline."""
+from contextlib import contextmanager
+import fcntl
 import gzip
 import os
 from pathlib import Path
@@ -12,6 +14,7 @@ import tempfile
 
 MAX_FILES = 200_000
 MAX_BYTES = 4 * 1024**3
+SCRATCH = ".stratopass-cache-"
 
 
 def note(message):
@@ -94,21 +97,52 @@ def unpack(archive, stage):
                 raise ValueError("invalid archive")
 
 
+def lock(path):
+    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        os.close(fd)
+        raise
+    return fd
+
+
+@contextmanager
+def scratch_dir():
+    with tempfile.TemporaryDirectory(dir=".", prefix=SCRATCH) as scratch:
+        fd = lock(scratch)
+        try:
+            yield Path(scratch)
+        finally:
+            os.close(fd)
+
+
+def sweep():
+    # A deadline or cancellation kills the helper before it can clean up.
+    for path in Path(".").glob(SCRATCH + "*"):
+        try:
+            fd = lock(path)
+        except OSError:
+            continue
+        shutil.rmtree(path, ignore_errors=True)
+        os.close(fd)
+
+
 def restore(directory, remote):
     if directory.is_symlink() or (directory.exists() and not directory.is_dir()):
         raise ValueError("unsafe directory")
     if directory.exists() and any(directory.iterdir()):
         note("using existing directory")
         return
-    with tempfile.TemporaryDirectory(dir=".") as scratch:
-        archive = Path(scratch) / "cache.tar.gz"
+    with scratch_dir() as scratch:
+        archive = scratch / "cache.tar.gz"
         status = copy(remote, archive)
         if status in (3, 4):  # rclone directory/file not found
             note("miss")
             return
         if status or not archive.is_file():
             raise OSError("download failed")
-        stage = Path(scratch) / "stage"
+        stage = scratch / "stage"
         stage.mkdir(mode=0o700)
         unpack(archive, stage)
         stage.rename(directory)  # Atomic, fails if another build populated it.
@@ -119,8 +153,8 @@ def save(directory, remote):
     if directory.is_symlink() or not directory.is_dir() or not any(directory.iterdir()):
         note("no cache to save")
         return
-    with tempfile.TemporaryDirectory(dir=".") as scratch:
-        archive = Path(scratch) / "cache.tar.gz"
+    with scratch_dir() as scratch:
+        archive = scratch / "cache.tar.gz"
         pack(directory, archive)
         if copy(archive, remote):
             raise OSError("upload failed")
@@ -131,6 +165,7 @@ def main():
     name, key, folder = sys.argv[1].split(":")
     directory = Path(folder)
     remote = f"{name}:StratoPass/cache-v1/{key}.tar.gz"
+    sweep()
     try:
         restore(directory, remote)
     except Exception:

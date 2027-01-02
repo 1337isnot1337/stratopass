@@ -18,6 +18,8 @@ using Args = std::vector<std::string>;
 enum class LockMode { exclusive, inventory };
 using Save = std::function<void(const json &)>;
 using Script = std::shared_ptr<const std::string>;
+// CloudSSH stops each raft exec after 600 seconds by default.
+inline constexpr int raft_timeout = 540;
 struct Job {
     std::string id, provider, workspace, bin, script, env, cwd, profile, account, account_revision, launcher_dir;
     bool capture = false;
@@ -31,6 +33,9 @@ struct Job {
     Script stdin_body;
     size_t files = 0; // Number of explicit --file frames in stdin_body.
     std::string prepared_command; // Encoded before waiting for a provider slot.
+    std::map<std::string, std::string> vars; // Environment variables for the program.
+    std::string git_commit; // Abbreviated local HEAD when --check-git is set.
+    size_t git_changes = 0;
 };
 struct Outcome {
     std::string state;
@@ -40,6 +45,7 @@ struct Outcome {
     struct Receipt {
         std::uint64_t out_dropped, err_dropped;
         std::string logs_sha256;
+        std::string git_commit = {}; // Remote HEAD reported for --check-git.
     };
     std::optional<Receipt> receipt = std::nullopt;
 };
@@ -70,6 +76,10 @@ struct Proc {
     std::function<void(std::string_view)> stdout_sink, stderr_sink;
     // Override limit per stream. Zero drains without capturing. Spool files remain complete.
     std::optional<size_t> stdout_limit, stderr_limit;
+    // Unix: stage stdin in an unlinked file here so programs can reopen /dev/stdin.
+    fs::path stdin_dir;
+    // Unix: seconds a cancelled or timed-out child gets after SIGTERM to clean up.
+    int grace = 0;
 };
 #ifdef _WIN32
 // Allow padding outside quotes, preserving spaces in names and unquoted relative paths.
@@ -80,11 +90,28 @@ template <class Text> void unquote_windows_path_entry(Text &dir) {
     if (end - first >= 2 && dir[first] == '"' && dir[end - 1] == '"')
         dir = dir.substr(first + 1, end - first - 2);
 }
+// A version suffix such as pip3.12 is part of the name.
+inline void add_exe_extension(fs::path &path) {
+    const auto ext = path.extension().native();
+    if (ext.empty() || (ext.size() > 1 && ext[1] >= L'0' && ext[1] <= L'9')) path += L".exe";
+}
 #endif
 // Synchronous. The caller owns stdin bytes until the child and all I/O workers finish.
 // Capture a bounded prefix per stream and optionally spool the full streams to files.
 Capture execute(const Proc &p, std::string_view stdin_bytes);
 inline Capture execute(const Proc &p) { return execute(p, p.input); }
+#ifndef _WIN32
+// Children run in their own process groups. While one of these is alive, the
+// first SIGINT, SIGTERM or SIGHUP creates its cancel file instead of orphaning them.
+struct CancelOnSignal {
+    explicit CancelOnSignal(const fs::path &cancel_file);
+    ~CancelOnSignal();
+    CancelOnSignal(const CancelOnSignal &) = delete;
+    CancelOnSignal &operator=(const CancelOnSignal &) = delete;
+    int slot = -1;
+};
+bool interrupted();
+#endif
 // The limit applies only to bytes from the file. A prefix can reserve room for a wire header.
 std::string read_file(const fs::path &p, size_t limit, std::string prefix = {});
 std::string read_relative_file(const fs::path &p, size_t limit);
@@ -95,6 +122,13 @@ struct FileInput {
 FileInput file_input(const Args &paths, const Script &selection, size_t limit, bool validate_only,
                      const std::function<Script(const std::string &)> &load);
 void file_command(Job &job);
+void add_variable(Job &job, const std::string &spec);
+void read_local_git(Job &job);
+// Remove the remote HEAD trailer from stderr. Empty when the VM reported none.
+std::string take_git_commit(std::string &err);
+std::string take_git_commit(const fs::path &err_file);
+inline constexpr size_t git_trailer_size = 29;
+std::string git_warning(const Job &job, const std::string &remote);
 void atomic_write(const fs::path &p, const std::string &data);
 std::string shell_quote(const std::string &s); // single shell argument
 std::string shell_join(const Args &args);
@@ -109,14 +143,24 @@ inline constexpr char terminal_size_error[] =
     "Encoded command must be under 128 KiB. Split the input or use SSH.";
 inline constexpr char dock_size_error[] =
     "Encoded Dock command too large (112 KiB limit). Stage files separately";
+inline constexpr char raft_size_error[] =
+    "Encoded Raft command must be under 120 KiB. Split the input or use SSH.";
+// CreateProcessW accepts under 32767 characters, including escaping and other arguments.
+inline constexpr char windows_size_error[] =
+    "Encoded command must be under 28 KiB on Windows. Split the input or use SSH.";
 struct CommandLimit {
     size_t bytes;
     const char *message;
 };
 inline constexpr CommandLimit command_limit(std::string_view provider) {
+#ifdef _WIN32
+    if (provider == "dock" || provider == "raft") return {28 * 1024, windows_size_error};
+#endif
     // Dock adds its supervisor and workspace checks to the same SSH argument.
     if (provider == "dock") return {112 * 1024, dock_size_error};
-    if (provider == "gemini" || provider == "raft") return {128 * 1024, terminal_size_error};
+    // Raft wraps the command and its location options in one environment variable.
+    if (provider == "raft") return {120 * 1024, raft_size_error};
+    if (provider == "gemini") return {128 * 1024, terminal_size_error};
     return {0, nullptr};
 }
 // Serial planning retains the last input of each type. Execution workers

@@ -184,17 +184,42 @@ del body
     if (grok) {
         // Agents may repeat a command that moved to the background. A repeat
         // waits for the first run's receipt and never starts the program again.
-        source += "g=__import__('tempfile').gettempdir()+'/stratopass-'+" + json(j.id).dump() + R"py(
-try: os.mkdir(g,0o700)
-except FileExistsError:
+        // The first run holds a lock, so a repeat stops waiting if that run died.
+        source += "import fcntl,tempfile,time\nT=tempfile.gettempdir()\ng=T+'/stratopass-'+" + json(j.id).dump() + R"py(
+n=tempfile.mkdtemp(dir=T)
+L=os.open(n,os.O_RDONLY)
+fcntl.flock(L,fcntl.LOCK_EX)
+os.mkdir(n+'/l')
+try: os.rename(n,g)
+except OSError:
+ os.rmdir(n+'/l')
+ os.rmdir(n)
+ L=os.open(g,os.O_RDONLY)
  while not os.path.exists(g+'/r'):
-  if now()>end: raise SystemExit(125)
-  __import__('time').sleep(1)
+  try: fcntl.flock(L,fcntl.LOCK_EX|fcntl.LOCK_NB)
+  except OSError:
+   if now()>end: raise SystemExit(125)
+   time.sleep(1)
+  else:
+   if not os.path.exists(g+'/r'): raise SystemExit(125)
  print(open(g+'/r').read())
  raise SystemExit
 )py";
     }
     const auto cwd = j.cwd.empty() ? std::string{} : ",cwd=b.b64decode('" + b64_encode(j.cwd) + "')";
+    if (!j.git_commit.empty())
+        source += "try: h=sp.run(['git','rev-parse','--verify','-q','HEAD'],stdin=sp.DEVNULL,stdout=-1,"
+                  "stderr=sp.DEVNULL,timeout=10" + cwd + ").stdout[:12]\nexcept Exception: h=b''\n";
+    if (!j.vars.empty()) {
+        if (readable) {
+            source += "os.environb.update((k.encode(),v.encode()) for k,v in " + json(j.vars).dump() + ".items())\n";
+        } else {
+            source += "os.environb.update({";
+            for (const auto& [name, value] : j.vars)
+                source += "b'" + name + "':" + decoded_bytes(value, level) + ",";
+            source += "})\n";
+        }
+    }
     // Don't reap the leader while a descendant can still hold either pipe.
     // The process group stays addressable if we hit the deadline first.
     const auto tail = std::to_string(j.tail);
@@ -218,6 +243,21 @@ except FileExistsError:
         source += "buf=[bytearray(),bytearray()]\ndef keep(i,x):\n s[i]+=len(x)\n"
                   " buf[i]+=x\n del buf[i][:-" + tail + "]\n";
     }
+    // Dock and CloudSSH cancel by signalling only the wrapper's process group.
+    const bool supervised = j.provider == "dock" || j.provider == "raft";
+    if (supervised)
+        source += R"py(import signal
+p=z=None
+def stop(*_):
+ global z
+ z=1
+ if p:
+  if p.returncode is None:
+   try: os.killpg(p.pid,9)
+   except OSError: pass
+  os._exit(143)
+signal.signal(15,stop)
+)py";
     source += "try: p=sp.Popen(";
     source += args;
     source += ",stdin=";
@@ -226,9 +266,11 @@ except FileExistsError:
 except OSError as e:
 )py";
     source += j.tail ? " keep(1,(e.strerror+'\\n').encode())\n" : " s[1]=len((e.strerror+'\\n').encode())\n";
-    source += R"py( rc=127 if e.errno==2 else 126
-else:
- q={p.stdout:0,p.stderr:1}
+    source += " rc=127 if e.errno==2 else 126\n";
+    if (supervised) source += " if z: os._exit(143)\n";
+    source += "else:\n";
+    if (supervised) source += " if z: stop()\n";
+    source += R"py( q={p.stdout:0,p.stderr:1}
  try:
 )py";
     source += multiplex ? "  w=[p.stdin]\n  while q or (w and p.poll() is None):\n" : "  while q:\n";
@@ -256,10 +298,14 @@ else:
  finally:
   if p.returncode is None:
    try: os.killpg(p.pid,9)
-   except ProcessLookupError: p.kill()
-   p.wait()
 )py";
+    // macOS SSH hosts report EPERM when only the exited leader remains in the group.
+    source += j.capture ? "   except OSError: p.kill()\n" : "   except ProcessLookupError: p.kill()\n";
+    source += "   p.wait()\n";
     if (small_stdin) source += "finally: os.close(rd)\n";
+    // The importer strips this trailer. The CLI requires room for it in the tail.
+    if (!j.git_commit.empty())
+        source += "keep(1,b'[stratopass-git:'+(h if len(h)==12 else b'-'*12)+b']')\n";
     source += "r=dict(job=" + json(j.id).dump() + ",exit=rc if rc>=0 else 128-rc";
     source += counts_only ? ",o='',od=s[0],e='',ed=s[1])\n" : ")\n";
     // Compact receipts bind both streams, counts, job and exit together.
@@ -293,8 +339,10 @@ r['h']=B()py" + digest + ")\n";
     }
     if (grok) {
         source += R"py(r=json.dumps(r,separators=(',',':'))
-with open(g+'/t','w') as f: f.write(r)
-os.rename(g+'/t',g+'/r')
+try:
+ with open(g+'/t','w') as f: f.write(r)
+ os.rename(g+'/t',g+'/r')
+except OSError: pass
 print(r)
 )py";
         return source;

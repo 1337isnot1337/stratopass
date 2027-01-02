@@ -75,24 +75,24 @@ if resize:
     # conversation at full width is the only way to see the whole packet.
     packet = receipt.read_text().strip()
     initial, rows = os.get_terminal_size(0)
-    assert initial <= 512 and len(packet) > initial * rows
+    assert (initial == 4096 if resize == "tall" else initial <= 512) and len(packet) > initial * rows
     end = packet[-min(18000, initial * (rows - 3)):]
     if resize == "conflict":
         end = end[:500] + ("B" if end[500] == "A" else "A") + end[501:]
     draw(end + "\r\nremote workspace")
     deadline = time.monotonic() + 6
-    while os.get_terminal_size(0).columns == initial:
+    while tuple(os.get_terminal_size(0)) == (initial, rows):
         if select.select([0], [], [], 0.02)[0]:
             (root / "unexpected_key").touch()
             sys.exit(1)
         assert time.monotonic() < deadline
-    width = os.get_terminal_size(0).columns
-    assert width * 78 > len(packet)
+    width, height = os.get_terminal_size(0)
+    assert width * (height - 2) > len(packet)
     (root / "resized").write_text(str(width))
     if resize == "switched":
         conversation = conversation[:-1] + "9"
     draw(packet + "\r\nremote workspace")
-    if select.select([0], [], [], 5)[0] and os.read(0, 1):
+    if select.select([0], [], [], 15 if resize == "tall" else 5)[0] and os.read(0, 1):
         (root / "unexpected_key").touch()
 elif retained:
     # The provider exits before the next poll and never saves this reply
@@ -124,7 +124,7 @@ def check(root, retained, resize=None, *, tail=4500):
     assert (root / "runs").read_bytes() == b"x" and not (root / "unexpected_key").exists()
     if resize:
         assert job["terminal_cpu_limit_s"] == budget
-        assert int((root / "columns").read_text()) == 160
+        assert int((root / "columns").read_text()) == (4096 if resize == "tall" else 160)
         assert (root / "resized").exists() and job.get("terminal_resized") is True, job
         assert (root / "clients").read_text().splitlines() == [conversation]
         width = int((root / "resized").read_text())
@@ -140,7 +140,7 @@ def check(root, retained, resize=None, *, tail=4500):
     assert (result.returncode, result.stdout, result.stderr) == expected, (
         result.returncode, len(result.stdout), len(result.stderr), job.get("message"))
     assert (job["stdout_dropped"], job["stderr_dropped"]) == (300, max(0, len(err) - tail))
-    assert int((root / "columns").read_text()) <= 512, "oversized initial terminal"
+    assert resize == "tall" or int((root / "columns").read_text()) <= 512, "oversized initial terminal"
     assert (root / "clients").read_text().splitlines() == [conversation] * (1 if retained else 2)
     if retained and not resize and tail == 44500:
         assert not job.get("terminal_resized")
@@ -173,3 +173,7 @@ for mode in ("complete", "stdout-only", "switched", "conflict"):
 for limit in (4096, 4500):
     with tempfile.TemporaryDirectory() as tmp:
         check(Path(tmp), True, "complete", tail=limit)
+
+# A reply larger than the widest pane needs more rows.
+with tempfile.TemporaryDirectory() as tmp:
+    check(Path(tmp), True, "tall", tail=140000)

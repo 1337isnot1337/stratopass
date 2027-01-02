@@ -135,8 +135,8 @@ Outcome run_codex(const Job& j, const Save& save) {
         p.cancel_file = j.dir / "cancel";
         if (fs::exists(p.cancel_file))
             return {"cancelled", {}, "Cancelled before Codex submission"};
-        constexpr auto id_chars = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-";
-        if (j.env.size() > 255 || j.env.find_first_of("._-") == 0 ||
+        constexpr auto id_chars = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-~";
+        if (j.env.size() > 255 || j.env.find_first_of("._-~") == 0 ||
             j.env.find_first_not_of(id_chars) != std::string::npos)
             return {"blocked", {}, "Invalid Codex Cloud environment ID"};
         if (j.bin.empty() || j.bin.find('\0') != std::string::npos)
@@ -144,7 +144,7 @@ Outcome run_codex(const Job& j, const Save& save) {
         std::string program = j.bin;
 #ifdef _WIN32
         fs::path bin(std::u8string(j.bin.begin(), j.bin.end()));
-        if (!bin.has_extension()) bin += L".exe";
+        add_exe_extension(bin);
         const auto ext = bin.extension().native();
         if (::CompareStringOrdinal(ext.c_str(), -1, L".exe", -1, TRUE) != CSTR_EQUAL &&
             ::CompareStringOrdinal(ext.c_str(), -1, L".com", -1, TRUE) != CSTR_EQUAL)

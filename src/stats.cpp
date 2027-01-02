@@ -28,8 +28,9 @@ Reading elapsed(Reading start, Reading end) {
 
 std::pair<Reading, Reading> job_times(const json& job) {
     const auto start = number(field(job, "started_ms"));
-    return {elapsed(number(field(job, "created_ms")), start),
-            elapsed(start, number(field(job, "finished_ms")))};
+    // A manual collection finishes whenever the user imports the receipt.
+    const auto end = field(job, "manual") == true ? Reading{} : number(field(job, "finished_ms"));
+    return {elapsed(number(field(job, "created_ms")), start), elapsed(start, end)};
 }
 
 struct Summary {

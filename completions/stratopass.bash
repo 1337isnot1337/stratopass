@@ -51,7 +51,7 @@ _stratopass() {
     else
         case $cmd in
             run|submit|accounts)
-                local start=2 have_bin=0 have_env=0 have_input=0 have_files=0 have_list=0 cached=0 piped=0 wait_slot=0 limit='' run_format=''
+                local start=2 have_bin=0 have_env=0 have_launcher=0 have_input=0 have_files=0 have_list=0 cached=0 piped=0 wait_slot=0 check_git=0 limit='' run_format=''
                 if [[ $cmd == accounts ]]; then
                     # Only "accounts add NAME" takes options after the name.
                     [[ ${COMP_WORDS[2]} == add && COMP_CWORD -ge 4 ]] || return 0
@@ -61,6 +61,7 @@ _stratopass() {
                     if [[ -n $pending ]]; then
                         case $pending in
                             --provider) provider=${COMP_WORDS[i]} ;;
+                            --launcher-dir) have_launcher=1 ;;
                             --profile|--account) provider=$pending ;;
                             --bin) have_bin=1 ;;
                             --env) have_env=1 ;;
@@ -75,6 +76,13 @@ _stratopass() {
                             --files0-from) have_files=1; have_list=1 ;;
                             --wait-slot) wait_slot=1 ;;
                         esac
+                        # Bash splits values such as URLs and NAME=VALUE at : and =.
+                        while (( i + 1 <= COMP_CWORD )) && [[ ${COMP_WORDS[i+1]} == [:=]* && -z ${COMP_WORDS[i+1]//[:=]/} ]]; do
+                            ((i++))
+                            if (( i + 1 <= COMP_CWORD )) && [[ -n ${COMP_WORDS[i+1]} ]]; then ((i++)); fi
+                            (( i < COMP_CWORD )) || break
+                        done
+                        (( i < COMP_CWORD )) || break
                         pending=''
                     elif [[ ${COMP_WORDS[i]} == -- ]]; then
                         [[ $cmd != accounts ]] || return 0
@@ -84,6 +92,8 @@ _stratopass() {
                             compopt -o default
                         fi
                         return 0
+                    elif [[ ${COMP_WORDS[i]} == --check-git ]]; then
+                        check_git=1
                     elif [[ ${COMP_WORDS[i]} =~ ^--(json|dry-run|brief|require-complete)$ ]]; then
                         run_format=${COMP_WORDS[i]}
                     else
@@ -108,7 +118,11 @@ _stratopass() {
                         fi
                         ;;
                     -w|--workspace|--profile|--account|--env|--timeout|--wait-slot|--tail|--capture|--cache) return 0 ;;
-                    --cwd) compopt -o dirnames; return 0 ;;
+                    --cwd|--launcher-dir) compopt -o dirnames; return 0 ;;
+                    --pass-env)
+                        mapfile -t COMPREPLY < <(compgen -A export -- "$cur")
+                        return 0
+                        ;;
                     --bin) compopt -o default; return 0 ;;
                     --file)
                         _stratopass_input "$cur" 1
@@ -123,8 +137,10 @@ _stratopass() {
                             words=''
                             [[ -n $provider ]] || words+=' --provider'
                             (( have_bin )) || words+=' --bin'
+                            [[ $provider == codex-agent || $provider == grok ]] && (( !have_env )) && words+=' --env'
+                            [[ $provider == gemini ]] && (( !have_launcher )) && words+=' --launcher-dir'
                         else
-                            words='--timeout --cwd --'
+                            words='--timeout --cwd --pass-env --'
                             [[ $run_format == --brief || $run_format == --require-complete ]] || words+=' --json --dry-run'
                             [[ $cmd == run && -z $run_format ]] && words+=' --brief --require-complete'
                             if (( !script && !have_files && !cached && !have_env )); then
@@ -132,8 +148,9 @@ _stratopass() {
                                     codex|ssh|local|--account|--profile) words+=' --cache' ;;
                                 esac
                             fi
-                            (( cached || script || have_input )) || words+=' --file'
-                            (( cached || script || have_input || have_list )) || words+=' --files0-from'
+                            (( check_git || have_files )) || [[ $provider == local || $provider == claude ]] || words+=' --check-git'
+                            (( cached || script || have_input || check_git )) || words+=' --file'
+                            (( cached || script || have_input || have_list || check_git )) || words+=' --files0-from'
                             (( cached || script || have_files )) || words+=' --script --python'
                             (( have_input || have_files )) || words+=' --stdin'
                             if (( !workspace && !wait_slot )) && [[ -z $provider || $provider == --account ]]; then

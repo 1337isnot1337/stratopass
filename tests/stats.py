@@ -232,3 +232,8 @@ with tempfile.TemporaryDirectory() as tmp:
     slow = json.loads(cli(*timing, "--account", "slow", "--json"))["overall"]
     assert slow["start_delay_ms"] == dict(known=1, p50=maximum, p95=maximum)
     assert slow["wall_ms"] == slow["slot_wait_ms"] == nulls
+
+    row.update(created_ms=0, started_ms=10, finished_ms=86400000, manual=True)
+    (folder / "meta.json").write_text(json.dumps(row))
+    slow = json.loads(cli(*timing, "--account", "slow", "--json"))["overall"]
+    assert slow["start_delay_ms"]["known"] == 1 and slow["wall_ms"] == nulls

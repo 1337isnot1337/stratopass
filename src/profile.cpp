@@ -147,6 +147,7 @@ Job profile_job(const std::string& name, const json& fields) {
     if (!providers.contains(job.provider))
         throw std::invalid_argument("profile requires a supported remote provider");
     if ((job.provider=="codex-agent" || job.provider=="claude" || job.provider=="grok") && !fields.contains("tail")) job.tail=512;
+    if (job.provider=="raft" && !fields.contains("timeout")) job.timeout=raft_timeout;
     return job;
 }
 } // namespace
@@ -223,9 +224,9 @@ void check_environment(const Job &job) {
         if (!valid) throw std::invalid_argument("expected a saved environment name or https repository URL for grok --env");
         return;
     }
-    constexpr auto allowed = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_.-";
+    constexpr auto allowed = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_.-~";
     if (job.provider!="codex-agent" || job.env.empty() || job.env.size()>255 ||
-        job.env.find_first_of("_.-")==0 || job.env.find_first_not_of(allowed)!=std::string::npos)
+        job.env.find_first_of("_.-~")==0 || job.env.find_first_not_of(allowed)!=std::string::npos)
         throw std::invalid_argument("expected a valid --env ID for codex-agent");
 }
 

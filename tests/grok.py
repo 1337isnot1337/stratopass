@@ -27,13 +27,14 @@ shim = f'''#!/bin/sh
 [ "$1" = -q ] && [ -z "${{CURSOR_API_KEY+x}}" ] || exit 2
 case "$*" in *{KEY}*) exit 2;; esac
 [ "$MODE" = offline ] && exit 7
+[ "$MODE" = tls ] && exit 60
 count=$#
 while [ $count -gt 1 ]; do
     arg=$1; shift; count=$((count - 1))
     [ "$arg" = =https ] && arg==http
     set -- "$@" "$arg"
 done
-case "$1" in https://api.cursor.com/v1/agents*) ;; *) exit 2;; esac
+case "$1" in https://api.cursor.com/v1/agents*|https://api.cursor.com/v1/models) ;; *) exit 2;; esac
 exec "{curl}" "$@" "$API${{1#https://api.cursor.com}}"
 '''
 
@@ -63,6 +64,10 @@ class Api:
     def handle(self, method, path, body):
         mode = self.mode
         self.calls.append(f"{method} {path}")
+        if (method, path) == ("GET", "/v1/models"):
+            fast, slow = [dict(id="fast", value="true")], [dict(id="fast", value="false")]
+            return 200, dict(items=[dict(id="grok-4.7", aliases=["grok-latest"], variants=[
+                dict(params=fast, isDefault=True), dict(params=slow)])])
         if (method, path) == ("POST", "/v1/agents"):
             assert self.request is None, "resubmitted"
             self.request = json.loads(body)
@@ -82,6 +87,13 @@ class Api:
             self.receipt = execute()
             if mode == "repeat":
                 assert execute() == self.receipt
+            if mode == "unsaved":
+                [guard] = self.root.glob("stratopass-*")
+                assert not (guard / "r").exists()
+                again = subprocess.run([sys.executable, "-I", "-"], input=packet, text=True,
+                                       capture_output=True, timeout=5,
+                                       env=dict(os.environ, TMPDIR=str(self.root)))
+                assert again.returncode == 125 and not again.stdout, again
             if mode == "flaky":
                 return 502, "private-detail"
             return 201, dict(agent=self.agent(), run=self.run("CREATING"))
@@ -91,10 +103,14 @@ class Api:
         assert path.startswith(base), path
         tail = path[len(base):]
         if (method, tail) == ("GET", ""):
+            if self.calls.count(f"GET {path}") == 1:
+                return 503, "private-detail"
             return 200, self.agent()
         if (method, tail) == ("POST", "/archive"):
             return 200, dict(id=self.request["agentId"])
         if (method, tail) == ("POST", f"/runs/{RUN}/cancel"):
+            if self.calls.count(f"POST {path}") == 1:
+                return 503, "private-detail"
             self.cancelled = True
             return 200, dict(id=RUN)
         if tail == f"/usage?runId={RUN}":
@@ -202,7 +218,7 @@ def check(mode, state, code=None, *options, command=("/bin/echo", "ok"), out=b"o
         assert (job["state"], job["exit"]) == (state, code), (mode, job, result)
         assert b"private-" not in result.stdout + result.stderr
         calls = case.api.calls
-        assert calls.count("POST /v1/agents") == (mode != "offline"), calls
+        assert calls.count("POST /v1/agents") == (mode not in ("offline", "tls")), calls
         if state == "blocked":
             assert result.returncode == 125 and "remote_id" not in job and len(calls) <= 1, job
             return job
@@ -243,13 +259,25 @@ with tempfile.TemporaryDirectory() as tmp:
     del case.env["CURSOR_API_KEY"]
     assert not case.api.calls
     key.chmod(0o600)
-    case.env["STRATO_GROK_MODEL"] = "grok-4.7"
+    for bad in ("grok-4.7,", "grok-4.7,fast", "grok-4.7,,fast=true", "grok-4.7,fast="):
+        case.env["STRATO_GROK_MODEL"] = bad
+        assert "Invalid STRATO_GROK_MODEL" in json.loads(case.cli("--json", "--", "true").stdout)["message"], bad
+    assert not case.api.calls
+    case.env["STRATO_GROK_MODEL"] = "grok-latest"
     result = case.cli("--env", "Release workspace", "--", "/bin/echo", "ok")
     assert result.stdout == b"ok\n", result
-    assert case.api.request["model"] == dict(id="grok-4.7")
+    assert case.api.request["model"] == dict(id="grok-latest", params=[dict(id="fast", value="false")])
     assert case.api.request["env"] == dict(type="cloud", name="Release workspace")
 
-for mode, expected in (("offline", "Could not reach"), ("reject-401-unauthorized", "API key"),
+with tempfile.TemporaryDirectory() as tmp:
+    case = Case(tmp)
+    case.env["STRATO_GROK_MODEL"] = "grok-4.7,fast=true,effort=low"
+    assert case.cli("--", "/bin/echo", "ok").stdout == b"ok\n"
+    assert case.api.request["model"] == dict(id="grok-4.7", params=[dict(id="fast", value="true"),
+                                                                    dict(id="effort", value="low")])
+    assert "GET /v1/models" not in case.api.calls
+
+for mode, expected in (("offline", "Could not reach"), ("tls", "Could not reach"), ("reject-401-unauthorized", "API key"),
                        ("reject-403-plan_required", "plan"), ("reject-400-repository_required", "--env"),
                        ("reject-400-validation_error", "HTTP 400")):
     assert expected in check(mode, "blocked")["message"], mode
@@ -265,6 +293,8 @@ assert "usage" not in job
 check("repeat", "failed", 7, "--script", "-", command=("a b",), out=b"a b", err=b"e",
       data=b'# private-script\n[ -e "$TMPDIR/ran" ] && exit 1\n: > "$TMPDIR/ran"\n'
            b'printf "%s" "$1"; printf e >&2; exit 7\n')
+block = "import glob,os;os.mkdir(glob.glob(os.environ['TMPDIR']+'/stratopass-*')[0]+'/t');print('ok')"
+check("unsaved", "done", 0, command=(sys.executable, "-c", block))
 for mode in ("garbled", "error", "flaky"):
     check(mode, "done", 0)
 for mode in ("no-receipt", "conflict", "wrong-run", "lost"):

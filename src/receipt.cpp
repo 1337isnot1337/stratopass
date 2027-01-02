@@ -339,17 +339,19 @@ std::optional<Outcome> try_import_receipt(const Job& j, std::string_view respons
     if (!j.capture && j.provider != "gemini" && (r.contains("stdout_zlib") || r.contains("stderr_zlib")))
         throw std::runtime_error("Unexpected compressed receipt");
     const auto out = decode_tail(r, compact ? "o" : "stdout", limit, compact);
-    const auto err = decode_tail(r, compact ? "e" : "stderr", limit, compact);
+    auto err = decode_tail(r, compact ? "e" : "stderr", limit, compact);
     const int code = r.at("exit").get<int>();
     const auto out_dropped = r.at(compact ? "od" : "stdout_dropped").get<std::uint64_t>();
     const auto err_dropped = r.at(compact ? "ed" : "stderr_dropped").get<std::uint64_t>();
     if ((out_dropped > 0 && out.size() != limit) || (err_dropped > 0 && err.size() != limit))
         throw std::runtime_error("Receipt reports dropped bytes without a full tail");
     Outcome::Receipt receipt{out_dropped, err_dropped, {}};
+    if (!j.git_commit.empty()) receipt.git_commit = take_git_commit(err);
     if (!out_dropped && !err_dropped) {
         // Full receipts already verified the hashes of the decoded bytes.
         const auto out_hash = compact ? sha256(out) : r.at("stdout_sha256").get<std::string>();
-        const auto err_hash = compact ? sha256(err) : r.at("stderr_sha256").get<std::string>();
+        const auto err_hash = compact || !j.git_commit.empty() ? sha256(err)
+                                                               : r.at("stderr_sha256").get<std::string>();
         receipt.logs_sha256 = logs_digest(j.id, code, out_hash, err_hash);
     }
     try {

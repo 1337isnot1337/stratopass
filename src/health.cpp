@@ -27,13 +27,16 @@ std::string provider_name(const json &value) {
 const char *cli_reason(const std::string &provider, std::string_view state, const json &message) {
     const auto *text = message.get_ptr<const std::string *>();
     if (!text) return nullptr;
+    if (state == "blocked" && (provider == "dock" || provider == "raft") && *text == windows_size_error)
+        return "command_too_large";
     if (state == "blocked" && provider == "dock" && *text == dock_size_error)
         return "command_too_large";
     if (state == "blocked" && (provider == "gemini" || provider == "raft")) {
         // Include the provider-specific messages stored by earlier releases.
         if (*text == terminal_size_error ||
             (provider == "gemini" && *text == "Gemini command too large. Use a smaller script") ||
-            (provider == "raft" && *text == "Encoded Raft command must be under 128 KiB"))
+            (provider == "raft" && (*text == raft_size_error ||
+                                    *text == "Encoded Raft command must be under 128 KiB")))
             return "command_too_large";
     }
     if (provider == "gemini" && state == "unknown") {
@@ -205,7 +208,7 @@ int health(ScanMatchingJobs scan, const Args &args) {
     std::map<std::string, size_t> client_signals;
     std::map<std::string, size_t> cli_counts;
     bool limited = false, possible_launch_error = false;
-    bool dock_oversized = false, terminal_oversized = false;
+    bool dock_oversized = false, terminal_oversized = false, windows_oversized = false, raft_oversized = false;
     scan(options, [&](const json &job) {
         const auto time = job.at("created_ms").get<std::uint64_t>();
         // Only validated states may contribute a diagnostic or suggest collection.
@@ -292,7 +295,9 @@ int health(ScanMatchingJobs scan, const Args &args) {
             reason = cause;
             ++cli_counts[cause];
             if (std::string_view(cause) == "command_too_large") {
-                if (provider == "dock") dock_oversized = true;
+                if (message == windows_size_error) windows_oversized = true;
+                else if (message == raft_size_error) raft_oversized = true;
+                else if (provider == "dock") dock_oversized = true;
                 else terminal_oversized = true;
             }
         } else if (state == "unknown") {
@@ -359,9 +364,17 @@ int health(ScanMatchingJobs scan, const Args &args) {
         }
         hint += " only, use stratopass collect ID FILE.";
     }
+    if (windows_oversized) {
+        if (!hint.empty()) hint += ' ';
+        hint += windows_size_error;
+    }
     if (dock_oversized) {
         if (!hint.empty()) hint += ' ';
         hint += dock_size_error;
+    }
+    if (raft_oversized) {
+        if (!hint.empty()) hint += ' ';
+        hint += raft_size_error;
     }
     if (terminal_oversized) {
         if (!hint.empty()) hint += ' ';

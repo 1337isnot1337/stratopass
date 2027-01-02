@@ -210,6 +210,11 @@ time.sleep(30)
     env["PATH"] += f';  "{folder}"  '
     assert dock_installed()
     assert invoke("run", "--provider", "local", "--", "dock", "--version") == invoke("--version")
+    shutil.copyfile(cli, folder / "tool3.12.exe")
+    assert invoke("run", "--provider", "local", "--", "tool3.12", "--version") == invoke("--version")
+    _, err = invoke("run", "--provider", "dock", "-w", "test", "--dry-run", "--stdin", "-", "--", "cat",
+                    code=125, data=os.urandom(40000))
+    assert b"28 KiB" in err, err
 
     # Use the Python installation selected by CTest without relying on sh.exe.
     env["PATH"] = str(Path(sys.executable).parent)

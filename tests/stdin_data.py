@@ -102,6 +102,7 @@ with tempfile.TemporaryDirectory(prefix="stratopass stdin ") as tmp:
     invoke("run", "--dry-run", *sh, data=short)
     if os.name != "nt":  # Native Windows need not have sh.exe.
         assert invoke("run", *sh, data=short) == short
+        assert invoke("run", *local, "--stdin", "-", "--", "cat", "/dev/stdin", data=short) == short
 
     # A failed launch must leave no detached handoff or private input in history.
     private = b"detached-input-canary"

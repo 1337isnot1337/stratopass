@@ -29,7 +29,7 @@ def check(shell, command, expected=(), excluded=()):
         args.extend(command.split(" "))  # Preserve the empty word after a space.
     else:
         args.append(command)
-    result = subprocess.run([*shells[shell], *args], cwd=tmp, env={"HOME": tmp, "PATH": tmp},
+    result = subprocess.run([*shells[shell], *args], cwd=tmp, env={"HOME": tmp, "PATH": tmp + "/bin"},
                             capture_output=True, text=True, check=True, timeout=5)
     options = {line.split("\t")[0] for line in result.stdout.splitlines()}
     assert set(expected) <= options and not options.intersection(excluded), (shell, command, result)
@@ -50,6 +50,15 @@ with tempfile.TemporaryDirectory() as tmp:
                                              env={"HOME": tmp, "PATH": tmp})
             assert output == (scripts / ("stratopass." + name)).read_bytes()
     (Path(tmp) / "sample.bin").touch()
+    (Path(tmp) / "bin").mkdir()  # Outside the working directory, so only command completion finds it.
+    (Path(tmp) / "bin/zzprog").write_text("#!/bin/sh\n")
+    (Path(tmp) / "bin/zzprog").chmod(0o700)
+    if "bash" in shells:
+        # Interactive Bash splits words at : and =.
+        check("bash", "run --provider grok --env https : //h/o/r --file f --", {"--file"}, {"--stdin"})
+        check("bash", "run --pass-env A = b --file f --", {"--file"}, {"--stdin"})
+        check("bash", "run --cache drive : --", (), {"--timeout"})
+        check("bash", "run --cache drive : key --", {"--timeout"})
     jobs = Path(tmp) / ".local/state/stratopass/jobs"
     first, second, third = "0123456789abcdef", "0123456789abcdee", "fedcba9876543210"
     for job in (first, second, third, "not-a-job"):
@@ -97,7 +106,11 @@ with tempfile.TemporaryDirectory() as tmp:
             check(shell, action + " --stdin sample.bin --script - --provider local --",
                   {"--timeout"}, {"--stdin", "--python", "--script", "--wait-slot"})
             check(shell, action + " --account edge --wait-slot ", (), {"--stdin", "--python", "--wait-slot"})
-            check(shell, action + " --provider ssh --", {"--cache"})
+            check(shell, action + " --provider ssh --", {"--cache", "--pass-env", "--check-git"})
+            check(shell, action + " --check-git --pass-env HOME --", {"--pass-env", "--stdin"},
+                  {"--check-git", "--file", "--files0-from"})
+            check(shell, action + " --file sample.bin --", {"--pass-env"}, {"--check-git"})
+            check(shell, action + " --provider local --", {"--pass-env"}, {"--check-git"})
             check(shell, action + " --cache drive:key:target --", {"--stdin"},
                   {"--file", "--files0-from", "--script", "--python", "--cache"})
             check(shell, action + " --provider claude --", (), {"--cache"})
@@ -112,6 +125,13 @@ with tempfile.TemporaryDirectory() as tmp:
             check(shell, action + " --stdin ", {"-", "sample.bin"})
             check(shell, action + " --stdin - --python ", {"sample.bin"}, {"-"})
         check(shell, "run --provider grok --", {"--env"}, {"--workspace", "--capture", "--cache"})
+        check(shell, "accounts add g --provider grok --", {"--env", "--bin"}, {"--launcher-dir"})
+        check(shell, "accounts add g --provider grok --env x --", {"--bin"}, {"--env"})
+        check(shell, "accounts add g --provider gemini --", {"--launcher-dir"}, {"--env"})
+        check(shell, "accounts add g --provider gemini --launcher-dir /x --", {"--bin"}, {"--launcher-dir"})
+        for option in ("--cache r:k:t", "--file sample.bin", "--files0-from sample.bin"):
+            check(shell, f"run {option} -- zzpr", {"zzprog"})
+        check(shell, "run --script sample.bin -- zzpr", (), {"zzprog"})
         check(shell, "batch sample.bin --", {"--check", "--json", "--dry-run", "--brief", "--jobs", "--one-per-account"})
         check(shell, "batch sample.bin --brief --", {"--jobs", "--one-per-account"},
               {"--brief", "--check", "--json", "--dry-run"})

@@ -1,15 +1,19 @@
 #include "sf.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <cerrno>
 #include <chrono>
 #include <climits>
+#include <cstdlib>
+#include <cstring>
 #include <csignal>
 #ifdef __APPLE__
 #include <crt_externs.h>
 #endif
 #include <fcntl.h>
 #include <functional>
+#include <mutex>
 #include <optional>
 #include <poll.h>
 #include <spawn.h>
@@ -68,7 +72,23 @@ void watch_cancel(Fd& fd, const fs::path& flag) {
 struct Channel {
     Fd parent, child;
     enum Kind { read_output, write_input, empty_input };
-    explicit Channel(Kind kind) {
+    explicit Channel(Kind kind, const fs::path& spool = {}, std::string_view bytes = {}) {
+        if (kind == write_input && !spool.empty()) {
+            auto name = (spool / ".stdin-XXXXXX").string();
+            child.value = ::mkstemp(name.data());
+            if (child.value < 0) check(errno, "stage stdin");
+            ::unlink(name.c_str());
+            if (::fcntl(child.value, F_SETFD, FD_CLOEXEC) < 0) check(errno, "set close-on-exec");
+            child.above_stdio();
+            while (!bytes.empty()) {
+                const auto n = ::write(child.value, bytes.data(), bytes.size());
+                if (n < 0 && errno == EINTR) continue;
+                if (n <= 0) check(n < 0 ? errno : EIO, "stage stdin");
+                bytes.remove_prefix(static_cast<size_t>(n));
+            }
+            if (::lseek(child.value, 0, SEEK_SET) < 0) check(errno, "rewind stdin");
+            return;
+        }
         // Empty stdin needs only a read end. If /dev/null is unavailable,
         // fall back to closing the socket peer immediately after spawning.
         if (kind == empty_input) {
@@ -302,7 +322,62 @@ struct Child {
         return true;
     }
 };
+// One slot per batch worker. Static storage stays valid for a concurrent handler.
+struct SignalSlot {
+    std::atomic<bool> used{false}, armed{false};
+    char path[PATH_MAX];
+};
+SignalSlot signal_slots[10];
+std::atomic<int> signal_seen{0};
+static_assert(std::atomic<int>::is_always_lock_free && std::atomic<bool>::is_always_lock_free);
+
+void raise_cancel(const char* path) {
+    const int fd = ::open(path, O_WRONLY | O_CREAT | O_CLOEXEC | O_NOFOLLOW, 0600);
+    if (fd >= 0) ::close(fd);
+}
+
+extern "C" void cancel_on_signal(int number) {
+    const int saved = errno;
+    signal_seen = number;
+    for (auto& slot : signal_slots)
+        if (slot.armed) raise_cancel(slot.path);
+    errno = saved;
+}
 } // namespace
+
+bool interrupted() { return signal_seen != 0; }
+
+CancelOnSignal::CancelOnSignal(const fs::path& cancel_file) {
+    static std::once_flag once;
+    std::call_once(once, [] {
+        for (int number : {SIGINT, SIGTERM, SIGHUP}) {
+            struct sigaction action{};
+            if (::sigaction(number, nullptr, &action) || action.sa_handler == SIG_IGN) continue;
+            action = {};
+            action.sa_handler = cancel_on_signal;
+            action.sa_flags = SA_RESETHAND; // A second signal still ends the process.
+            sigemptyset(&action.sa_mask);
+            ::sigaction(number, &action, nullptr);
+        }
+    });
+    const auto& path = cancel_file.native();
+    if (path.size() >= PATH_MAX) return;
+    for (int i = 0; i < 10; ++i) {
+        auto& entry = signal_slots[i];
+        if (entry.used.exchange(true)) continue;
+        std::memcpy(entry.path, path.c_str(), path.size() + 1);
+        entry.armed = true;
+        slot = i;
+        if (interrupted()) raise_cancel(entry.path);
+        return;
+    }
+}
+
+CancelOnSignal::~CancelOnSignal() {
+    if (slot < 0) return;
+    signal_slots[slot].armed = false;
+    signal_slots[slot].used = false;
+}
 
 Capture execute(const Proc& p, std::string_view stdin_bytes) {
     using namespace std::chrono_literals;
@@ -338,13 +413,21 @@ Capture execute(const Proc& p, std::string_view stdin_bytes) {
                p.stdout_sink ? &p.stdout_sink : nullptr);
     Output err(p.err_file, result.err, p.stderr_limit.value_or(p.limit),
                p.stderr_sink ? &p.stderr_sink : nullptr);
-    Channel input(stdin_bytes.empty() && !p.next_input ? Channel::empty_input : Channel::write_input);
+    Channel input(stdin_bytes.empty() && !p.next_input ? Channel::empty_input : Channel::write_input,
+                  p.stdin_dir, stdin_bytes);
     Channel output(Channel::read_output), error(Channel::read_output);
     pid_t pid = -1;
     const int rc = launch(p, input.child.value, output.child.value, error.child.value, pid);
     if (rc) {
-        if (rc != ENOENT && rc != ENOTDIR && rc != EACCES && rc != ENOEXEC)
-            check(rc, "posix_spawn");
+        switch (rc) {
+        case ENOENT: case ENOTDIR: case EACCES: case ENOEXEC: case E2BIG: case ELOOP:
+        case ENAMETOOLONG: case ETXTBSY: case EPERM:
+#ifdef __APPLE__
+        case EBADARCH: case EBADEXEC: case EBADMACHO:
+#endif
+            break;
+        default: check(rc, "posix_spawn");
+        }
         result.launch_failed = true;
         result.code = rc == ENOENT || rc == ENOTDIR ? 127 : 126;
         err.append("cannot execute: " + std::generic_category().message(rc) + "\n");
@@ -479,8 +562,19 @@ Capture execute(const Proc& p, std::string_view stdin_bytes) {
         if (fds[1].revents) receive(output.parent, out);
         if (fds[2].revents) receive(error.parent, err);
     }
-    child.stop();
     input.parent.close();
+    if (p.grace > 0 && (result.cancelled || result.timed_out) && child.pid > 0) {
+        ::kill(pid, SIGTERM);
+        const auto until = Clock::now() + std::chrono::seconds(p.grace);
+        int ignored;
+        while (!child.exited(ignored) && Clock::now() < until) {
+            pollfd fds[] = {{output.parent.value, POLLIN, 0}, {error.parent.value, POLLIN, 0}};
+            if (::poll(fds, 2, 25) <= 0) continue;
+            if (fds[0].revents) receive(output.parent, out);
+            if (fds[1].revents) receive(error.parent, err);
+        }
+    }
+    child.stop();
     receive(output.parent, out, true);
     receive(error.parent, err, true);
     out.finish();

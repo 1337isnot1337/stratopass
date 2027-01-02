@@ -447,9 +447,11 @@ int accounts(const Args &args) {
             if (args.size() != 2 || !rows.contains(name)) throw Error("expected one existing account");
             if (action == "remove")
                 rows.erase(name);
-            else if (action == "disable" || action == "enable")
+            else if (action == "disable" || action == "enable") {
+                // Rewriting an unchanged state would alter the revision held by queued jobs.
+                if (rows[name].value("disabled", false) == (action == "disable")) return 0;
                 rows[name]["disabled"] = (action == "disable");
-            else
+            } else
                 throw Error("unknown account command");
         }
     }

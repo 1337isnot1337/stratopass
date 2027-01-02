@@ -108,7 +108,7 @@ Variables environment(const Proc &p) {
 // CreateProcessW would search the caller's PATH and current directory. Resolve
 // relative entries against the child's cwd without changing global process state.
 fs::path executable(fs::path program, const fs::path &cwd, const Variables &vars) {
-    if (!program.has_extension()) program += L".exe";
+    add_exe_extension(program);
     if (program.has_parent_path()) return cwd / program;
     auto it = vars.find(L"PATH");
     if (it == vars.end()) return {};

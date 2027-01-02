@@ -210,7 +210,7 @@ Outcome run_ssh(const Job &j, const Save &save) {
         // Leave bare names such as "ssh" to the process launcher's PATH search.
         if (j.bin.find_first_of("/\\") != std::string::npos) {
             fs::path bin(std::u8string(j.bin.begin(), j.bin.end()));
-            if (!bin.has_extension()) bin += L".exe";
+            add_exe_extension(bin);
             std::error_code ec;
             if (!fs::is_regular_file(bin, ec)) return {"blocked", {}, "SSH executable unavailable"};
         }
@@ -245,14 +245,24 @@ exec(source)')py";
             // and leave cwd handling off the wire when no directory was requested.
             remote.reserve(256);
             const bool upload = j.stdin_body || !j.script.empty();
-            const auto prefix = [](bool verify, bool cwd) {
+            const auto prefix = [](bool verify, bool cwd, bool git = false) {
                 std::string wrapper;
                 if (cwd) wrapper = "CDPATH= cd -P -- \"$1\" || exit 126\nshift\n";
+                if (git)
+                    wrapper += "g=$(git rev-parse --verify -q HEAD </dev/null 2>/dev/null)\n"
+                               "g=$(printf %.12s \"$g\")\n[ ${#g} -eq 12 ] || g=------------\n";
                 wrapper += verify ? invoke_script : invoke;
+                if (git) wrapper += "printf '[stratopass-git:%s]' \"$g\" >&3\n";
                 wrapper += finish;
                 return "exec " + shell_join({"/bin/sh", "-c", wrapper, "stratopass"});
             };
-            if (j.cwd.empty()) {
+            if (!j.git_commit.empty()) {
+                remote += prefix(upload, !j.cwd.empty(), true);
+                if (!j.cwd.empty()) {
+                    remote += ' ';
+                    append_quoted(remote, j.cwd);
+                }
+            } else if (j.cwd.empty()) {
                 static const auto program = prefix(false, false);
                 static const auto verified = prefix(true, false);
                 remote += upload ? verified : program;
@@ -267,6 +277,12 @@ exec(source)')py";
             remote += " 'timeout' '-k' '5s' '--' '";
             remote += std::to_string(j.timeout);
             remote += "s'";
+            if (!j.vars.empty()) {
+                std::string exports;
+                for (const auto &[name, value] : j.vars)
+                    exports += "export " + name + "=" + shell_quote(value) + "\n";
+                append_args(remote, {"/bin/sh", "-c", exports + "exec \"$@\"", "stratopass"});
+            }
             if (j.stdin_body) {
                 initial = *j.stdin_body;
                 // The --file reader checks the entire upload and signals fd 5

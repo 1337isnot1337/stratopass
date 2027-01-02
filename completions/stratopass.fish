@@ -78,6 +78,10 @@ function __stratopass_options
     set -l used
     while test (count $words) -ge 2
         switch $words[1]
+            case --check-git
+                set -a used check-git file file-list
+                set -e words[1]
+                continue
             case --json --dry-run --brief --require-complete
                 set -e words[1]
                 continue
@@ -89,17 +93,19 @@ function __stratopass_options
                 set -a used workspace
             case --bin
                 set -a used bin
+            case --launcher-dir
+                set -a used launcher-dir
             case --cache
                 set -a used cache source file file-list
             case --file --files0-from
-                set -a used source stdin cache
+                set -a used source stdin cache check-git
                 test "$words[1]" = --files0-from; and set -a used file-list
             case --script --python --stdin
                 set -a used file file-list
                 if test "$words[1]" = --stdin
                     set -a used stdin
                 else
-                    set -a used source cache
+                    set -a used source cache script
                 end
                 test "$words[2]" = -; and set -a used pipe
             case --wait-slot
@@ -128,13 +134,17 @@ function __stratopass_options
         case capture
             # Without a selector the provider defaults to Codex over SSH.
             not contains -- tail $used; and not contains -- env $used; and contains -- "$provider" '' codex ssh
+        case check-git
+            not contains -- "$provider" local claude
+        case launcher-dir
+            test "$provider" = gemini
         case tail
             not contains -- capture $used
         case wait-slot
             not contains -- workspace $used; and contains -- "$provider" '' --account
         case pipe
             echo -
-        case bin source stdin file file-list
+        case bin script source stdin file file-list
             return 0
         case providers
             if contains -- env $used
@@ -163,6 +173,8 @@ complete -c stratopass -n "$run; and __stratopass_options account" -l account -x
 complete -c stratopass -n "$run; and __stratopass_options env" -l env -x -d 'Codex or Grok agent environment'
 complete -c stratopass -n "$run; and __stratopass_options cache" -l cache -x -d 'Cache a build directory with rclone (REMOTE:KEY:DIR)'
 complete -c stratopass -n "$run; and __stratopass_options capture" -l capture -x -d 'Limit SSH output capture in bytes'
+complete -c stratopass -n "$run" -l pass-env -x -a '(set -xn)' -d 'Copy or set an environment variable (NAME or NAME=VALUE)'
+complete -c stratopass -n "$run; and __stratopass_options check-git" -l check-git -d 'Warn if the remote checkout lacks local changes'
 complete -c stratopass -n "$run" -l timeout -x -d 'Timeout in seconds'
 complete -c stratopass -n "$run; and __stratopass_options tail" -l tail -x -d 'Bytes to retain per output stream'
 complete -c stratopass -n "$run" -l cwd -x -a '(__fish_complete_directories)' -d 'Working directory'
@@ -211,6 +223,8 @@ complete -c stratopass -n "$quota_options; and not contains -- --lock-dir (comma
 set -l add '__stratopass_command accounts; and test (count (commandline -opc)) -ge 4; and test (commandline -opc)[3] = add'
 complete -c stratopass -n "$add; and __stratopass_options selector" -l provider -x -a '(__stratopass_options providers)' -d 'Account provider'
 complete -c stratopass -n "$add; and __stratopass_options bin" -l bin -rF -d 'Provider executable'
+complete -c stratopass -n "$add; and __stratopass_options env" -l env -x -d 'Codex or Grok agent environment'
+complete -c stratopass -n "$add; and __stratopass_options launcher-dir" -l launcher-dir -x -a '(__fish_complete_directories)' -d 'Private Gemini launcher directory'
 complete -c stratopass -n "$add; and __stratopass_options workspace" -s w -l workspace -x -d 'Provider workspace'
 
 complete -c stratopass -n '__stratopass_command list health prune; and not contains -- --json (commandline -opc); and not contains -- --brief (commandline -opc)' -l json -d 'Print JSON'
@@ -257,7 +271,7 @@ complete -c stratopass -n "$logs" -l tail -x -d 'Replay the last N bytes of each
 # Avoid invoking completions for the wrapped program, which may query a provider.
 function __stratopass_program
     set -l words (commandline -opc)
-    if test (contains -i -- -- $words) -eq (count $words); and __stratopass_options source
+    if test (contains -i -- -- $words) -eq (count $words); and __stratopass_options script
         __fish_complete_command
     end
 end

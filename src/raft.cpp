@@ -29,6 +29,8 @@ Outcome run_raft(const Job& j, const Save& save) {
         if (command.empty()) return {"blocked", {}, "Missing Raft command"};
         const auto bin = j.bin.empty() ? "raft" : j.bin;
         p.cancel_file = j.dir / "cancel";
+        // Raft forwards cancellation to its plugin only on SIGTERM and allows it six seconds.
+        p.grace = 8;
         if (fs::exists(p.cancel_file))
             return {"unknown", {}, "Raft cancelled before submission"};
 
@@ -59,6 +61,10 @@ Outcome run_raft(const Job& j, const Save& save) {
             return {"unknown", {}, "Raft transport interrupted. Check the box before retrying"};
         if (auto receipt = find_receipt(result.out, j.id))
             return import_receipt(j, *receipt);
+#ifdef _WIN32
+    } catch (const std::invalid_argument&) {
+        return {"blocked", {}, windows_size_error};
+#endif
     } catch (const std::exception&) {
         // Transport and parser diagnostics may contain command or output data.
     }
