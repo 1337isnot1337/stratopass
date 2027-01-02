@@ -56,7 +56,7 @@ const std::map<std::string, Provider> providers{{"ssh", {"ssh", "direct", true, 
                                                 {"grok", {"curl", "agent", false, run_grok}},
                                                 {"local", {"", "local", false, run_local}}};
 
-constexpr auto usage = R"(StratoPass 0.3.37  |  Run programs on cloud workspaces in your subscription
+constexpr auto usage = R"(StratoPass 0.3.38  |  Run programs on cloud workspaces in your subscription
 
   stratopass run     [options] -- PROGRAM [ARG ...]
   stratopass submit  [options] -- PROGRAM [ARG ...]
@@ -1407,7 +1407,7 @@ int command(const std::string &action, Args args) {
         return 0;
     }
     if (action == "--version") {
-        std::cout << "stratopass 0.3.37\n";
+        std::cout << "stratopass 0.3.38\n";
         return 0;
     }
     if (action == "completion") {
