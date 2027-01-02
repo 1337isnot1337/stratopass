@@ -95,7 +95,8 @@ std::string program(const Job& j, const Script& bytes, CaptureInputs* frames, in
               "from time import monotonic as now\n";
     // A JSON string is also a quoted Python string here. Its escaped line
     // breaks keep even nested shell heredocs inside the outer PY delimiter.
-    const bool readable = j.provider == "codex-agent";
+    const bool grok = j.provider == "grok";
+    const bool readable = j.provider == "codex-agent" || grok;
     // Codex can pass a visible list directly to Popen. Omit the empty
     // argument list for scripts without positional parameters.
     std::string args = "a";
@@ -180,6 +181,19 @@ del body
             source += "data=memoryview(" + input + ")\n";
     }
     source += "end=now()+" + std::to_string(j.timeout) + "\n";
+    if (grok) {
+        // Agents may repeat a command that moved to the background. A repeat
+        // waits for the first run's receipt and never starts the program again.
+        source += "g=__import__('tempfile').gettempdir()+'/stratopass-'+" + json(j.id).dump() + R"py(
+try: os.mkdir(g,0o700)
+except FileExistsError:
+ while not os.path.exists(g+'/r'):
+  if now()>end: raise SystemExit(125)
+  __import__('time').sleep(1)
+ print(open(g+'/r').read())
+ raise SystemExit
+)py";
+    }
     const auto cwd = j.cwd.empty() ? std::string{} : ",cwd=b.b64decode('" + b64_encode(j.cwd) + "')";
     // Don't reap the leader while a descendant can still hold either pipe.
     // The process group stays addressable if we hit the deadline first.
@@ -277,6 +291,14 @@ r['h']=B()py" + digest + ")\n";
  r[k+'_sha256']=hashlib.sha256(x).hexdigest()
 )py";
     }
+    if (grok) {
+        source += R"py(r=json.dumps(r,separators=(',',':'))
+with open(g+'/t','w') as f: f.write(r)
+os.rename(g+'/t',g+'/r')
+print(r)
+)py";
+        return source;
+    }
     source += "print(json.dumps(r,separators=(',',':')))\n";
     return source;
 }
@@ -346,6 +368,11 @@ std::string make_prompt(const Job& j) {
     if (j.provider == "claude")
         return "Run `python3 -I -B stratopass_job.py` once in the cloud VM. "
                "Return only its exact JSON output.";
+    if (j.provider == "grok")
+        return "Run the shell command below exactly once, unchanged, and wait up to " +
+               std::to_string(j.timeout) + " seconds for it to finish, even if it moves to the background. "
+               "Do not edit, commit or push files. Reply with only the JSON line it prints.\n"
+               "python3 -I - <<'PY'\n" + python_source(j) + "PY\n";
     return "Run once in cloud VM. Exact JSON output only.\n"
            "python3 -I - <<'PY'\n" + python_source(j) + "PY\n";
 }

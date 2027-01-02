@@ -85,6 +85,8 @@ bool unconfirmed_receipt(const std::string &provider, const json &message) {
                         "Check the remote session before retrying" ||
                *text == "Could not verify or save Gemini receipt. "
                         "Check the remote session before retrying";
+    if (provider == "grok")
+        return *text == "No verified Grok receipt. Check the original agent before retrying";
     if (provider == "colab")
         return *text == "Colab interrupted without a receipt. Check colab sessions" ||
                *text == "No Colab receipt. Check colab sessions before retrying";

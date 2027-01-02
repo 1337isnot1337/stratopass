@@ -155,7 +155,7 @@ void verify_compact(const Job& j, const json& r, size_t limit) {
     const auto& err = r.at("e").get_ref<const std::string&>();
     const auto& digest = r.at("h").get_ref<const std::string&>();
     const auto encoded_limit = 4 * ((limit + 2) / 3);
-    if ((j.provider != "codex-agent" && j.provider != "claude") || digest.size() != 44 ||
+    if ((j.provider != "codex-agent" && j.provider != "claude" && j.provider != "grok") || digest.size() != 44 ||
         out.size() > encoded_limit || err.size() > encoded_limit)
         throw std::runtime_error("Invalid compact receipt");
 

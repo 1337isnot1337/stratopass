@@ -42,6 +42,7 @@ with tempfile.TemporaryDirectory() as tmp:
     invalid = [
         command,  # Default Codex still requires an explicit workspace.
         ["--provider", "codex-agent", *workspace, *command],
+        ["--provider", "grok", *workspace, *command],
         ["--provider", "dock", *command],
         ["-w", "", *command],
         ["--provider", "unknown", *workspace, *command],
@@ -118,6 +119,7 @@ with tempfile.TemporaryDirectory() as tmp:
              ("dock", "direct", "builder")),
             (profile, ("dock", "direct", "ci")),
             (["--provider", "codex-agent"], ("codex-agent", "agent", "")),
+            (["--provider", "grok"], ("grok", "agent", "")),
             (["--provider", "local"], ("local", "local", "")),
         ]:
             result = invoke(*prefix, *options, *command, *literal)

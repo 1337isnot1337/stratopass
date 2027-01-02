@@ -1,6 +1,6 @@
 # StratoPass 0.3.37 agent setup
 
-Preserve files and settings. Never guess hosts, sign in automatically, copy credentials or accept trust prompts. Get explicit approval for charges or new Colab runtimes. Use `codex-agent` or `claude` only for requested model calls. Claude requires Git, sign-in and cloud uploads.
+Preserve files and settings. Never guess hosts, sign in automatically, copy credentials or accept trust prompts. Get explicit approval for charges or new Colab runtimes. Use `codex-agent`, `claude` or `grok` only for requested model calls. Claude requires Git, sign-in and cloud uploads. Grok requires curl and a user-supplied API key.
 
 ## Install if needed
 
@@ -40,6 +40,8 @@ Verify capacity, provider, workspace and executable. Keep configs private. Skip 
 
 Replace `--account NAME` with `--profile NAME` or Codex SSH `-w ALIAS` to skip account discovery. Register aliases only on request.
 
+For Grok, the user creates an API key that can run agents at https://grok.com/dashboard/api-keys and saves it in `CURSOR_API_KEY` or a private `grok-api-key` file (mode 600) beside `config.json`. Never ask for the key in chat. Use `--provider grok` without `-w`. If Grok requires a repository, add `--env https://HOST/OWNER/REPO`. See [Grok setup](https://github.com/1337isnot1337/stratopass/blob/v0.3.37/docs/reference.md#grok-results).
+
 Listing or using accounts can run `quota_command`. Vet it first in `$STRATO_ACCOUNTS` or `accounts.json` beside `$STRATO_CONFIG` (default `${XDG_CONFIG_HOME:-$HOME/.config}/stratopass/config.json`, HOME falls back to USERPROFILE on Windows).
 
 For accounts, run `stratopass accounts --brief` once. Use only the requested account. Otherwise choose NAME from a `ready` row’s first field, preferring direct providers. Verify `quota unchecked` separately.
@@ -70,7 +72,7 @@ Add `--wait-slot SEC` to `--account NAME` to wait for a slot. Workers sharing th
 stratopass run --account NAME --python analyze.py --stdin records.csv -- summary
 ```
 
-Put options before `--` and script arguments after. Use `--python FILE` (Python 3) or `--script FILE` (shell). `--stdin FILE` sends up to 1 MiB (default EOF). Pipe via `--stdin -`, `--python -` or `--script -` only once per job. Use files for PowerShell binary data or when the shell reads stdin. Dry runs read both inputs. Jobs send both to the provider (`codex-agent` prompt). SSH needs remote Python 3 for `--stdin` or `--capture N` (last N bytes per stream).
+Put options before `--` and script arguments after. Use `--python FILE` (Python 3) or `--script FILE` (shell). `--stdin FILE` sends up to 1 MiB (default EOF). Pipe via `--stdin -`, `--python -` or `--script -` only once per job. Use files for PowerShell binary data or when the shell reads stdin. Dry runs read both inputs. Jobs send both to the provider (`codex-agent` and `grok` prompts). SSH needs remote Python 3 for `--stdin` or `--capture N` (last N bytes per stream).
 
 Local edits don’t sync automatically. To run in a temporary directory on a VM with Python 3, send only the files you need. Use relative paths and omit `--stdin`, `--script` and `--python`. The provider receives up to 1 MiB including names and framing. For several files, review the selection and pipe `git ls-files -z -- PATHS...` to `stratopass run --account NAME --files0-from - -- PROGRAM`. This sends the current file contents, including local edits.
 

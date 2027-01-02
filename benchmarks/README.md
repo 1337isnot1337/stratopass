@@ -45,6 +45,7 @@ The median covers `run` through completion, excluding subsequent log reads. Thes
 ```sh
 python3 benchmarks/verify.py build/stratopass --provider ssh -w my-host --extended
 python3 benchmarks/verify.py build/stratopass --provider codex-agent --case ascii --case binary --case nonzero
+python3 benchmarks/verify.py build/stratopass --provider grok --case ascii --case binary --case nonzero
 python3 benchmarks/verify.py build/stratopass --provider gemini -w SESSION_UUID --case ascii --case binary --case nonzero
 python3 benchmarks/verify.py build/stratopass --provider gemini -w SESSION_UUID --case both-streams-2300 --capture 2300
 ```

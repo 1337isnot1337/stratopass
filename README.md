@@ -2,7 +2,7 @@
   <img src="https://raw.githubusercontent.com/1337isnot1337/stratopass/main/docs/assets/stratopass-wordmark.svg" width="364" alt="StratoPass">
 </p>
 
-<p align="center"><strong>Run builds, tests and scripts with your Claude, ChatGPT or Gemini plan.</strong></p>
+<p align="center"><strong>Run builds, tests and scripts with your Claude, ChatGPT, Gemini or Grok plan.</strong></p>
 
 <p align="center">
   <a href="https://github.com/1337isnot1337/stratopass/releases/latest"><img src="https://img.shields.io/github/v/release/1337isnot1337/stratopass?style=flat-square&amp;color=187ddc" alt="Latest release"></a>
@@ -20,7 +20,7 @@
   <a href="https://itsdavis.com/stratopass/">Watch the 16-second demo</a>
 </p>
 
-StratoPass lets your coding agent run commands on [Claude Code on the web](https://code.claude.com/docs/en/claude-code-on-the-web), [Codex Cloud](https://learn.chatgpt.com/docs/environments/cloud-environments#vm-specifications) or [Google Antigravity](https://antigravity.google/docs/remote-agents/). Your agent gets the output and exit code back while your laptop stays free.
+StratoPass lets your coding agent run commands on [Claude Code on the web](https://code.claude.com/docs/en/claude-code-on-the-web), [Codex Cloud](https://learn.chatgpt.com/docs/environments/cloud-environments#vm-specifications), [Google Antigravity](https://antigravity.google/docs/remote-agents/) or [Grok Build Cloud Agents](https://docs.grok.com/build/agents-window/cloud-agent). Your agent gets the output and exit code back while your laptop stays free.
 
 ## Set up
 
@@ -52,9 +52,9 @@ too busy to finish sooner. Follow the project’s limits on local compute.
 2. **The VM runs `pytest`** in its own checkout. Use `--cwd` to choose a remote directory. Local edits don’t sync automatically. To test local changes, pass `--file PATH` for each file the command needs. StratoPass runs that job in a temporary directory.
 3. **StratoPass returns stdout, stderr and the exit code** to your terminal. If a test fails, your agent can read the traceback and fix the code.
 
-Codex SSH and Gemini’s remote Bash mode run commands without an extra model call. With `codex-agent` or `claude`, StratoPass asks a cloud agent to run the command and checks the result it sends back.
+Codex SSH and Gemini’s remote Bash mode run commands without an extra model call. With `codex-agent`, `claude` or `grok`, StratoPass asks a cloud agent to run the command and checks the result it sends back.
 
-StratoPass also works with Colab and other SSH hosts. Support for Claude Code and Gemini is experimental.
+StratoPass also works with Colab and other SSH hosts. Support for Claude Code, Gemini and Grok is experimental.
 
 <p align="center">
   <a href="https://github.com/1337isnot1337/stratopass/blob/main/llms.txt">Agent setup</a> ·
